@@ -618,7 +618,18 @@
     return null;
   }
 
-  const nearBottom = (box) => box.scrollTop + box.clientHeight >= box.scrollHeight - 80;
+  // On a phone the page is one column (threads.css, max-width 900px) and the
+  // page itself scrolls, not #stream: the conversation's end is then the
+  // bottom of #main, where the composer sits.
+  const pageScrolls = () => !!(window.matchMedia && window.matchMedia("(max-width: 900px)").matches);
+
+  // pastEnd is how far the conversation's end is below what is on screen.
+  function pastEnd() {
+    if (pageScrolls()) return $("main").getBoundingClientRect().bottom - window.innerHeight;
+    const box = $("stream");
+    return box.scrollHeight - box.scrollTop - box.clientHeight;
+  }
+  const nearBottom = () => pastEnd() <= 80;
 
   // drawStream draws the blocks that changed, in place: a long conversation
   // is not rebuilt for every word that streams in.
@@ -680,14 +691,16 @@
   // through a picture that loads late and pushes the end down; scrolling up
   // lets go.
   function pinToEnd() {
-    const scroller = $("stream");
-    scroller.scrollTop = scroller.scrollHeight;
+    if (pageScrolls()) window.scrollBy(0, pastEnd());
+    else $("stream").scrollTop = $("stream").scrollHeight;
     S.pinned = true;
   }
 
   function wireStream() {
     const scroller = $("stream");
-    scroller.addEventListener("scroll", () => { S.pinned = nearBottom(scroller); });
+    const heard = () => { S.pinned = nearBottom(); };
+    scroller.addEventListener("scroll", heard);
+    window.addEventListener("scroll", heard); // a phone scrolls the page
     scroller.addEventListener("load", () => { if (S.pinned) pinToEnd(); }, true); // an image's load does not bubble: heard on the way down
   }
 

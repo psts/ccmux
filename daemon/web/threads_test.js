@@ -131,7 +131,7 @@ const lead = { id: "lead1", workspaceId: "ws1", kind: "lead", cwd: "/p/app", mod
 
 async function boot(opts = {}) {
   const doc = page();
-  const book = { calls: [], sockets: [], timers: [], intervals: [], frames: [], pushed: [], opened: [] };
+  const book = { calls: [], sockets: [], timers: [], intervals: [], frames: [], pushed: [], opened: [], scrolledBy: [] };
   const workspaces = opts.workspaces || [repo];
   const lists = { windows: opts.windows || [{ id: "w1", name: "ChartLabs", workspaceIds: workspaces.map((w) => w.id) }], workspaces, sessions: opts.sessions || [] };
   const routes = [
@@ -159,12 +159,15 @@ async function boot(opts = {}) {
     WebSocket: function (url) { const s = { url: String(url), readyState: 1, sent: [], send: (x) => s.sent.push(JSON.parse(x)), close() { s.closed = true; } }; book.sockets.push(s); return s; },
     requestAnimationFrame: (fn) => book.frames.push(fn), setTimeout: (fn, ms) => { book.timers.push({ fn, ms }); return book.timers.length; }, clearTimeout() {}, setInterval: (fn, ms) => { book.intervals.push({ fn, ms }); },
     open: (url, target) => book.opened.push([url, target]),
-    addEventListener() {}, confirm: opts.confirm || (() => true), prompt: opts.prompt || (() => "Renamed"), createImageBitmap: async () => ({ width: 10, height: 10 }),
+    addEventListener: (type, fn) => { book["win" + type] = fn; }, confirm: opts.confirm || (() => true), prompt: opts.prompt || (() => "Renamed"), createImageBitmap: async () => ({ width: 10, height: 10 }),
     // The Settings window's tabs: identity.js bounds its whoami read, and the
     // Agents tab says on document when it read the bases.
     AbortController, Event: function (type) { this.type = type; },
+    // A phone: one column, and the page itself scrolls (threads.css).
+    ...(opts.phone ? { matchMedia: (q) => ({ matches: q === "(max-width: 900px)", addEventListener() {} }), innerHeight: 700, scrollBy: (_x, y) => book.scrolledBy.push(y) } : {}),
     ...(opts.push ? pushBrowser(book).globals : {}),
   };
+  if (opts.phone) { book.mainBottom = 700; doc.getElementById("main").getBoundingClientRect = () => ({ bottom: book.mainBottom }); }
   ctx.window = ctx;
   vm.createContext(ctx);
   for (const f of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
@@ -622,6 +625,18 @@ test("the conversation stays pinned to its end, also when a picture loads late, 
   box.onload();
   await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
   assert.equal(box.scrollTop, 200, "and is left where they are");
+});
+
+test("on a phone the page scrolls, and a conversation just opened still lands at its end", async () => {
+  const p = await boot({ sessions: [lead], search: "?s=lead1", phone: true });
+  p.book.mainBottom = 2000; // where #main ends, from the top of the screen
+  p.book.scrolledBy.length = 0;
+  await p.frame(snapshot());
+  assert.equal(p.book.scrolledBy.pop(), 1300, "the page moves until the end of the conversation is at the foot of the screen");
+  p.book.mainBottom = 900; // the reader went up to read
+  p.book.winscroll();
+  await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
+  assert.equal(p.book.scrolledBy.length, 0, "and is left where they are");
 });
 
 test("a finished turn nobody has looked at pulses green on its repo row, and an idle one does not pulse", async () => {
