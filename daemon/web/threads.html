@@ -137,10 +137,10 @@
         <div id="commands" class="commands hidden"></div>
         <div id="mentions" class="commands hidden" role="listbox" aria-label="Files to mention"></div>
         <div class="composer-row">
-          <button id="attach" class="icon" type="button" aria-label="Attach image" title="Attach an image (or paste one)">
+          <button id="attach" class="icon" type="button" aria-label="Attach a file or image" title="Attach a file or image (or paste one)">
             <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><circle cx="9" cy="9" r="2"></circle><polyline points="21 15 16 10 5 21"></polyline></svg>
           </button>
-          <input id="file" type="file" accept="image/*" multiple class="hidden">
+          <input id="file" type="file" multiple class="hidden">
           <button id="slash" class="mono" type="button">/ commands</button>
           <button id="suggest" class="suggest hidden" type="button" title="Use Claude's suggested next message (Tab)">Use suggestion</button>
           <span id="hint" class="hint grow">Lands as the next turn if Claude is busy</span>
@@ -226,6 +226,7 @@
   <script src="/threadpill.js"></script>
   <script src="/threadteam.js"></script>
   <script src="/threadstream.js"></script>
+  <script src="/threadattach.js"></script>
   <script src="/threadwork.js"></script>
   <script src="/threadmd.js"></script>
   <script src="/threadimage.js"></script>

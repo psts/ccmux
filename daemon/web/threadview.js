@@ -114,6 +114,9 @@
     b.files.forEach((f, i) => add(pics, thumb(ctx.sessionId, f, `Pasted image · ${i + 1} of ${b.files.length}`)));
     (b.urls || []).forEach((u, i) => add(pics, localThumb(u, `Pasted image · ${i + 1} of ${b.urls.length}`)));
     if (pics.childElementCount) add(box, pics);
+    const docs = el("div", "attached-files");
+    (b.attached || []).forEach((f) => add(docs, el("span", "file-chip", f.title)));
+    if (docs.childElementCount) add(box, docs);
     if (b.text) add(box, el("div", "bubble", b.text));
     // Edit goes back to this message (threadedit.js): one that has landed,
     // in a conversation that is not an earlier one read from disk.

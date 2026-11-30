@@ -102,3 +102,9 @@ test("a thread member's paths are written without its repo's folder or its workt
   assert.deepEqual(w.threadRoots({}, "/p/app", [edit("/wt/app-b4/thread-3/src/a.ts")]), ["/p/app"]);
   assert.deepEqual(w.threadRoots(null, "", []), []);
 });
+
+test("a message's attached-file lines become chips, the words stay as typed", () => {
+  const [b] = w.blocks([user("u1", "Read this\n\n[Attached file: Q3.pdf (/st/s1.media/ab.pdf)]")], "/r/app");
+  assert.equal(b.text, "Read this");
+  assert.deepEqual(b.attached, [{ title: "Q3.pdf", path: "/st/s1.media/ab.pdf" }]);
+});

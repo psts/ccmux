@@ -139,6 +139,7 @@ func (s *Server) sessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/sessions/{id}/files", s.sessionFiles)
 	mux.HandleFunc("GET /v1/sessions/{id}/commits", s.sessionCommits) // sessioncommits.go
 	mux.HandleFunc("POST /v1/sessions/{id}/images", s.uploadRunnerImage)
+	mux.HandleFunc("POST /v1/sessions/{id}/attachments", s.uploadRunnerFile) // sessionattach.go
 	mux.HandleFunc("GET /v1/sessions/{id}/media/{name}", s.runnerMedia)
 }
 

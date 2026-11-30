@@ -1228,3 +1228,12 @@ test("a runner started again shows its conversation's last bill, so the cache co
   const other = runnerAgent({ readFile: read, sessionAuto: "sess-2" });
   assert.equal(other.agent.result, null, "a new conversation in the same state file starts with no bill");
 });
+
+test("Read of a file attached to a prompt needs no card; elsewhere it asks as before", async () => {
+  const { agent, events } = runnerAgent({ media: "/nonexistent-media-dir/s.media" });
+  const ok = await agent.canUseTool("Read", { file_path: "/nonexistent-media-dir/s.media/0123.pdf" }, { toolUseID: "r1" });
+  assert.equal(ok.behavior, "allow");
+  agent.canUseTool("Read", { file_path: "/nonexistent-media-dir/other.pdf" }, { toolUseID: "r2" });
+  agent.canUseTool("Grep", { path: "/nonexistent-media-dir/s.media" }, { toolUseID: "r3" });
+  assert.equal(events.filter((e) => e.type === "permission.asked").length, 2);
+});

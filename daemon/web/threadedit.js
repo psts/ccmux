@@ -19,7 +19,7 @@
     lines.push(n > 1 ? `This message and the ${n - 1} after it, with Claude's answers, leave the conversation.` : "This message and Claude's answer to it leave the conversation.");
     lines.push(filesLine(look.files || {}));
     lines.push("Commands Claude ran (installs, git and the like) are not undone.");
-    if (b.files && b.files.length) lines.push("Its pictures are not put back in the box; paste them again.");
+    if ((b.files && b.files.length) || (b.attached && b.attached.length)) lines.push("Its pictures and files are not put back in the box; attach them again.");
     lines.push("", "The session starts again, which takes a few seconds.");
     return lines.join("\n");
   }

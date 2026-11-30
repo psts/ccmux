@@ -10,7 +10,8 @@
 // threadHref); state is "new" (not sent yet), "queued" (the daemon has it,
 // as prompt id, which becomes the user turn's id in the stream) or
 // "failed" (error says why; it waits for Retry or Remove). urls are the
-// local pictures, images the files behind them. Plain data
+// local pictures, images the files behind them, attached the other files
+// as {title} (threadattach.js). Plain data
 // (threadpending_test.js); threads.js owns the list and does the sending.
 (function (root) {
   "use strict";
@@ -48,7 +49,7 @@
   // after the conversation.
   function blocks(list, where) {
     return list.filter((p) => p.where === where).map((p) => ({
-      kind: "user", id: "pending:" + p.key, key: p.key, text: p.text, files: [], urls: p.urls,
+      kind: "user", id: "pending:" + p.key, key: p.key, text: p.text, files: [], urls: p.urls, attached: p.attached || [],
       pending: shown(list, p), error: p.state === "failed" ? p.error : "",
     }));
   }

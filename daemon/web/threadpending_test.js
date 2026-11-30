@@ -27,7 +27,7 @@ test("only the ones sent where the page is are drawn, each saying what it is doi
   const list = [msg(1, "a", "failed", { error: "HTTP 500", urls: ["blob:1"] }), msg(2, "a"), msg(3, "b"), msg(4, "a", "queued", { id: "p4" })];
   const b = P.blocks(list, "a");
   assert.deepEqual(b.map((x) => [x.id, x.pending, x.error]), [["pending:1", "failed", "HTTP 500"], ["pending:2", "held", ""], ["pending:4", "queued", ""]]);
-  assert.deepEqual(b[0], { kind: "user", id: "pending:1", key: 1, text: "m1", files: [], urls: ["blob:1"], pending: "failed", error: "HTTP 500" });
+  assert.deepEqual(b[0], { kind: "user", id: "pending:1", key: 1, text: "m1", files: [], urls: ["blob:1"], attached: [], pending: "failed", error: "HTTP 500" });
   assert.equal(P.blocks(list, "b")[0].pending, "sending");
 });
 

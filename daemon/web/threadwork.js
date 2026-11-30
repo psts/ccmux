@@ -7,6 +7,7 @@
 // Plain functions over the turns threadstream.js holds (threadwork_test.js).
 (function (root) {
   "use strict";
+  const Attach = typeof module !== "undefined" && module.exports ? require("./threadattach.js") : root.ccmuxThreadAttach;
 
   // rel is a path as the page writes it: inside the repo, without the repo.
   // repo is the repo's folder, or several folders for a session that works
@@ -128,7 +129,8 @@
     if (machineLine.test(text)) return { kind: "note", id: turn.info.id, text, level: "notice" };
     const bus = busMessage(text);
     if (bus) return { kind: "bus", id: turn.info.id, from: bus.from, text: bus.text };
-    return { kind: "user", id: turn.info.id, text, files };
+    const said = Attach.split(text); // the files attached to it are lines at its end
+    return { kind: "user", id: turn.info.id, text: said.text, files, attached: said.attached };
   }
 
   // blocks lays the turns out in order. A run of tool calls ends at the next

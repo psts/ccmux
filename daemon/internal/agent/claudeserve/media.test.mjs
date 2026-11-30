@@ -1,7 +1,10 @@
 // node --test media.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MediaStore, imageRefs, mediaName, mimeFor } from "./media.mjs";
+import { MediaStore, imageRefs, inMedia, mediaName, mimeFor } from "./media.mjs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 // memFS is a folder in memory with the store's four edges.
 function memFS() {
@@ -88,4 +91,21 @@ test("a folder that cannot be written costs the picture, never the conversation"
   fs.exists = () => { throw new Error("EACCES: permission denied"); };
   assert.equal(store.put(png, "image/png"), "");
   assert.match(warns[2], /EACCES/);
+});
+
+test("Read of an attached file is in the media folder; a way out of it is not", () => {
+  const top = mkdtempSync(join(tmpdir(), "media-"));
+  const dir = join(top, "s1.media");
+  mkdirSync(dir);
+  writeFileSync(join(dir, "a.pdf"), "x");
+  writeFileSync(join(top, "secret"), "x");
+  symlinkSync(join(top, "secret"), join(dir, "link.md"));
+  assert.equal(inMedia(dir, join(dir, "a.pdf"), "/"), true);
+  assert.equal(inMedia(dir, "a.pdf", dir), true, "relative to the session's folder");
+  assert.equal(inMedia(dir, join(dir, "..", "secret"), "/"), false, "dot-dot out");
+  assert.equal(inMedia(dir, join(dir, "link.md"), "/"), false, "a link the session planted");
+  assert.equal(inMedia(dir, dir + "x/a.pdf", "/"), false, "a sibling whose name starts the same");
+  assert.equal(inMedia(dir, dir, "/"), false, "the folder itself");
+  assert.equal(inMedia("", join(dir, "a.pdf"), "/"), false, "no media folder");
+  assert.equal(inMedia(dir, undefined, "/"), false);
 });

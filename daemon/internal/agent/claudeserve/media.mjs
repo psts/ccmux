@@ -6,6 +6,8 @@
 // (api/sessionmedia.go). Pure but for the fs edges handed in
 // (media.test.mjs).
 import { createHash } from "node:crypto";
+import { isAbsolute, resolve } from "node:path";
+import { realish } from "./walls.mjs";
 
 // mediaName is the only shape of name this folder holds. The daemon checks
 // the same pattern before it serves or attaches one.
@@ -77,4 +79,16 @@ export function imageRefs(store, content) {
     if (name) refs.push({ mime: src.media_type, name });
   }
   return refs;
+}
+
+// inMedia is whether Read's file_path is a file in the media folder dir:
+// a file the person attached to a prompt (api/sessionattach.go), which the
+// prompt tells Claude to read. Such a Read needs no card. The path is
+// judged by where it really leads, so a link the session planted in its
+// own folder does not open a file outside it. fs is walls.mjs's.
+export function inMedia(dir, filePath, cwd, fs) {
+  if (!dir || typeof filePath !== "string" || !filePath) return false;
+  const root = realish(resolve(dir), fs);
+  const target = realish(isAbsolute(filePath) ? resolve(filePath) : resolve(cwd || "/", filePath), fs);
+  return target.startsWith(root.endsWith("/") ? root : root + "/");
 }

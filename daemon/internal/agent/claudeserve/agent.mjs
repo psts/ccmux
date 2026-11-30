@@ -12,7 +12,7 @@ import { parseLoadout, applyLoadout, describeLoadout } from "./loadout.mjs";
 import { RUNNER_PROTOCOL, EventLog, loadState, saveState } from "./runnerstate.mjs";
 import { RunnerTurns } from "./runnerturns.mjs";
 import { RichTranscript, noteFor } from "./richtranscript.mjs";
-import { MediaStore, mimeFor } from "./media.mjs";
+import { MediaStore, inMedia, mimeFor } from "./media.mjs";
 import { fromInit, fromInitialization, commandList, resultOf, contextOf, backgroundTasks, usageLimit, MODES, EFFORTS, advisorOf, settingsEffort } from "./sessionself.mjs";
 import { shellBox } from "./shellbox.mjs";
 import { rewind, refusal } from "./rewind.mjs";
@@ -767,6 +767,11 @@ export class Agent {
   // the chat, or a question card for AskUserQuestion, answered by a human.
   canUseTool(name, input, extra) {
     if (name === "AskUserQuestion") return this.askQuestion(input, extra);
+    // A file the person attached is read without a card: the prompt says
+    // where it is and asks for it to be read.
+    if (name === "Read" && this.o.socket && inMedia(this.o.media, input && input.file_path, this.cwd)) {
+      return Promise.resolve({ behavior: "allow", updatedInput: input });
+    }
     const wall = wallVerdict(name, input, this.o, this.cwd);
     if (wall === "allow") return Promise.resolve({ behavior: "allow", updatedInput: input });
     if (wall && wall.deny) {

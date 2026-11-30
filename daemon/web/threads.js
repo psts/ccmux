@@ -7,7 +7,7 @@
 (() => {
   "use strict";
   const R = window.ccmuxRoute, Model = window.ccmuxThreadModel, Stream = window.ccmuxThreadStream, Gauge = window.ccmuxThreadGauge;
-  const Work = window.ccmuxThreadWork, View = window.ccmuxThreadView, Img = window.ccmuxThreadImage, Team = window.ccmuxThreadTeam;
+  const Work = window.ccmuxThreadWork, View = window.ccmuxThreadView, Img = window.ccmuxThreadImage, Attach = window.ccmuxThreadAttach, Team = window.ccmuxThreadTeam;
   const Pending = window.ccmuxThreadPending, Cmds = window.ccmuxThreadCmds, Advisor = window.ccmuxThreadAdvisor;
   const EarlierView = window.ccmuxThreadEarlier;
   const storage = () => { try { return window.localStorage; } catch (_) { return null; } }; // blocked: nothing kept
@@ -765,23 +765,33 @@
     $("hint").textContent = S.pending.some((p) => p.where === here && p.state === "new") ? "Sending…" : sess && sess.state === "asleep" ? "Asleep. A message wakes it." : "Lands as the next turn if Claude is busy";
     const box = $("attached");
     box.textContent = "";
-    S.images.forEach((img, i) => {
-      const chip = View.el("div", "chip");
-      const pic = View.el("img");
-      pic.src = img.url;
-      pic.alt = "Image to send";
-      const drop = View.el("button", "", "×");
-      drop.type = "button";
-      drop.title = "Remove";
-      drop.onclick = () => { URL.revokeObjectURL(img.url); S.images.splice(i, 1); drawComposer(); };
-      chip.append(pic, drop);
-      box.appendChild(chip);
-    });
+    S.images.forEach((img, i) => box.appendChild(attachedChip(img, i)));
     drawCommands();
   }
 
+  // attachedChip is one picture or file waiting in the composer, with its
+  // Remove button. A picture has a url to show; a file shows its name.
+  function attachedChip(img, i) {
+    const chip = View.el("div", img.url ? "chip" : "chip file-chip");
+    if (img.url) {
+      const pic = View.el("img");
+      pic.src = img.url;
+      pic.alt = "Image to send";
+      chip.append(pic);
+    } else chip.append(View.el("span", "", Attach.title(img.file.name)));
+    const drop = View.el("button", "", "×");
+    drop.type = "button";
+    drop.title = "Remove";
+    drop.onclick = () => { if (img.url) URL.revokeObjectURL(img.url); S.images.splice(i, 1); drawComposer(); };
+    chip.append(drop);
+    return chip;
+  }
+
+  // addImages takes pictures and files alike: a picture goes to Claude as
+  // a picture, any other file is stored and named in the prompt
+  // (threadattach.js).
   function addImages(files) {
-    for (const file of files) S.images.push({ file, url: URL.createObjectURL(file) });
+    for (const file of files) S.images.push({ file, url: Attach.isPicture(file) ? URL.createObjectURL(file) : "" });
     drawComposer();
   }
 
@@ -859,13 +869,20 @@
     drawAll();
   }
 
-  async function uploadImages(id, images) {
-    const names = [];
+  // uploadAll uploads what goes with a message: the pictures' names for
+  // the prompt, and a note for each other file (threadattach.js).
+  async function uploadAll(id, images) {
+    const names = [], files = [];
     for (const img of images) {
+      if (!img.url) {
+        const out = await call("POST", `/v1/sessions/${id}/attachments?name=${encodeURIComponent(img.file.name || "")}`, img.file);
+        files.push({ title: img.file.name, path: out.path });
+        continue;
+      }
       const blob = await Img.prepare(img.file);
       names.push((await call("POST", `/v1/sessions/${id}/images`, blob)).name);
     }
-    return names;
+    return { names, files };
   }
 
   // earlierBlocks is what goes above the session's conversation: the ones
@@ -911,7 +928,7 @@
     const sess = session();
     const leaving = clean && sess ? { conv: sess.conversation || sess.id, turns: S.stream.turns } : null;
     const images = S.images;
-    S.pending.push({ key: ++S.pendingKey, sel: S.sel, where: R.threadHref(S.sel), state: "new", id: "", error: "", text, urls: images.map((img) => img.url), images, clean, leaving });
+    S.pending.push({ key: ++S.pendingKey, sel: S.sel, where: R.threadHref(S.sel), state: "new", id: "", error: "", text, urls: images.filter((img) => img.url).map((img) => img.url), attached: images.filter((img) => !img.url).map((img) => ({ title: Attach.title(img.file.name) })), images, clean, leaving });
     input.value = "";
     Mention.close();
     Object.assign(S, { images: [], menu: false, error: "", said: "", jump: true });
@@ -940,8 +957,8 @@
   async function deliver(item) {
     try {
       const id = await ensureSession(item);
-      const names = await uploadImages(id, item.images);
-      const out = await call("POST", `/v1/sessions/${id}/prompt`, { text: item.text, sender: S.user, images: names, clean: item.clean || undefined });
+      const { names, files } = await uploadAll(id, item.images);
+      const out = await call("POST", `/v1/sessions/${id}/prompt`, { text: Attach.withNotes(item.text, files), sender: S.user, images: names, clean: item.clean || undefined });
       if (item.leaving) Earlier.seed(id, item.leaving.conv, item.leaving.turns);
       Object.assign(item, { state: "queued", id: out.id || "" });
     } catch (e) {
@@ -1178,13 +1195,13 @@
     input.oninput = () => { S.menu = false; drawCommands(); drawSuggestion(); Mention.changed(); };
     $("suggest").onclick = useSuggestion;
     input.onpaste = (e) => {
-      const files = Img.pasted(e.clipboardData);
+      const files = Attach.all(e.clipboardData);
       if (!files.length) return; // text pastes as text
       e.preventDefault();
       addImages(files);
     };
     $("attach").onclick = () => $("file").click();
-    $("file").onchange = (e) => { addImages(Img.pasted({ files: e.target.files })); e.target.value = ""; };
+    $("file").onchange = (e) => { addImages(Attach.all({ files: e.target.files })); e.target.value = ""; };
     $("slash").onclick = () => { S.menu = !S.menu; drawCommands(); };
   }
 

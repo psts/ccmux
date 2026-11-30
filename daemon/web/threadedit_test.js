@@ -12,7 +12,8 @@ test("the question says what leaves, what happens to the files, and what cannot 
   const many = E.question({ dropped: 3, files: { canRewind: true, files: ["a", "b", "c", "d", "e", "f", "g"] } }, { files: [{ name: "x.png" }] });
   assert.match(many, /the 2 after it/);
   assert.match(many, /\(7\): a, b, c, d, e and 2 more\./);
-  assert.match(many, /pictures are not put back/);
+  assert.match(many, /pictures and files are not put back/);
+  assert.match(E.question({ dropped: 1, files: { canRewind: true, files: [] } }, { files: [], attached: [{ title: "a.pdf" }] }), /files are not put back/);
   assert.match(E.question({ dropped: 1, files: { canRewind: true, files: [] } }, {}), /No files were changed since/);
   assert.match(E.question({ dropped: 1, files: { canRewind: false, error: "No file checkpoint found for this message." } }, {}), /cannot be put back \(No file checkpoint found for this message\): only the conversation goes back/);
 });
