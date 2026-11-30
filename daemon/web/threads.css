@@ -403,6 +403,8 @@ a:hover { color: var(--blue-d); }
 .chip.file-chip { width: auto; max-width: 240px; height: 32px; display: flex; align-items: center; padding: 0 28px 0 10px; font-size: 13px; color: var(--fg); }
 .chip.file-chip span, .attached-files .file-chip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chip.file-chip button { top: 6px; }
+/* The message box while a file is dragged over it. */
+.composer.dropping { outline: 2px dashed var(--muted); outline-offset: 2px; }
 .attached-files { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .attached-files .file-chip { max-width: 260px; padding: 4px 10px; border: 1px solid var(--line2); border-radius: 8px; font-size: 13px; background: var(--img-bg); }
 .commands { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 6px); max-height: min(280px, 45vh); /* above the whole box, never over what was typed */ overflow-y: auto; background: var(--card); border: 1px solid var(--line3); border-radius: 10px; box-shadow: 0 6px 20px var(--pop); padding: 6px; z-index: 4; }

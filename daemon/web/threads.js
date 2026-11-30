@@ -787,6 +787,26 @@
     return chip;
   }
 
+  // wireDrop takes files dragged onto the message box, as a paste or the
+  // picker does. A file dropped anywhere else on the page is ignored, never
+  // opened by the browser in place of the page (which would lose a draft).
+  // Drags that carry no files (the sidebar's own) are left alone.
+  function wireDrop() {
+    const box = $("composer");
+    const files = (e) => !!e.dataTransfer && [...(e.dataTransfer.types || [])].includes("Files");
+    window.addEventListener("dragover", (e) => { if (files(e)) e.preventDefault(); });
+    window.addEventListener("drop", (e) => { if (files(e)) e.preventDefault(); });
+    box.addEventListener("dragover", (e) => { if (!files(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; box.classList.add("dropping"); });
+    box.addEventListener("dragleave", (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove("dropping"); });
+    box.addEventListener("drop", (e) => {
+      box.classList.remove("dropping");
+      if (!files(e)) return;
+      e.preventDefault();
+      addImages(Attach.all(e.dataTransfer));
+      $("input").focus();
+    });
+  }
+
   // addImages takes pictures and files alike: a picture goes to Claude as
   // a picture, any other file is stored and named in the prompt
   // (threadattach.js).
@@ -1200,6 +1220,7 @@
       e.preventDefault();
       addImages(files);
     };
+    wireDrop();
     $("attach").onclick = () => $("file").click();
     $("file").onchange = (e) => { addImages(Attach.all({ files: e.target.files })); e.target.value = ""; };
     $("slash").onclick = () => { S.menu = !S.menu; drawCommands(); };
