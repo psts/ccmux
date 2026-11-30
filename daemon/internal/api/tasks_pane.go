@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -242,7 +243,32 @@ func (s *Server) fileTask(who taskFiler, req paneTaskReq) (string, int, error) {
 	}
 	s.mgr.TasksChanged()
 	s.filedStandsHelpersDown(who.pane, id)
-	return fileMessage(id, parts, after, deref(req.Look)) + s.todoFiled(req.Todo, id), 0, nil
+	return fileMessage(id, parts, after, deref(req.Look)) + s.noChecksWarning(parts) + s.todoFiled(req.Todo, id), 0, nil
+}
+
+// noChecksWarning warns of each part whose repo lists no checks, where the
+// daemon merges: the merge refuses such a repo, and finding that out only
+// after the whole build left a person with three stuck tasks (pairing-llm,
+// task #231). Where nothing merges a person merges by hand, and nothing is
+// said. A repo that cannot be read is logged and skipped: filing goes on.
+func (s *Server) noChecksWarning(parts []store.Part) string {
+	if s.taskSettler == nil || s.taskSettler.Rules().HandMerge {
+		return ""
+	}
+	var out strings.Builder
+	for _, p := range parts {
+		name := filepath.Base(p.RepoPath)
+		ok, trunk, err := taskq.ChecksListed(taskq.ExecGit{}, p.RepoPath)
+		if err != nil {
+			log.Printf("tasks: could not read %s's checks list: %v", name, err)
+			continue
+		}
+		if !ok {
+			fmt.Fprintf(&out, " Warning: %s lists no checks (.claude/qa-gates on %s), so its merge will stop after the build. "+
+				"Add that file with the repo's check lines and commit it on %s before the build ends.", name, trunk, trunk)
+		}
+	}
+	return out.String()
 }
 
 // filedStandsHelpersDown stands down the side helpers of the main session

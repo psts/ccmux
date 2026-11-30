@@ -225,11 +225,29 @@ func (l Lander) prepare(i int, w Work) (checked, error) {
 	if err := l.gateFilesUntouched(w.RepoPath, trunk, rev); err != nil {
 		return checked{}, err
 	}
-	flaked, err := l.checkOnce(i, w, trunk, rev)
+	flaked, err := l.checkWork(i, w, trunk, rev)
 	if err != nil {
 		return checked{}, err
 	}
 	return checked{trunk: trunk, rev: rev, flaked: flaked}, nil
+}
+
+// checkWork runs the work's checks, unless it brings nothing the trunk
+// lacks: work a person merged by hand and then sent to merge again (what
+// the notes of a repo with no checks, or of a branch that changes its gate
+// files, tell them to do). Its commits are in the trunk, so the rebase
+// ended on it and moving the trunk there changes nothing: no check of it
+// would say anything about the work.
+func (l Lander) checkWork(i int, w Work, trunk, rev string) (string, error) {
+	ahead, err := l.MergeGit.Ahead(w.RepoPath, trunk, rev)
+	if err != nil {
+		return "", err
+	}
+	if ahead == 0 {
+		log.Printf("%s: %s part in %s: its work is in %s already; nothing to check", l.Tag, w.Label, w.RepoPath, trunk)
+		return "", nil
+	}
+	return l.checkOnce(i, w, trunk, rev)
 }
 
 // checkOnce runs the work's checks unless an earlier run of this landing
@@ -275,7 +293,7 @@ func (l Lander) check(i int, w Work, trunk string) (string, error) {
 	flaked := l.keepFlakes(w, res.Flaked)
 	switch {
 	case !res.Configured:
-		return "", errors.New("lists no checks (.claude/qa-gates), so nothing shows it is green; merge it by hand")
+		return "", noChecks(trunk)
 	case !res.OK:
 		return "", fixable{i, errors.New("checks failed:\n" + res.Output + l.keepCheckOutput(w, res.Full))}
 	}
@@ -283,6 +301,14 @@ func (l Lander) check(i int, w Work, trunk string) (string, error) {
 		log.Printf("%s: %s: old check output %s not removed: %v", l.Tag, w.Label, checkLog(w.Worktree), err)
 	}
 	return flaked, nil
+}
+
+// noChecks is why work in a repo that lists no checks is not merged, and
+// the two ways on.
+func noChecks(trunk string) error {
+	return fmt.Errorf("lists no checks (%s on %s, with a line that is not a comment), so nothing shows it is green. "+
+		"Add it with the repo's check lines, commit it on %s, then Try merge again. "+
+		"Or merge it by hand, then Try merge again: it finds the work in %s and closes it", gatesFile, trunk, trunk, trunk)
 }
 
 // keepFlakes records the checks that failed once and passed when run again:

@@ -206,7 +206,8 @@ func (g *fakeGit) Uncommitted(worktree string) (string, error) {
 func (g *fakeGit) Rebase(worktree, _ string) (string, error) {
 	return "rev-" + repoOfWorktree(worktree), nil
 }
-func (g *fakeGit) Moved(string, string) (string, error) { return "", nil }
+func (g *fakeGit) Moved(string, string) (string, error)      { return "", nil }
+func (g *fakeGit) Ahead(string, string, string) (int, error) { return 1, nil }
 func (g *fakeGit) ChangedUnder(string, string, string, string) ([]string, error) {
 	return nil, nil
 }

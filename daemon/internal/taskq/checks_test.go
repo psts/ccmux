@@ -184,3 +184,92 @@ func TestGateChecks_AFlakeBeforeAFailureIsKept(t *testing.T) {
 		t.Fatalf("flake then failure = %+v, want red with the flake kept", got)
 	}
 }
+
+// ChecksListed: no file, a comments-only file and a file with a line, on
+// the trunk. The filing warning reads it (api.noChecksWarning).
+func TestChecksListed(t *testing.T) {
+	repo := gitRepo(t)
+	if ok, trunk, err := ChecksListed(ExecGit{}, repo); ok || trunk != "main" || err != nil {
+		t.Fatalf("no file = %v %q %v", ok, trunk, err)
+	}
+	commitGates := func(text string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(repo, ".claude"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(repo, gatesFile), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(repo, "add", gatesFile); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := runGit(repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "gates"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	commitGates("# nothing yet\n")
+	if ok, _, err := ChecksListed(ExecGit{}, repo); ok || err != nil {
+		t.Fatalf("comments only = %v %v", ok, err)
+	}
+	commitGates("# tests\ngo test ./...\n")
+	if ok, _, err := ChecksListed(ExecGit{}, repo); !ok || err != nil {
+		t.Fatalf("a line = %v %v", ok, err)
+	}
+}
+
+// Ahead counts what a branch has that the trunk lacks; 0 once it is in.
+func TestExecGit_Ahead(t *testing.T) {
+	repo := gitRepo(t)
+	for _, args := range [][]string{
+		{"checkout", "-q", "-b", "work"},
+		{"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "w1"},
+	} {
+		if _, err := runGit(repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rev, err := runGit(repo, "rev-parse", "work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := (ExecGit{}).Ahead(repo, "main", rev); n != 1 || err != nil {
+		t.Fatalf("one commit ahead = %d %v", n, err)
+	}
+	if _, err := runGit(repo, "branch", "-f", "main", "work"); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := (ExecGit{}).Ahead(repo, "main", rev); n != 0 || err != nil {
+		t.Fatalf("merged = %d %v", n, err)
+	}
+}
+
+// A hand merge, fast-forward or a merge commit, leaves the rebased branch
+// with nothing the trunk lacks: what lets Try merge again close the task
+// (Lander.checkWork).
+func TestExecGit_HandMergedBranchRebasesToNothingAhead(t *testing.T) {
+	for _, ff := range []string{"--ff-only", "--no-ff"} {
+		repo := gitRepo(t)
+		wt := filepath.Join(t.TempDir(), "task-1")
+		if err := (ExecGit{}).AddWorktree(repo, wt, "task/1-x", "main"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wt, "work.txt"), []byte("work\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", "work.txt"}, {"-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "work"}} {
+			if _, err := runGit(wt, args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := runGit(repo, "-c", "user.email=t@t", "-c", "user.name=t", "merge", "-q", ff, "-m", "by hand", "task/1-x"); err != nil {
+			t.Fatalf("%s merge: %v", ff, err)
+		}
+		rev, err := (ExecGit{}).Rebase(wt, "main")
+		if err != nil {
+			t.Fatalf("%s: rebase: %v", ff, err)
+		}
+		if n, err := (ExecGit{}).Ahead(repo, "main", rev); n != 0 || err != nil {
+			t.Fatalf("%s: ahead after a hand merge = %d %v", ff, n, err)
+		}
+	}
+}

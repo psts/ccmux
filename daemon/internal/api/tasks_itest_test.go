@@ -223,3 +223,51 @@ func TestTasks_AMainSessionFilingStandsItsHelpersDown(t *testing.T) {
 		t.Fatalf("moved on = %v, want only the main session, for its task", got)
 	}
 }
+
+// Where the daemon merges, filing for a repo that lists no checks says so
+// at once: its merge would stop only after the whole build. Once the trunk
+// lists a check, nothing is said.
+func TestTasks_FilingWarnsOfARepoWithNoChecks(t *testing.T) {
+	s, mgr, _ := itestServer(t, "ccmux-api-tasks-nochecks-itest")
+	s.taskSettler = &taskq.Runner{Jobs: mergingJobs{}}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := filepath.Join(t.TempDir(), "app")
+	git := func(args ...string) {
+		t.Helper()
+		full := append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t"}, args...)
+		if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	os.MkdirAll(dir, 0o755)
+	git("init", "-q", "-b", "main")
+	git("commit", "-q", "--allow-empty", "-m", "init")
+	ws, err := mgr.CreateWorkspace("app", dir, dir, "", "tester", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.SeedWindowMembership(ws.ID, "ChartLabs"); err != nil {
+		t.Fatal(err)
+	}
+	file := func(title string) string {
+		t.Helper()
+		rec := do(t, s, "POST", "/v1/panes/"+ws.Panes[0].ID+"/tasks",
+			`{"action":"file","title":"`+title+`","plan":"a plan long enough to say what to build"}`)
+		if rec.Code != 200 {
+			t.Fatalf("filing = %d %s", rec.Code, rec.Body)
+		}
+		return rec.Body.String()
+	}
+	if body := file("First"); !strings.Contains(body, "app lists no checks (.claude/qa-gates on main)") {
+		t.Fatalf("no warning for a repo with no checks: %s", body)
+	}
+	os.MkdirAll(filepath.Join(dir, ".claude"), 0o755)
+	os.WriteFile(filepath.Join(dir, ".claude", "qa-gates"), []byte("go test ./...\n"), 0o644)
+	git("add", ".claude/qa-gates")
+	git("commit", "-q", "-m", "gates")
+	if body := file("Second"); strings.Contains(body, "lists no checks") {
+		t.Fatalf("a warning though the trunk lists a check: %s", body)
+	}
+}

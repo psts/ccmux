@@ -124,6 +124,21 @@ func failureOf(line string, run lineRun, first *lineRun) (string, string) {
 // checked: a worker that edited the list on its branch must not grade its
 // own work by it. A list the repo does not track is read from its folder;
 // a git error is an error, never taken to mean the trunk has no list.
+// ChecksListed says whether repo's trunk lists checks a merge can run
+// (gate lines that are not comments), and names the trunk. A merge of
+// work in a repo that lists none stops (Lander.check).
+func ChecksListed(g Git, repo string) (bool, string, error) {
+	trunk, err := g.Trunk(repo)
+	if err != nil {
+		return false, "", err
+	}
+	lines, err := gateLines(repo, trunk)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, trunk, nil
+	}
+	return len(lines) > 0, trunk, err
+}
+
 func gateLines(repo, trunk string) ([]string, error) {
 	text, err := trunkGates(repo, trunk)
 	if err != nil {

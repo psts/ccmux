@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -35,6 +36,9 @@ type MergeGit interface {
 	FastForward(repo, rev, trunk string) error
 	// ChangedUnder lists the files under dir that rev changes against trunk.
 	ChangedUnder(repo, trunk, rev, dir string) ([]string, error)
+	// Ahead counts the commits rev has that trunk lacks: 0 for work that
+	// is in the trunk already (a person merged it by hand).
+	Ahead(repo, trunk, rev string) (int, error)
 	// RemoveWorktree removes a merged part's worktree and its branch.
 	RemoveWorktree(repo, path, branch, trunk string) error
 }
@@ -301,6 +305,14 @@ func dropCopiedSettings(path string) error {
 	}
 	_ = os.Remove(filepath.Join(path, ".claude")) // only when that left it empty
 	return nil
+}
+
+func (ExecGit) Ahead(repo, trunk, rev string) (int, error) {
+	out, err := runGit(repo, "rev-list", "--count", trunk+".."+rev)
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(strings.TrimSpace(out))
 }
 
 // ChangedUnder lists the files under dir that differ between trunk and rev:

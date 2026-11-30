@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -239,6 +240,7 @@ type fakeGit struct {
 	ffErr       map[string]error       // repo -> its fast-forward fails
 	rmErr       map[string]error       // repo -> its worktree will not go
 	gateChanges map[string][]string    // repo -> files its branch changes under .claude
+	inTrunk     map[string]bool        // repo -> its work is in the trunk already (merged by hand)
 	dirty       map[string]string      // repo -> uncommitted work in its worktree
 	moved       map[string]string      // repo -> how its worktree changed after the checks
 	ffs         []string               // repos fast-forwarded, in order
@@ -258,6 +260,17 @@ func (g *fakeGit) TrunkBlocked(repo, trunk string) (FolderBlock, error) {
 		return FolderBlock{Kind: BlockUncommitted, Repo: repo, Why: why}, nil
 	}
 	return FolderBlock{}, nil
+}
+
+// Ahead is 1 (work to land) unless the test put the repo's work in its
+// trunk already (inTrunk).
+func (g *fakeGit) Ahead(repo, trunk, rev string) (int, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.inTrunk[repo] {
+		return 0, nil
+	}
+	return 1, nil
 }
 func (g *fakeGit) ChangedUnder(repo, trunk, rev, dir string) ([]string, error) {
 	g.mu.Lock()
@@ -320,10 +333,12 @@ func (g *fakeGit) RemoveWorktree(repo, path, branch, trunk string) error {
 // fakeChecks answers per repo; a repo not listed passes.
 type fakeChecks struct {
 	results map[string]CheckResult
-	during  func() // runs while the checks run
+	during  func()       // runs while the checks run
+	ran     atomic.Int32 // how many times Run was called
 }
 
 func (c *fakeChecks) Run(repo, worktree, trunk string) CheckResult {
+	c.ran.Add(1)
 	if c.during != nil {
 		c.during()
 	}
@@ -364,7 +379,7 @@ type rig struct {
 func newRig(t *testing.T) *rig {
 	g := &rig{st: &memStore{}, host: &fakeHost{panes: map[string]PaneState{}},
 		git: &fakeGit{blocked: map[string]string{}, clash: map[string]bool{}, dirty: map[string]string{}, moved: map[string]string{}, ffErr: map[string]error{}, rmErr: map[string]error{},
-			gateChanges: map[string][]string{}},
+			gateChanges: map[string][]string{}, inTrunk: map[string]bool{}},
 		checks: &fakeChecks{results: map[string]CheckResult{}},
 		now:    time.Date(2026, 11, 3, 23, 0, 0, 0, time.UTC)}
 	g.t, g.jobs = t, &fakeJobs{t: t, dir: t.TempDir(), startErr: map[string]error{}}
@@ -875,8 +890,34 @@ func TestMerge_NoChecksIsNoMerge(t *testing.T) {
 	g.doneParts(1)
 	g.checks.results["/p/app"] = CheckResult{}
 	g.tick()
-	if got := g.st.task(1); got.Status != MergeFailed || !strings.Contains(got.Note, "merge it by hand") || len(g.git.ffs) != 0 {
+	got := g.st.task(1)
+	if got.Status != MergeFailed || len(g.git.ffs) != 0 {
 		t.Fatalf("no checks = %+v, ffs %v", got, g.git.ffs)
+	}
+	// The note says how on: add the list on the trunk, or merge by hand.
+	for _, want := range []string{".claude/qa-gates on dev", "commit it on dev, then Try merge again", "merge it by hand"} {
+		if !strings.Contains(got.Note, want) {
+			t.Fatalf("note lacks %q: %q", want, got.Note)
+		}
+	}
+}
+
+// Work a person merged by hand lands when it is sent to merge again, with
+// no checks run: it brings nothing the trunk lacks. Before, a repo with no
+// checks failed this the same way for good, though its note said to do it.
+func TestMerge_HandMergedWorkClosesWithoutChecks(t *testing.T) {
+	g := newRig(t)
+	g.feature(1, 0, "app")
+	g.tick()
+	g.doneParts(1)
+	g.checks.results["/p/app"] = CheckResult{}
+	g.git.inTrunk["/p/app"] = true
+	g.tick()
+	if got := g.st.task(1); got.Status != Done {
+		t.Fatalf("hand-merged work = %+v", got)
+	}
+	if n := g.checks.ran.Load(); n != 0 {
+		t.Fatalf("checks ran %d times on work already in the trunk", n)
 	}
 }
 
