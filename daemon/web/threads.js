@@ -135,6 +135,15 @@
     sessions: () => S.sessions, sessionHref: (id) => R.threadHref({ kind: "session", id }), openSession: (id) => select({ kind: "session", id }),
   });
 
+  // On a phone (threadphone.js) the list and the view on screen are two
+  // screens; "‹ Threads" and the phone's Back go from a view to the list.
+  const Phone = window.ccmuxThreadPhone.create({
+    doc: document, history, location, swipe: window.ccmuxDrawerSwipe || null,
+    media: window.matchMedia ? window.matchMedia("(max-width: 900px)") : null,
+    viewOpen: () => S.sel.kind !== "none" || Tasks.isOpen() || Todo.isOpen(),
+    toList: () => select({ kind: "none" }),
+  });
+
   // The Git tab (threadcommits.js): what the picked session's repo
   // has not shipped yet.
   const Commits = window.ccmuxThreadCommits.create({ call, changed: () => schedule(), now: () => Date.now() });
@@ -260,7 +269,7 @@
     Past.reset();
     keepDraft(S.sel, sel);
     S.sel = sel;
-    if (push) history.pushState(null, "", Side.keepAlone(R.threadHref(sel)));
+    if (push) history.pushState(Phone.entry(sel.kind !== "none"), "", Side.keepAlone(R.threadHref(sel)));
     S.stream = Stream.fresh();
     S.drawn.clear();
     $("blocks").textContent = "";
@@ -270,7 +279,6 @@
     Object.assign(S, { error: "", restarted: false, awaitBoot: null, picked: "", menu: false, detail: null, said: "" });
     closeSock();
     if (sel.kind === "session") openSock();
-    document.getElementById("page").classList.remove("side-open");
     drawAll();
     maybeActed();
     loadTeam();
@@ -384,6 +392,7 @@
     drawDetail();
     drawComposer();
     Live.draw();
+    Phone.sync(R.threadHref(S.sel));
   }
 
   // drawSide leaves the sidebar alone while a group is being dragged: a
@@ -618,14 +627,8 @@
     return null;
   }
 
-  // On a phone the page is one column (threads.css, max-width 900px) and the
-  // page itself scrolls, not #stream: the conversation's end is then the
-  // bottom of #main, where the composer sits.
-  const pageScrolls = () => !!(window.matchMedia && window.matchMedia("(max-width: 900px)").matches);
-
   // pastEnd is how far the conversation's end is below what is on screen.
   function pastEnd() {
-    if (pageScrolls()) return $("main").getBoundingClientRect().bottom - window.innerHeight;
     const box = $("stream");
     return box.scrollHeight - box.scrollTop - box.clientHeight;
   }
@@ -691,8 +694,7 @@
   // through a picture that loads late and pushes the end down; scrolling up
   // lets go.
   function pinToEnd() {
-    if (pageScrolls()) window.scrollBy(0, pastEnd());
-    else $("stream").scrollTop = $("stream").scrollHeight;
+    $("stream").scrollTop = $("stream").scrollHeight;
     S.pinned = true;
   }
 
@@ -700,7 +702,6 @@
     const scroller = $("stream");
     const heard = () => { S.pinned = nearBottom(); };
     scroller.addEventListener("scroll", heard);
-    window.addEventListener("scroll", heard); // a phone scrolls the page
     scroller.addEventListener("load", () => { if (S.pinned) pinToEnd(); }, true); // an image's load does not bubble: heard on the way down
   }
 
@@ -1259,7 +1260,7 @@
     $("notes").onclick = () => Notes.open();
     $("past-back").onclick = () => Past.back();
     $("new-thread").onclick = () => { const ws = workspace(); if (ws) select({ kind: "draft", ws: ws.id, as: "thread" }); };
-    $("side-toggle").onclick = () => $("page").classList.toggle("side-open");
+    $("side-toggle").onclick = Phone.back;
     $("add-repo").onclick = () => { // in the group of the repo on screen, if any
       const ws = workspace(), win = ws ? window.ccmuxThreadGroups.windowOf(S.windows, ws.id) : null;
       NewRepo.open(win ? win.name : "");
@@ -1284,6 +1285,7 @@
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });
     S.user = await identity();
     await Side.load(); // before the first draw, so the groups do not jump into place
+    Phone.land(Side.keepAlone(R.THREADS));
     Tasks.refresh();
     Todo.refresh();
     connectFeed();

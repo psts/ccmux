@@ -131,7 +131,7 @@ const lead = { id: "lead1", workspaceId: "ws1", kind: "lead", cwd: "/p/app", mod
 
 async function boot(opts = {}) {
   const doc = page();
-  const book = { calls: [], sockets: [], timers: [], intervals: [], frames: [], pushed: [], opened: [], scrolledBy: [] };
+  const book = { calls: [], sockets: [], timers: [], intervals: [], frames: [], pushed: [], opened: [] };
   const workspaces = opts.workspaces || [repo];
   const lists = { windows: opts.windows || [{ id: "w1", name: "ChartLabs", workspaceIds: workspaces.map((w) => w.id) }], workspaces, sessions: opts.sessions || [] };
   const routes = [
@@ -154,7 +154,7 @@ async function boot(opts = {}) {
   const ctx = {
     console, document: doc, fetch, URLSearchParams, URL: Object.assign(function (...a) { return new URL(...a); }, { createObjectURL: () => "blob:x", revokeObjectURL() {} }), Blob,
     location: { search: opts.search || "", protocol: "http:", host: "d", href: "" },
-    history: { pushState: (_s, _t, url) => book.pushed.push(url) },
+    history: { state: null, pushState(state, _t, url) { this.state = state; book.pushed.push(url); }, back() { book.wentBack = (book.wentBack || 0) + 1; } },
     localStorage: opts.storage || { getItem: () => "stored-name" }, navigator: opts.push ? pushBrowser(book).navigator : {},
     WebSocket: function (url) { const s = { url: String(url), readyState: 1, sent: [], send: (x) => s.sent.push(JSON.parse(x)), close() { s.closed = true; } }; book.sockets.push(s); return s; },
     requestAnimationFrame: (fn) => book.frames.push(fn), setTimeout: (fn, ms) => { book.timers.push({ fn, ms }); return book.timers.length; }, clearTimeout() {}, setInterval: (fn, ms) => { book.intervals.push({ fn, ms }); },
@@ -163,11 +163,10 @@ async function boot(opts = {}) {
     // The Settings window's tabs: identity.js bounds its whoami read, and the
     // Agents tab says on document when it read the bases.
     AbortController, Event: function (type) { this.type = type; },
-    // A phone: one column, and the page itself scrolls (threads.css).
-    ...(opts.phone ? { matchMedia: (q) => ({ matches: q === "(max-width: 900px)", addEventListener() {} }), innerHeight: 700, scrollBy: (_x, y) => book.scrolledBy.push(y) } : {}),
+    // A phone: the list and the view are two screens (threads.css, threadphone.js).
+    ...(opts.phone ? { matchMedia: (q) => ({ matches: q === "(max-width: 900px)", addEventListener() {} }) } : {}),
     ...(opts.push ? pushBrowser(book).globals : {}),
   };
-  if (opts.phone) { book.mainBottom = 700; doc.getElementById("main").getBoundingClientRect = () => ({ bottom: book.mainBottom }); }
   ctx.window = ctx;
   vm.createContext(ctx);
   for (const f of scripts) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
@@ -627,16 +626,45 @@ test("the conversation stays pinned to its end, also when a picture loads late, 
   assert.equal(box.scrollTop, 200, "and is left where they are");
 });
 
-test("on a phone the page scrolls, and a conversation just opened still lands at its end", async () => {
+test("on a phone a conversation opened by its address lands at its end, in its own box", async () => {
   const p = await boot({ sessions: [lead], search: "?s=lead1", phone: true });
-  p.book.mainBottom = 2000; // where #main ends, from the top of the screen
-  p.book.scrolledBy.length = 0;
+  assert.equal(p.$("page").classList.contains("phone-view"), true, "the conversation is on screen, over the list");
+  const box = p.$("stream");
+  Object.assign(box, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 });
   await p.frame(snapshot());
-  assert.equal(p.book.scrolledBy.pop(), 1300, "the page moves until the end of the conversation is at the foot of the screen");
-  p.book.mainBottom = 900; // the reader went up to read
-  p.book.winscroll();
-  await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
-  assert.equal(p.book.scrolledBy.length, 0, "and is left where they are");
+  assert.equal(box.scrollTop, 1000, "#stream scrolls on a phone too, and opens at the end");
+});
+
+test("on a phone the list comes first, a row slides its conversation in, and ‹ Threads goes back to the list", async () => {
+  const p = await boot({ sessions: [lead], phone: true });
+  assert.equal(p.$("page").classList.contains("phone-view"), false, "nothing picked: the list");
+  assert.equal(p.$("sheet-picks").children.includes(p.$("settings-pill")), true, "the pickers wait in the ⓘ sheet");
+  assert.equal(p.$("sheet-detail").children.includes(p.$("detail")), true, "and so does the right panel");
+  p.$("tree").querySelector(".row").click();
+  await p.settle();
+  assert.equal(p.$("page").classList.contains("phone-view"), true);
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=lead1", "one entry, so the phone's Back comes back to the list");
+  assert.equal(p.book.pushed.length, 0);
+  p.$("info").click();
+  assert.equal(p.$("info-layer").classList.contains("hidden"), false, "ⓘ opens the sheet");
+  assert.equal(p.$("more").open, true, "with the ⋯ entries laid out in it");
+  p.$("info-scrim").click();
+  assert.equal(p.$("info-layer").classList.contains("hidden"), true, "a tap beside it closes it");
+  p.$("side-toggle").click();
+  assert.equal(p.book.wentBack, 1, "‹ Threads is the phone's Back: the list's entry is under the conversation's");
+});
+
+test("on a phone the task queue pushes an entry of its own, so Back closes it", async () => {
+  const p = await boot({ sessions: [lead], phone: true });
+  const tasksRow = p.$("tree").querySelector(".side-tasks");
+  assert.ok(tasksRow, "the group's Tasks row");
+  tasksRow.click();
+  await p.settle();
+  assert.equal(p.$("page").classList.contains("phone-view"), true);
+  assert.equal(p.book.pushed.length, 1, "the queue changes no address, but leaves an entry to go back from");
+  p.book.winpopstate();
+  await p.settle();
+  assert.equal(p.$("page").classList.contains("phone-view"), false, "Back: the list again");
 });
 
 test("a finished turn nobody has looked at pulses green on its repo row, and an idle one does not pulse", async () => {

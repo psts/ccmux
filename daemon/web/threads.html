@@ -39,7 +39,8 @@
 
     <main id="main">
       <header id="head">
-        <button id="side-toggle" type="button" aria-label="Threads">&#9776;</button>
+        <!-- A phone only (threadphone.js): back to the list of threads -->
+        <button id="side-toggle" type="button" aria-label="Back to the threads">&#8249; Threads</button>
         <div class="head-title">
           <div class="title-row">
             <h1 id="title">Threads</h1>
@@ -74,6 +75,7 @@
         <button id="new-thread" class="primary-sm hidden" type="button" title="A new thread in this repo: its own session, and its own copy of the repo once it changes something">+ New thread</button>
         <button id="notes" class="head-icon hidden" type="button" title="Notes" aria-label="Notes">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
+          <span class="sheet-label">Notes</span>
         </button>
         <details id="more" class="more hidden">
           <summary title="More">&#8943;</summary>
@@ -87,6 +89,9 @@
             <button id="end" type="button">End this session</button>
           </div>
         </details>
+        <!-- A phone only (threadphone.js): opens the sheet below, which
+             holds the pickers, actions, gauge and the right panel there -->
+        <button id="info" class="head-icon" type="button" title="Details" aria-label="Details and actions">&#9432;</button>
       </header>
 
       <div id="model-bar" class="bar blue hidden" role="status">
@@ -159,6 +164,25 @@
       <div id="tab-team" class="tab-body hidden"></div>
       <div id="tab-steps" class="tab-body hidden"></div>
     </aside>
+  </div>
+
+  <!-- On a phone, the ⓘ button's sheet (threadphone.js): the header's
+       pickers and actions, the gauge, and the Git/Helpers/Steps panel are
+       moved into its parts while the phone layout holds, and back after. -->
+  <div id="info-layer" class="info-layer hidden">
+    <div id="info-scrim" class="info-scrim"></div>
+    <div id="info-sheet" class="info-sheet" role="dialog" aria-modal="true" aria-label="Details and actions">
+      <div id="info-grab" class="info-grab">
+        <span class="grab-bar" aria-hidden="true"></span>
+        <button id="info-close" class="info-close" type="button" aria-label="Close">&#10005;</button>
+      </div>
+      <div id="info-body" class="info-body">
+        <div id="sheet-picks" class="sheet-part"></div>
+        <div id="sheet-acts" class="sheet-part sheet-acts"></div>
+        <div id="sheet-gauge" class="sheet-part"></div>
+        <div id="sheet-detail" class="sheet-part"></div>
+      </div>
+    </div>
   </div>
 
   <!-- Skills and plugins (threadcapsctl.js): a repo's or group's panel, and
@@ -257,6 +281,8 @@
   <script src="/threadhostnamesctl.js"></script>
   <script src="/notes.js"></script>
   <script src="/threadnotesctl.js"></script>
+  <script src="/drawerswipe.js"></script>
+  <script src="/threadphone.js"></script>
   <script src="/threads.js"></script>
   <script src="/build.js"></script>
   <script src="/update.js"></script>

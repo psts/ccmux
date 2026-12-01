@@ -57,8 +57,10 @@
     return;
   }
   root.ccmuxDrawerSwipe = api;
-  // The page: the drawer is app.js's, and only exists as such on a phone
-  // (style.css, max-width: 700px).
+  // The lens: the drawer is app.js's, and only exists as such on a phone
+  // (style.css, max-width: 700px). The thread page has no #app: it loads
+  // this file for attach alone (threadphone.js wires its own screens).
+  if (!root.document.getElementById("app")) return;
   const phone = root.matchMedia("(max-width: 700px)");
   const app = () => root.document.getElementById("app");
   attach(root.document, {

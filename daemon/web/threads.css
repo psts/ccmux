@@ -441,19 +441,76 @@ a:hover { color: var(--blue-d); }
 .cm-body { margin: 0; font-family: var(--mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--fg); }
 .cost { font-size: 12px; color: var(--muted); border-top: 1px solid var(--soft); padding-top: 10px; margin-top: 4px; }
 
-/* --- one column on a phone --- */
+/* --- a phone: two screens (threadphone.js) ---
+   The list (#side) fills the screen; the view on screen (#main) slides in
+   over it while #page has .phone-view. Nothing scrolls the page itself:
+   the list, the conversation, the queue and the to-do list each scroll in
+   their own box, so the bar stays at the top and the box at the bottom. */
+#info, .info-layer, .sheet-label { display: none; }
 @media (max-width: 900px) {
-  #page { flex-direction: column; height: auto; min-height: 100%; }
-  #side { flex: none; max-width: none; width: 100%; border-right: 0; border-bottom: 1px solid var(--line2); display: none; }
-  #page.side-open #side { display: flex; }
-  #side-toggle { display: block; }
-  #main { flex: none; min-height: 100vh; }
-  #head, .bar, .goal, #main > #tasks { padding-left: 16px; padding-right: 16px; }
-  .stream { padding: 16px; }
-  .composer { width: calc(100% - 32px); position: sticky; bottom: 12px; }
-  #detail { flex: none; max-width: none; width: 100%; border-left: 0; border-top: 1px solid var(--line); }
+  html, body { overflow: hidden; overscroll-behavior: none; }
+  #page { position: relative; display: block; height: 100vh; height: 100dvh; overflow: hidden; }
+  #side { position: absolute; inset: 0; width: 100%; max-width: none; min-width: 0; border-right: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+  #main { position: absolute; inset: 0; z-index: 2; transform: translateX(100%); visibility: hidden; transition: transform .26s ease, visibility 0s linear .26s; }
+  #page.phone-view #main { transform: none; visibility: visible; transition: transform .26s ease; }
+  #page.phone-view #side { visibility: hidden; transition: visibility 0s linear .26s; }
+  #page > #detail { display: none; }
+
+  /* the bar: back, the title, Stop, ⓘ; one row */
+  #head { flex-wrap: nowrap; gap: 8px; min-height: 56px; padding: 6px 10px 6px 6px; padding-top: max(6px, env(safe-area-inset-top)); }
+  #side-toggle { display: block; flex: none; width: auto; height: 36px; padding: 0 8px; border: 0; background: transparent; color: var(--fg); font-size: 15px; font-weight: 500; white-space: nowrap; }
+  .head-title { gap: 1px; }
+  .title-row { gap: 6px; }
+  #title { font-size: 16px; flex: 0 1 auto; }
+  #state { flex: none; font-size: 0; gap: 0; }
+  #meta { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #info { display: flex; flex: none; width: 36px; height: 36px; font-size: 18px; }
+  #page.tasks-mode #info { display: none; }
+
+  .bar, .goal, #main > #tasks { padding-left: 16px; padding-right: 16px; }
+  .rt { padding: 14px 16px 24px; }
+  #tasks, .rt { overscroll-behavior: contain; }
+  .stream { padding: 16px; overscroll-behavior: contain; }
   .b-user { max-width: 92%; }
   .ask .ac-q-options { grid-template-columns: 1fr; }
+
+  /* the box at the bottom: compact, one line until typing grows it */
+  .composer { flex: none; width: auto; margin: 0 8px calc(8px + env(safe-area-inset-bottom)); padding: 8px 10px; gap: 6px; }
+  .composer textarea { font-size: 16px; max-height: 30vh; field-sizing: content; min-height: 24px; } /* 16px: iOS zooms into a smaller box */
+  .composer-row { flex-wrap: nowrap; gap: 6px; }
+  .composer-row .icon, .composer-row .mono { height: 34px; }
+  .composer .primary { height: 34px; margin-left: auto; }
+  #hint { display: none; }
+
+  /* the ⓘ sheet */
+  .info-layer { display: block; position: fixed; inset: 0; z-index: 15; }
+  .info-layer.hidden { display: none !important; }
+  .info-scrim { position: absolute; inset: 0; background: var(--scrim); }
+  .info-sheet { position: absolute; left: 0; right: 0; bottom: 0; height: 80vh; height: 80dvh; display: flex; flex-direction: column; background: var(--card); color: var(--fg); border-radius: 14px 14px 0 0; box-shadow: 0 -6px 24px var(--shadow); }
+  .info-grab { position: relative; flex: none; height: 40px; display: flex; align-items: center; justify-content: center; touch-action: none; }
+  .grab-bar { width: 40px; height: 5px; border-radius: 3px; background: var(--line3); }
+  .info-close { position: absolute; right: 8px; top: 4px; width: 32px; height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 15px; }
+  .info-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px calc(16px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 14px; }
+  .sheet-part:not(:has(> :not(.hidden):not(.blank))) { display: none; } /* nothing to show in it */
+  .info-sheet .pill { display: flex; flex-direction: column; height: auto; }
+  .info-sheet .pill:not(:has(> .pick:not(.hidden))) { display: none; }
+  .info-sheet .pick { min-height: 44px; font-size: 14px; }
+  .info-sheet .pick:not(.hidden) ~ .pick:not(.hidden) { border-left: 0; border-top: 1px solid var(--line3); }
+  .info-sheet .pick-shown { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .sheet-acts { display: flex; flex-direction: column; gap: 6px; }
+  .sheet-acts > button { display: flex; align-items: center; width: 100%; height: 44px; font-size: 14px; justify-content: flex-start; padding: 0 14px; gap: 8px; }
+  .sheet-acts > #new-thread { text-align: left; }
+  .info-sheet .sheet-label { display: inline; font-size: 14px; color: var(--fg); }
+  .sheet-acts > #more.blank { display: none; }
+  .info-sheet #more summary { display: none; }
+  .info-sheet .more-menu { position: static; box-shadow: none; min-width: 0; padding: 4px; }
+  .info-sheet .more-menu button { min-height: 44px; font-size: 14px; }
+  .info-sheet #gauge { width: auto; }
+  .info-sheet #gauge.blank { display: none; }
+  .info-sheet #detail { flex: none; width: auto; max-width: none; min-width: 0; border: 1px solid var(--line); border-radius: 10px; overflow: visible; }
+}
+@media (max-width: 900px) and (prefers-reduced-motion: reduce) {
+  #main, #page.phone-view #main, #page.phone-view #side { transition: none; }
 }
 
 /* --- a thread's team: the Helpers tab --- */
