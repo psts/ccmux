@@ -17,8 +17,9 @@ test("only a list → view move with no entry of its own pushes one", () => {
   assert.strictEqual(P.needsEntry("list", "view", { view: 1 }), false, "a conversation pushed its address already");
   assert.strictEqual(P.needsEntry("view", "view", null), false);
   assert.strictEqual(P.needsEntry("view", "list", null), false);
-  assert.deepStrictEqual(P.entry(true), { view: 1 });
-  assert.strictEqual(P.entry(false), null);
+  assert.deepStrictEqual(P.entry(true, null), { view: 1 }, "a view over the list");
+  assert.deepStrictEqual(P.entry(true, { view: 1 }), { view: 2 }, "a helper opened from a lead's conversation");
+  assert.strictEqual(P.entry(false, { view: 2 }), null);
 });
 
 // A small DOM: elements by id, a parent and an ordered list of children.
@@ -44,13 +45,14 @@ function fakeDoc(ids) {
   };
   ids.forEach(make);
   const head = byId.get("head");
+  head.appendChild(byId.get("restart-later")); // in the title row, really; the order is what is kept
   ["settings-pill", "gauge", "past", "new-thread", "notes", "more", "info"].forEach((id) => head.appendChild(byId.get(id)));
   byId.get("page").appendChild(head);
   byId.get("page").appendChild(byId.get("detail"));
   return { getElementById: (id) => byId.get(id) || null, addEventListener() {} };
 }
 
-const IDS = ["page", "head", "settings-pill", "gauge", "past", "new-thread", "notes", "more", "info", "detail",
+const IDS = ["page", "head", "restart-later", "settings-pill", "gauge", "past", "new-thread", "notes", "more", "info", "detail",
   "info-layer", "info-scrim", "info-close", "info-grab", "sheet-picks", "sheet-acts", "sheet-gauge", "sheet-detail"];
 
 function phone(opts = {}) {
@@ -61,7 +63,7 @@ function phone(opts = {}) {
     state: opts.state || null,
     pushState(s, _t, url) { this.state = s; book.pushed.push(url); },
     replaceState(s, _t, url) { this.state = s; book.replaced.push(url); },
-    back() { book.back++; },
+    go(n) { book.back = n; },
   };
   let open = !!opts.open;
   const ui = P.create({ doc, media, history, location: { href: "/threads.html?s=a" }, swipe: null, viewOpen: () => open, toList: () => { book.toList++; } });
@@ -71,19 +73,19 @@ function phone(opts = {}) {
 test("the header's extras move into the sheet on a phone, and back in their order when wide", () => {
   const t = phone();
   const $ = (id) => t.doc.getElementById(id);
-  assert.deepStrictEqual($("sheet-acts").children.map((c) => c.id), ["past", "new-thread", "notes", "more"]);
+  assert.deepStrictEqual($("sheet-acts").children.map((c) => c.id), ["restart-later", "past", "new-thread", "notes", "more"]);
   assert.deepStrictEqual($("head").children.map((c) => c.id), ["info"]);
   assert.strictEqual($("detail").parentNode, $("sheet-detail"));
   t.media.matches = false;
   t.media.listeners.forEach((fn) => fn());
-  assert.deepStrictEqual($("head").children.map((c) => c.id), ["settings-pill", "gauge", "past", "new-thread", "notes", "more", "info"]);
+  assert.deepStrictEqual($("head").children.map((c) => c.id), ["restart-later", "settings-pill", "gauge", "past", "new-thread", "notes", "more", "info"]);
   assert.deepStrictEqual($("page").children.map((c) => c.id), ["head", "detail"]);
   assert.strictEqual($("more").open, false, "⋯ is a closed menu again");
 });
 
 test("a wide screen moves nothing", () => {
   const t = phone({ wide: true });
-  assert.strictEqual(t.doc.getElementById("head").children.length, 7);
+  assert.strictEqual(t.doc.getElementById("head").children.length, 8);
   t.ui.openSheet();
   assert.strictEqual(t.ui.sheetOpen(), false, "ⓘ has no sheet there");
 });
@@ -98,7 +100,17 @@ test("going to a view with no address of its own pushes one entry, once", () => 
   assert.strictEqual(t.book.pushed.length, 1);
   assert.strictEqual(t.doc.getElementById("page").classList.contains("phone-view"), true);
   t.ui.back();
-  assert.strictEqual(t.book.back, 1, "back is the browser's Back while the list is under it");
+  assert.strictEqual(t.book.back, -1, "back is the browser's Back while the list is under it");
+  t.history.state = { view: 3 };
+  t.ui.back();
+  assert.strictEqual(t.book.back, -3, "three views deep, all the way to the list");
+});
+
+test("a page opened at a view shows it at once", () => {
+  const t = phone({ open: true });
+  assert.strictEqual(t.doc.getElementById("page").classList.contains("phone-view"), true);
+  t.ui.sync("k");
+  assert.strictEqual(t.book.pushed.length, 0, "land, not sync, gives it the list under it");
 });
 
 test("back with no list entry under the view goes to the list itself", () => {

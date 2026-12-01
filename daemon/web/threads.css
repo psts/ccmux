@@ -450,7 +450,7 @@ a:hover { color: var(--blue-d); }
 @media (max-width: 900px) {
   html, body { overflow: hidden; overscroll-behavior: none; }
   #page { position: relative; display: block; height: 100vh; height: 100dvh; overflow: hidden; }
-  #side { position: absolute; inset: 0; width: 100%; max-width: none; min-width: 0; border-right: 0; padding-bottom: calc(16px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+  #side { position: absolute; inset: 0; width: 100%; max-width: none; min-width: 0; border-right: 0; padding-top: max(16px, env(safe-area-inset-top)); padding-bottom: calc(16px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
   #main { position: absolute; inset: 0; z-index: 2; transform: translateX(100%); visibility: hidden; transition: transform .26s ease, visibility 0s linear .26s; }
   #page.phone-view #main { transform: none; visibility: visible; transition: transform .26s ease; }
   #page.phone-view #side { visibility: hidden; transition: visibility 0s linear .26s; }

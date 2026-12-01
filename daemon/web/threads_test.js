@@ -153,8 +153,13 @@ async function boot(opts = {}) {
   };
   const ctx = {
     console, document: doc, fetch, URLSearchParams, URL: Object.assign(function (...a) { return new URL(...a); }, { createObjectURL: () => "blob:x", revokeObjectURL() {} }), Blob,
-    location: { search: opts.search || "", protocol: "http:", host: "d", href: "" },
-    history: { state: null, pushState(state, _t, url) { this.state = state; book.pushed.push(url); }, back() { book.wentBack = (book.wentBack || 0) + 1; } },
+    location: { search: opts.search || "", protocol: "http:", host: "d", href: opts.phone ? "/threads.html" + (opts.search || "") : "" },
+    history: {
+      state: null,
+      pushState(state, _t, url) { this.state = state; book.pushed.push(url); },
+      replaceState(state, _t, url) { this.state = state; (book.replaced ||= []).push(url); },
+      go(n) { book.wentBack = n; },
+    },
     localStorage: opts.storage || { getItem: () => "stored-name" }, navigator: opts.push ? pushBrowser(book).navigator : {},
     WebSocket: function (url) { const s = { url: String(url), readyState: 1, sent: [], send: (x) => s.sent.push(JSON.parse(x)), close() { s.closed = true; } }; book.sockets.push(s); return s; },
     requestAnimationFrame: (fn) => book.frames.push(fn), setTimeout: (fn, ms) => { book.timers.push({ fn, ms }); return book.timers.length; }, clearTimeout() {}, setInterval: (fn, ms) => { book.intervals.push({ fn, ms }); },
@@ -629,6 +634,8 @@ test("the conversation stays pinned to its end, also when a picture loads late, 
 test("on a phone a conversation opened by its address lands at its end, in its own box", async () => {
   const p = await boot({ sessions: [lead], search: "?s=lead1", phone: true });
   assert.equal(p.$("page").classList.contains("phone-view"), true, "the conversation is on screen, over the list");
+  assert.deepEqual(p.book.replaced, ["/threads.html"], "the address it opened at becomes the list");
+  assert.deepEqual(p.book.pushed, ["/threads.html?s=lead1"], "and the conversation one entry above it, so Back stays on the page");
   const box = p.$("stream");
   Object.assign(box, { scrollHeight: 1000, clientHeight: 400, scrollTop: 0 });
   await p.frame(snapshot());
@@ -651,7 +658,7 @@ test("on a phone the list comes first, a row slides its conversation in, and ‹
   p.$("info-scrim").click();
   assert.equal(p.$("info-layer").classList.contains("hidden"), true, "a tap beside it closes it");
   p.$("side-toggle").click();
-  assert.equal(p.book.wentBack, 1, "‹ Threads is the phone's Back: the list's entry is under the conversation's");
+  assert.equal(p.book.wentBack, -1, "‹ Threads is the phone's Back: the list's entry is under the conversation's");
 });
 
 test("on a phone the task queue pushes an entry of its own, so Back closes it", async () => {

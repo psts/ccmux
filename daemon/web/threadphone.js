@@ -14,7 +14,9 @@
   // What moves into the sheet on a phone, by the sheet's part it goes to.
   const PARTS = [
     ["sheet-picks", ["settings-pill"]],
-    ["sheet-acts", ["past", "new-thread", "notes", "more"]],
+    // "Restart" to apply a model change put off with Later: in the bar it
+    // would leave the title no room beside Stop.
+    ["sheet-acts", ["restart-later", "past", "new-thread", "notes", "more"]],
     ["sheet-gauge", ["gauge"]],
     ["sheet-detail", ["detail"]],
   ];
@@ -28,9 +30,11 @@
   // task queue or a to-do list changes no address and pushes none.
   const needsEntry = (was, now, state) => was === "list" && now === "view" && !(state && state.view);
 
-  // entry is the history state a pushed address carries: a view's is
-  // marked, so Back on it can tell there is a list under it.
-  const entry = (isView) => (isView ? { view: 1 } : null);
+  // entry is the history state a pushed address carries, given the state
+  // of the entry it goes on top of: a view's says how many views deep it
+  // is above the list, so "‹ Threads" goes all the way back to it (a
+  // helper's conversation opened from a lead's is two deep).
+  const entry = (isView, below) => (isView ? { view: ((below && below.view) || 0) + 1 } : null);
 
   // mover moves PARTS' elements into the sheet and back where they were.
   function mover(doc) {
@@ -61,13 +65,13 @@
   // history, viewOpen(), toList(), swipe (drawerswipe.js or null)}.
   function create(d) {
     const $ = (id) => d.doc.getElementById(id);
-    const st = { screen: "list", key: null, sheet: false };
+    const st = { screen: screen(d.viewOpen()), key: null, sheet: false };
     const parts = mover(d.doc);
     const phone = () => !!(d.media && d.media.matches);
 
     function sync(key) {
       const now = screen(d.viewOpen());
-      if (phone() && needsEntry(st.screen, now, d.history.state)) d.history.pushState(entry(true), "");
+      if (phone() && needsEntry(st.screen, now, d.history.state)) d.history.pushState(entry(true, d.history.state), "");
       st.screen = now;
       $("page").classList.toggle("phone-view", now === "view");
       if (key !== st.key) { st.key = key; closeSheet(); }
@@ -80,12 +84,13 @@
       if (!phone() || !d.viewOpen() || (h.state && h.state.view) || !h.replaceState) return;
       const here = d.location.href;
       h.replaceState(null, "", listHref);
-      h.pushState(entry(true), "", here);
+      h.pushState(entry(true, null), "", here);
     }
 
     function back() {
       closeSheet();
-      if (d.history.state && d.history.state.view && d.history.back) d.history.back();
+      const depth = (d.history.state && d.history.state.view) || 0;
+      if (depth && d.history.go) d.history.go(-depth);
       else d.toList();
     }
 
@@ -108,8 +113,9 @@
 
     wire(d, $, { openSheet, closeSheet, back, phone, st });
     arrange();
+    $("page").classList.toggle("phone-view", st.screen === "view"); // a link opened at a view shows it from the start
     if (d.media && d.media.addEventListener) d.media.addEventListener("change", arrange);
-    return { sync, land, back, openSheet, closeSheet, arrange, entry, sheetOpen: () => st.sheet, inSheet: parts.inSheet };
+    return { sync, land, back, openSheet, closeSheet, arrange, entry: (isView) => entry(isView, d.history.state), sheetOpen: () => st.sheet, inSheet: parts.inSheet };
   }
 
   // wire hangs the buttons, the sheet's closers and the swipes on the page.
