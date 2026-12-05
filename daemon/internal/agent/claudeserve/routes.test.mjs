@@ -238,3 +238,20 @@ test("the mode, effort and task-stop routes: done is a 200, a no is a 409 in the
     assert.deepEqual(did, [["mode", "plan"], ["stop", "b1"], ["effort", "max"], ["effort", ""]]);
   });
 });
+
+test("the shell route answers the command's output, a no as a 409, and no command as a 400", async () => {
+  await withServer(async (agent, call) => {
+    const ran = [];
+    agent.runShell = async (cmd) => {
+      if (cmd === "busy") throw Object.assign(new Error("a shell command is still running in this session"), { refused: true });
+      ran.push(cmd);
+      return { stdout: "hi\n", stderr: "", code: 0 };
+    };
+    const ok = await call("POST", "/shell", { command: "  echo hi " });
+    assert.deepEqual([ok.status, ok.body], [200, { stdout: "hi\n", stderr: "", code: 0 }]);
+    const no = await call("POST", "/shell", { command: "busy" });
+    assert.deepEqual([no.status, no.body.error], [409, "a shell command is still running in this session"]);
+    assert.equal((await call("POST", "/shell", { command: "  " })).status, 400);
+    assert.deepEqual(ran, ["echo hi"]);
+  });
+});

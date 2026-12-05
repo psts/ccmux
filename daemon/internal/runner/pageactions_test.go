@@ -40,3 +40,30 @@ func TestModeAndTaskStopReachTheRunnerAndOnlyItsNoIsARefusal(t *testing.T) {
 		t.Fatalf("a 409 with no words is not read as the runner's no: %v", err)
 	}
 }
+
+// A shell command reaches the runner with its words and answers what ran;
+// the runner's no is a refusal, and so is a runner from before the route.
+func TestAShellCommandAnswersItsOutputAndAnOldRunnerSaysWhy(t *testing.T) {
+	r := newRig(t)
+	sess, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
+	r.reconcile()
+	fr := r.run[sess.ID]
+	c := r.sup.Runner(sess.ID)
+	ctx := context.Background()
+	fr.actionOut = `{"stdout":"hi\n","stderr":"","code":2}`
+	got, err := c.RunShell(ctx, "echo hi")
+	if err != nil || got != (ShellResult{Stdout: "hi\n", Code: 2}) {
+		t.Fatalf("what ran: %+v %v", got, err)
+	}
+	if want := []string{`/shell {"command":"echo hi"}`}; !slices.Equal(fr.actions, want) {
+		t.Fatalf("what the runner was sent: %q", fr.actions)
+	}
+	fr.actionCode, fr.actionSaid = http.StatusConflict, "a shell command is still running in this session"
+	if _, err := c.RunShell(ctx, "ls"); !errors.Is(err, ErrRunnerSaidNo) || !strings.HasSuffix(err.Error(), ": a shell command is still running in this session") {
+		t.Fatalf("a no, in the runner's words: %v", err)
+	}
+	fr.actionCode, fr.actionSaid = http.StatusNotFound, "no such route"
+	if _, err := c.RunShell(ctx, "ls"); !errors.Is(err, ErrRunnerSaidNo) || !strings.Contains(err.Error(), "restart the session") {
+		t.Fatalf("an older runner is said as such: %v", err)
+	}
+}

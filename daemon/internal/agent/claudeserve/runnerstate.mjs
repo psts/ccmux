@@ -28,6 +28,27 @@ export class RunnerState {
     this.lastResult = data.lastResult && typeof data.lastResult === "object" && data.lastResult.conv ? data.lastResult : null;
     this.open = Array.isArray(data.open) ? data.open.filter((p) => p && p.id).map((p) => ({ id: String(p.id), text: String(p.text || "") })) : [];
     this.delivered = Array.isArray(data.delivered) ? data.delivered.slice(-deliveredCap) : [];
+    this.held = data.held && typeof data.held === "object" && data.held.conv && Array.isArray(data.held.items) ? data.held : null;
+  }
+
+  // hold keeps a person's shell command result (shellmode.mjs) for conv's
+  // next prompt. A result held for another conversation (one a clean start
+  // left) is dropped: it was never Claude's in this one.
+  hold(conv, entry) {
+    if (!this.held || this.held.conv !== conv) this.held = { conv, items: [] };
+    this.held.items.push(entry);
+  }
+
+  // heldFor is what conv holds, oldest first.
+  heldFor(conv) {
+    return this.held && this.held.conv === conv ? this.held.items : [];
+  }
+
+  // takeHeld hands conv's held results over and forgets them.
+  takeHeld(conv) {
+    const items = this.heldFor(conv);
+    this.held = null;
+    return items;
   }
 
   // markDelivered records ids Claude has (seen in the transcript or stamped
@@ -64,6 +85,7 @@ export class RunnerState {
   toJSON() {
     const out = { open: this.open, delivered: this.delivered, note: this.note };
     if (this.lastResult) out.lastResult = this.lastResult;
+    if (this.held && this.held.items.length) out.held = this.held;
     return out;
   }
 }

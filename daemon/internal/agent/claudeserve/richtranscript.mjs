@@ -11,6 +11,7 @@
 import { Transcript } from "./translate.mjs";
 import { toolDiff, todosAfter } from "./toolview.mjs";
 import { imageRefs } from "./media.mjs";
+import { splitHeld } from "./shellmode.mjs";
 
 // What Claude Code writes into a user message for a slash command, as it is
 // read back from disk: the command as typed, its output, or a line that is
@@ -117,6 +118,36 @@ export class RichTranscript extends Transcript {
   userPrompt(texts, m) {
     const view = promptView(texts.join("\n"), m);
     return { ...view, files: imageRefs(this.media, m.message.content) };
+  }
+
+  // promptTurn reads a person's shell results off the front of a stored
+  // prompt (shellmode.mjs withHeld): each is a shell entry of its own
+  // before the person's words, as the page showed it when it ran. A prompt
+  // this transcript already has (sent by this process) showed them then.
+  promptTurn(texts, m) {
+    const { shells, rest } = splitHeld(texts.join("\n"));
+    if (!shells.length || (m.uuid && this.byID.has(m.uuid))) return super.promptTurn(shells.length ? [rest] : texts, m);
+    const base = m.uuid || "usr_" + this.nextID();
+    const events = shells.flatMap((sh, i) => this.shellTurn(`${base}.sh${i}`, sh));
+    return events.concat(super.promptTurn([rest], m));
+  }
+
+  // shellTurn is a person's "! command" (shellmode.mjs): beside the
+  // conversation, like a note (it starts no turn, and a reply being
+  // written stays the current one), with one part of type "shell". Called
+  // again with the same id it updates that part: the command ended.
+  shellTurn(id, shell) {
+    const turn = this.ensureTurn(id, "note");
+    const part = {
+      id: id + ".0", messageID: id, sessionID: this.sessionID, type: "shell",
+      command: shell.command || "", stdout: shell.stdout || "", stderr: shell.stderr || "", code: shell.code || 0,
+    };
+    if (shell.running) part.running = true;
+    turn.parts = [part];
+    return [
+      { type: "message.updated", properties: { sessionID: this.sessionID, info: turn.info } },
+      { type: "message.part.updated", properties: { sessionID: this.sessionID, part } },
+    ];
   }
 
   settled() {

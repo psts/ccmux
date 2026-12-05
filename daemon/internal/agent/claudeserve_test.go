@@ -103,6 +103,25 @@ func TestClaudeServeEmbedAndShippedListsAgree(t *testing.T) {
 	}
 }
 
+// Every module in the folder that is not a test is embedded: a new module
+// left off the embed line is missing at the runner's start (its import
+// fails, and the session never comes up) while every node test passes.
+func TestEveryClaudeServeModuleIsEmbedded(t *testing.T) {
+	onDisk, err := os.ReadDir("claudeserve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range onDisk {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".mjs") || strings.HasSuffix(name, ".test.mjs") {
+			continue
+		}
+		if _, err := claudeServeFiles.ReadFile("claudeserve/" + name); err != nil {
+			t.Errorf("claudeserve/%s is not embedded (claudeserve.go's go:embed line and claudeServeShipped)", name)
+		}
+	}
+}
+
 // The offline reads run the sidecar's sessions/export verbs; a stub script
 // stands in for it. Sessions are filtered to the pane's folder (a session
 // elsewhere is not this agent's, however new) and ordered newest first.

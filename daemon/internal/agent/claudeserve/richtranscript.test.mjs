@@ -190,3 +190,32 @@ test("what a helper agent says and is told stays out; the call and its result st
   const call = turns[0].parts.find((p) => p.callID === "a1");
   assert.equal(call.state.status, "completed", "the call and its result are the conversation's");
 });
+
+test("a stored prompt that carries shell results reads back as the shell entries, then the person's words", () => {
+  const t = new RichTranscript("s1");
+  const text = "<bash-input>echo hi</bash-input>\n<bash-stdout>hi\n</bash-stdout><bash-stderr></bash-stderr>\n\nwhat did it print?";
+  t.apply({ type: "user", uuid: "u1", message: { role: "user", content: text } });
+  const turns = t.messages();
+  assert.deepEqual(turns.map((x) => x.info.role), ["note", "user"]);
+  assert.deepEqual(turns[0].parts[0], { id: "u1.sh0.0", messageID: "u1.sh0", sessionID: "s1", type: "shell", command: "echo hi", stdout: "hi\n", stderr: "", code: 0 });
+  assert.equal(turns[1].info.id, "u1", "the prompt keeps its own id (Edit, the pending list)");
+  assert.equal(turns[1].parts[0].text, "what did it print?");
+});
+
+test("a prompt this process sent shows no second copy of its shell entries", () => {
+  const t = new RichTranscript("s1");
+  t.shellTurn("sh_1", { command: "echo hi", stdout: "hi\n" });
+  t.userTurn("what did it print?", "u1");
+  t.apply({ type: "user", uuid: "u1", message: { role: "user", content: [{ type: "text", text: "<bash-input>echo hi</bash-input>\n<bash-stdout>hi\n</bash-stdout><bash-stderr></bash-stderr>\n\nwhat did it print?" }] } });
+  assert.deepEqual(t.messages().map((x) => x.info.id), ["sh_1", "u1"]);
+});
+
+test("a shell entry that lands while a reply is written leaves the reply the current turn", () => {
+  const t = new RichTranscript("s1");
+  t.apply({ type: "stream_event", event: { type: "message_start", message: { id: "a1" } } });
+  t.apply({ type: "stream_event", event: { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } } });
+  t.shellTurn("sh_1", { command: "ls", running: true });
+  const ev = t.apply({ type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "still here" } } });
+  assert.equal(ev.length, 1);
+  assert.equal(t.messages()[0].parts[0].text, "still here");
+});

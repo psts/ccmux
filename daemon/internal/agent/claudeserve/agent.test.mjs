@@ -1237,3 +1237,36 @@ test("Read of a file attached to a prompt needs no card; elsewhere it asks as be
   agent.canUseTool("Grep", { path: "/nonexistent-media-dir/s.media" }, { toolUseID: "r3" });
   assert.equal(events.filter((e) => e.type === "permission.asked").length, 2);
 });
+
+// --- a person's "! command" (shellmode.mjs) ---
+
+test("a shell result goes to Claude with the next prompt only, and the page keeps the person's words", async () => {
+  const { agent, sdk, files } = runnerAgent({ env: { SHELL: "/bin/sh", PATH: process.env.PATH } });
+  agent.cwd = "/tmp";
+  const running = agent.runShell("echo shell-ok-1");
+  assert.equal(agent.hello().busy, true, "busy to the daemon while it runs, so no restart cuts it");
+  assert.deepEqual(await running, { stdout: "shell-ok-1\n", stderr: "", code: 0 });
+  assert.equal(sdk.queries.length, 0, "no turn started");
+  assert.equal(agent.busy, false);
+  assert.match(files["/st/s.json"], /shell-ok-1/, "held in the state file");
+  agent.prompt("what did it print?", "p1");
+  await tick();
+  const sent = sdk.queries[0].sent[0].message.content;
+  assert.equal(sent, "<bash-input>echo shell-ok-1</bash-input>\n<bash-stdout>shell-ok-1\n</bash-stdout><bash-stderr></bash-stderr>\n\nwhat did it print?");
+  const turns = agent.transcript.messages();
+  assert.deepEqual(turns.map((t) => t.info.role), ["note", "user"]);
+  assert.equal(turns[1].parts[0].text, "what did it print?");
+  assert.doesNotMatch(files["/st/s.json"], /shell-ok-1/, "handed over, so no longer held");
+  agent.prompt("and again?", "p2");
+  await tick();
+  assert.equal(sdk.queries[0].sent[1].message.content, "and again?", "only once");
+});
+
+test("a runner started again shows the shell results it still holds", () => {
+  const first = runnerAgent();
+  first.agent.state.hold("sess-1", { id: "sh_1", command: "ls", stdout: "a\n", stderr: "", code: 0 });
+  first.agent.persist();
+  const again = runnerAgent({ readFile: (p) => { if (p in first.files) return first.files[p]; const e = new Error("no"); e.code = "ENOENT"; throw e; } });
+  again.agent.recover();
+  assert.deepEqual(again.agent.transcript.messages().map((t) => t.parts[0].command), ["ls"]);
+});

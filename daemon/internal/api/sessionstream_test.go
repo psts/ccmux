@@ -180,6 +180,19 @@ func (p *fakeProc) StopTask(_ context.Context, id string) error {
 	return nil
 }
 
+func (p *fakeProc) RunShell(_ context.Context, command string) (runner.ShellResult, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		return runner.ShellResult{}, errors.New("connection refused")
+	}
+	if command == "busy" {
+		return runner.ShellResult{}, fmt.Errorf("%w: a shell command is still running in this session", runner.ErrRunnerSaidNo)
+	}
+	p.did = append(p.did, "shell "+command)
+	return runner.ShellResult{Stdout: command + "\n", Code: 1}, nil
+}
+
 func (p *fakeProc) AnswerCard(_ context.Context, a runner.Answer) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -593,6 +606,31 @@ func TestModeAndTaskStopReachARunningSessionsRunner(t *testing.T) {
 	r.sup.set(store.SessionAsleep)
 	if w := callSessions(t, r.srv, "POST", "/v1/sessions/s1/mode", `{"mode":"plan"}`); w.Code != http.StatusConflict || len(r.proc.did) != 2 {
 		t.Fatalf("asleep, there is no session to switch: %d %v", w.Code, r.proc.did)
+	}
+}
+
+func TestAShellCommandRunsInARunningSessionAndAnswersItsOutput(t *testing.T) {
+	r := newStreamRig(t)
+	w := callSessions(t, r.srv, "POST", "/v1/sessions/s1/shell", `{"command":"  echo hi  "}`)
+	if w.Code != http.StatusOK || w.Body.String() != `{"stdout":"echo hi\n","stderr":"","code":1}`+"\n" {
+		t.Fatalf("shell: %d %q", w.Code, w.Body)
+	}
+	if w := callSessions(t, r.srv, "POST", "/v1/sessions/s1/shell", `{"command":"busy"}`); w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "still running") {
+		t.Fatalf("a no, in the runner's words: %d %s", w.Code, w.Body)
+	}
+	if w := callSessions(t, r.srv, "POST", "/v1/sessions/s1/shell", `{"command":"   "}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("no command: %d", w.Code)
+	}
+	long := `{"command":"` + strings.Repeat("x", 8<<10+1) + `"}`
+	if w := callSessions(t, r.srv, "POST", "/v1/sessions/s1/shell", long); w.Code != http.StatusBadRequest {
+		t.Fatalf("over 8 KiB: %d", w.Code)
+	}
+	r.sup.set(store.SessionAsleep)
+	if w := callSessions(t, r.srv, "POST", "/v1/sessions/s1/shell", `{"command":"ls"}`); w.Code != http.StatusConflict {
+		t.Fatalf("asleep: %d", w.Code)
+	}
+	if !slices.Equal(r.proc.did, []string{"shell echo hi"}) {
+		t.Fatalf("what the runner was asked: %v", r.proc.did)
 	}
 }
 

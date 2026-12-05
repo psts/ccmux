@@ -161,6 +161,20 @@
     return box;
   }
 
+  // shell is a person's "! command" and what it printed (threadshell.js);
+  // Claude reads it with the next message.
+  function shell(b) {
+    const box = el("div", "b-shell" + (b.running ? " running" : ""));
+    add(box, el("div", "sh-cmd", "! " + b.command));
+    const out = el("pre", "sh-out");
+    if (b.stdout) add(out, el("span", "", b.stdout));
+    if (b.stderr) add(out, el("span", "sh-err", b.stderr));
+    if (out.childElementCount) add(box, out);
+    const status = b.running ? "Running…" : b.code ? "Exit code " + b.code : "";
+    if (status) add(box, el("div", "sh-status", status));
+    return box;
+  }
+
   const bus = (b) => add(el("div", "b-bus"), el("span", "dot"), add(el("span"), el("strong", "", b.from + " "), document.createTextNode(b.text)));
 
   // divider is the line where a clean start began a new conversation
@@ -171,7 +185,7 @@
     return line;
   }
 
-  const draw = { user, claude, work, note, bus, divider, error: (b) => el("div", "b-error", b.text) };
+  const draw = { user, claude, work, note, shell, bus, divider, error: (b) => el("div", "b-error", b.text) };
 
   // block draws one block; sig is all of it that the drawing depends on, so
   // the page redraws a block only when its sig changed.

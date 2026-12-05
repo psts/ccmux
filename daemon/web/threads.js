@@ -110,6 +110,7 @@
   // shown above the one it runs now; and the question that offers a clean
   // start when the prompt cache is cold (threadclean.js).
   const Earlier = EarlierView.create({ call, snapshot: (frame) => Stream.fromSnapshot(frame, Date.now()), changed: () => schedule() });
+  const Shell = window.ccmuxThreadShell.create({ call, failed: (text) => { S.error = text; drawAll(); } });
   const Clean = window.ccmuxThreadClean.create({ dialog: () => $("clean-ask"), say: (text) => { $("clean-text").textContent = text; } });
 
   // A group's task queue (threadtasks.js) shows in the main area in place
@@ -942,6 +943,7 @@
   function send() {
     const input = $("input");
     if (!input.value.trim() && !S.images.length) return;
+    if (shellTyped(input.value)) return;
     if (clearTyped(input.value)) { input.value = ""; clearInstead(); return; }
     const cold = coldNow();
     if (!cold) { sendNow(""); return; }
@@ -1093,6 +1095,32 @@
     return text.trim() === "/clear" && !!sess && sess.state !== "done";
   }
 
+  // shellTyped runs a typed "! command" in the session on screen
+  // (threadshell.js) and says it did: it is never a prompt. A lone "!" does
+  // nothing. A draft has no session to run it in, and sends it as typed.
+  function shellTyped(text) {
+    const sess = S.sel.kind === "session" ? session() : null;
+    const command = Shell.commandOf(text);
+    if (command === null || !sess || sess.state === "done") return false;
+    if (!command) return true;
+    $("input").value = "";
+    Object.assign(S, { error: "", jump: true });
+    shellCue();
+    // One that did not run goes back in the box, unless something else was typed meanwhile.
+    Shell.run(sess.id, command).then((ran) => {
+      if (ran || $("input").value) return;
+      $("input").value = text.trim();
+      shellCue();
+    });
+    return true;
+  }
+
+  // shellCue marks the composer while what it holds is a "! command".
+  function shellCue() {
+    const input = $("input");
+    input.classList.toggle("shell-mode", S.sel.kind === "session" && Shell.commandOf(input.value) !== null);
+  }
+
   // clearInstead is what a typed /clear does: Start over, or for an agent
   // the word on how it starts fresh.
   function clearInstead() {
@@ -1226,7 +1254,7 @@
     const input = $("input");
     $("composer").onsubmit = (e) => { e.preventDefault(); send(); };
     input.onkeydown = onComposerKey;
-    input.oninput = () => { S.menu = false; drawCommands(); drawSuggestion(); Mention.changed(); };
+    input.oninput = () => { S.menu = false; drawCommands(); drawSuggestion(); Mention.changed(); shellCue(); };
     $("suggest").onclick = useSuggestion;
     input.onpaste = (e) => {
       const files = Attach.all(e.clipboardData);

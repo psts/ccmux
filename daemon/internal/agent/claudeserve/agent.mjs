@@ -16,6 +16,7 @@ import { MediaStore, inMedia, mimeFor } from "./media.mjs";
 import { fromInit, fromInitialization, commandList, resultOf, contextOf, backgroundTasks, usageLimit, MODES, EFFORTS, advisorOf, settingsEffort } from "./sessionself.mjs";
 import { shellBox } from "./shellbox.mjs";
 import { rewind, refusal } from "./rewind.mjs";
+import { shellRun, showHeld, withHeld } from "./shellmode.mjs";
 
 // WRITE_MATCHER is the PreToolUse matcher for the file-writing tools.
 const WRITE_MATCHER = Object.keys(WRITE_TOOLS).join("|");
@@ -124,6 +125,7 @@ export class Agent {
     this.interrupting = false;
     this.rewound = false; // gone back to an earlier prompt (rewind.mjs): prompts wait for the next start
     this.rewinding = false; // going back right now: busy to the daemon, so no restart cuts it
+    this.shells = 0; // a person's "! command" running right now (shellmode.mjs): busy to the daemon, as rewinding
     this.abort = new AbortController();
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
@@ -674,12 +676,16 @@ export class Agent {
     const uuid = id || randomUUID();
     this.queued.add(uuid);
     this.setSuggestion(""); // a prompt is sent: what was predicted is spent
-    const { content, files } = this.promptContent(text, images);
+    // The person's shell results since the last prompt go to Claude with
+    // this one (shellmode.mjs); the page already shows them, and the
+    // transcript keeps the person's own words.
+    const held = this.turns ? this.state.takeHeld(this.sid) : [];
+    const { content, files } = this.promptContent(withHeld(held, text), images);
     this.emit(this.transcript.userTurn(text, uuid, files));
     this.log("> " + text + (files.length ? ` [+${files.length} image${files.length === 1 ? "" : "s"}]` : ""));
     if (this.turns) {
       this.turns.sent(uuid, text);
-      this.persist();
+      this.persist(); // the held results went with it
     }
     this.setBusy(true);
     this.ensureQuery();
@@ -717,7 +723,7 @@ export class Agent {
   // the session is.
   hello() {
     return {
-      protocol: RUNNER_PROTOCOL, boot: this.boot, session: this.sid, busy: this.busy || this.rewinding, turnOpen: !!this.turns && this.turns.busy(),
+      protocol: RUNNER_PROTOCOL, boot: this.boot, session: this.sid, busy: this.busy || this.rewinding || this.shells > 0, turnOpen: !!this.turns && this.turns.busy(),
       seq: this.events.seq, model: this.o.model || "", claudeCode: this.claudeCode, sdk: this.sdk.sdkVersion || "",
     };
   }
@@ -744,6 +750,12 @@ export class Agent {
   rewind(to, dry) {
     if (!this.turns) return Promise.reject(refusal("only a session runner goes back"));
     return rewind(this, to, dry);
+  }
+
+  // runShell runs a person's "! command" and holds its result for the next
+  // prompt (shellmode.mjs).
+  runShell(command) {
+    return shellRun(this, command);
   }
 
   // interrupt stops the running turn: pending cards are answered as denied
@@ -905,6 +917,7 @@ export class Agent {
   // cut off gets the interruption notice as the next prompt.
   recover() {
     if (!this.turns) return;
+    showHeld(this); // shell results held across the restart are not on disk yet
     const notice = this.turns.notice();
     if (!notice) return;
     this.persist();

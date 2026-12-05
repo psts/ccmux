@@ -135,6 +135,7 @@ type fakeRunner struct {
 	actions    []string // "<path> <body>" of each mode switch or task stop
 	actionCode int      // what those answer (0: 200), with actionSaid as its error
 	actionSaid string
+	actionOut  string         // what a 200 answers ("": {})
 	rewindWait time.Duration  // how long a rewind takes to answer
 	snap       map[string]any // what GET /snapshot says beside its boot
 	replies    []string       // "<path> <body>" of each card reply, in order
@@ -152,6 +153,10 @@ func (r *fakeRunner) action(w http.ResponseWriter, req *http.Request) {
 		if r.actionSaid != "" {
 			json.NewEncoder(w).Encode(map[string]string{"error": r.actionSaid})
 		}
+		return
+	}
+	if r.actionOut != "" {
+		w.Write([]byte(r.actionOut))
 		return
 	}
 	w.Write([]byte("{}"))
@@ -254,6 +259,7 @@ func (r *fakeRunner) handler() http.Handler {
 	mux.HandleFunc("POST /rewind", r.rewind)
 	mux.HandleFunc("POST /mode", r.action)
 	mux.HandleFunc("POST /task/{id}/stop", r.action)
+	mux.HandleFunc("POST /shell", r.action)
 	mux.HandleFunc("POST /permission/{id}/reply", r.reply)
 	mux.HandleFunc("POST /question/{id}/reply", r.reply)
 	return mux

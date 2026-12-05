@@ -7,7 +7,7 @@
 // TUI pair), clients (event-stream responses), log(line), and the methods
 // sessions(), messages(id), prompt(text), interrupt(), pendingPermissions(),
 // replyPermission(id, reply), pendingQuestions(), replyQuestion(id, answers),
-// rejectQuestion(id).
+// rejectQuestion(id), runShell(command).
 import { createServer } from "node:http";
 
 // routeKey maps a request onto a table key: session/{id}/..., permission/
@@ -95,6 +95,18 @@ export const handlers = {
   "POST mode": (a, id, body) => answered(() => a.setMode(String(body.mode || ""))),
   "POST effort": (a, id, body) => answered(() => a.setEffort(String(body.effort || ""))),
   "POST task/:id/stop": (a, id) => answered(() => a.stopTask(id)),
+  // A person's "! command" (shellmode.mjs): it runs now and answers its
+  // output; Claude gets it with the next prompt.
+  "POST shell": async (a, id, body) => {
+    const command = String(body.command || "").trim();
+    if (!command) return [400, { error: "no command to run" }];
+    try {
+      return [200, await a.runShell(command)];
+    } catch (err) {
+      if (err && err.refused) return [409, { error: err.message }];
+      throw err;
+    }
+  },
   "POST delivered": (a, id, body) => [200, { delivered: a.delivered(Array.isArray(body.ids) ? body.ids : []) }],
   // The daemon's PushPrompt (first message, bus messages) speaks opencode's
   // TUI pair: append text to the prompt box, then submit it.

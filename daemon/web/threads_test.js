@@ -2325,6 +2325,34 @@ test("Start over asks the daemon for a new conversation, and a typed /clear does
   assert.deepEqual(p.posts().map((c) => c.url).slice(2), ["/v1/sessions/lead1/prompt"], "words after /clear are a message");
 });
 
+test("a typed \"! command\" runs in the session's shell, never as a prompt, and its output is drawn from the stream", async () => {
+  const p = await boot({ sessions: [lead], search: "?s=lead1", routes: [[/^POST \/v1\/sessions\/lead1\/shell$/, (body) => (body && body.command === "busy" ? { fail: 409, error: "a shell command is still running in this session" } : { stdout: "hi\n", stderr: "", code: 0 })]] });
+  await p.frame(snapshot());
+  p.$("input").value = "! echo hi";
+  p.$("input").oninput();
+  assert.equal(p.$("input").classList.contains("shell-mode"), true, "the composer says it holds a command");
+  p.$("composer").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.deepEqual(p.posts().map((c) => [c.url, c.body]), [["/v1/sessions/lead1/shell", { command: "echo hi" }]], "no prompt is sent");
+  assert.equal(p.$("input").value, "", "the composer is emptied");
+  assert.equal(p.$("input").classList.contains("shell-mode"), false);
+  p.$("input").value = "!";
+  p.$("composer").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.equal(p.posts().length, 1, "a lone ! does nothing");
+  p.$("input").value = "! busy";
+  p.$("composer").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.equal(p.$("input").value, "! busy", "a command that did not run goes back in the box");
+  assert.match(p.$("error-bar").textContent, /did not run/);
+  p.$("input").value = "";
+  await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "sh_1", role: "note" } } } });
+  await p.frame({ t: "event", seq: 7, data: { type: "message.part.updated", properties: { part: { id: "sh_1.0", messageID: "sh_1", type: "shell", command: "echo hi", stdout: "hi\n", stderr: "", code: 0 } } } });
+  const block = p.$("blocks").querySelector(".b-shell");
+  assert.ok(block, "the shell entry is drawn");
+  assert.equal(block.querySelector(".sh-cmd").textContent, "! echo hi");
+});
+
 test("an agent's /clear is not sent: it is told how an agent starts fresh, and it has no Start over", async () => {
   const agentSess = { ...lead, id: "ag1", kind: "agent", paneId: "pane-ag1" };
   const p = await boot({ sessions: [agentSess], search: "?s=ag1" });

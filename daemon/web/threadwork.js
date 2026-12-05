@@ -133,6 +133,14 @@
     return { kind: "user", id: turn.info.id, text: said.text, files, attached: said.attached };
   }
 
+  // noteBlock is a turn beside the conversation: a line Claude Code said, or
+  // a person's "! command" with its output (threadshell.js).
+  function noteBlock(turn) {
+    const sh = turn.parts.find((p) => p.type === "shell");
+    if (sh) return { kind: "shell", id: turn.info.id, command: sh.command || "", stdout: sh.stdout || "", stderr: sh.stderr || "", code: sh.code || 0, running: !!sh.running };
+    return { kind: "note", id: turn.info.id, text: turn.parts.map((p) => p.text || "").join("\n"), level: turn.info.level || "notice" };
+  }
+
   // blocks lays the turns out in order. A run of tool calls ends at the next
   // thing said (by Claude, the human, or a note); empty text and thinking
   // are not things said.
@@ -146,7 +154,7 @@
     const say = (b) => { close(); out.push(b); };
     for (const turn of turns) {
       if (turn.info.role === "user") say(userBlock(turn));
-      else if (turn.info.role === "note") say({ kind: "note", id: turn.info.id, text: turn.parts.map((p) => p.text || "").join("\n"), level: turn.info.level || "notice" });
+      else if (turn.info.role === "note") say(noteBlock(turn));
       else {
         const at = (turn.info.time && turn.info.time.created) || 0; // when the message began
         for (const p of turn.parts) {
