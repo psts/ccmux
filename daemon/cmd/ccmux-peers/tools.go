@@ -219,7 +219,7 @@ var toolsList = []map[string]any{
 							"repo": map[string]any{"type": "string", "description": "The repo's folder name."},
 							"plan": map[string]any{"type": "string", "description": "The full plan for that repo's part."},
 							"hard": map[string]any{"type": "boolean", "description": "true if that repo's part is hard to build; see hard."},
-							"sdk":  map[string]any{"type": "string", "enum": []string{"claude", "antigravity", ""}, "description": "Optional builder SDK override for that repo's part."},
+							"sdk":  map[string]any{"type": "string", "description": "Optional builder SDK override for that repo's part (\"claude\", \"antigravity\", or \"\" to follow Settings -> Tasks)."},
 						},
 						"required": []string{"repo", "plan"},
 					},
@@ -239,7 +239,6 @@ var toolsList = []map[string]any{
 				},
 				"sdk": map[string]any{
 					"type":        "string",
-					"enum":        []string{"claude", "antigravity", ""},
 					"description": "file/edit: optional builder SDK (\"claude\", \"antigravity\", or \"\" to follow Settings -> Tasks). When omitted on file, an Antigravity session defaults to \"antigravity\" and a Claude session follows Settings -> Tasks.",
 				},
 				"look": map[string]any{

@@ -84,3 +84,46 @@ func TestToolHandlersMatchToolsList(t *testing.T) {
 		t.Errorf("%d handlers for %d tools", len(toolHandlers), len(toolsList))
 	}
 }
+
+// Gemini's tool declaration validator rejects empty strings inside JSON Schema
+// enum lists (INVALID_ARGUMENT: enum[i]: cannot be empty). Walk every tool
+// schema in toolsList to catch that before it breaks Antigravity sessions.
+func TestToolsList_NoEmptyEnumValues(t *testing.T) {
+	var walk func(path string, v any)
+	walk = func(path string, v any) {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, val := range x {
+				next := path + "." + k
+				if k == "enum" {
+					switch list := val.(type) {
+					case []string:
+						for i, s := range list {
+							if s == "" {
+								t.Errorf("%s[%d] is empty string; Gemini rejects empty enum entries", next, i)
+							}
+						}
+					case []any:
+						for i, item := range list {
+							if s, ok := item.(string); ok && s == "" {
+								t.Errorf("%s[%d] is empty string; Gemini rejects empty enum entries", next, i)
+							}
+						}
+					}
+				}
+				walk(next, val)
+			}
+		case []map[string]any:
+			for _, item := range x {
+				walk(path+"[]", item)
+			}
+		case []any:
+			for _, item := range x {
+				walk(path+"[]", item)
+			}
+		}
+	}
+	for _, tool := range toolsList {
+		walk(tool["name"].(string), tool["inputSchema"])
+	}
+}
