@@ -346,6 +346,12 @@ a:hover { color: var(--blue-d); }
 .clean-row { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .b-bus { margin-left: 34px; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--blue-bg); border: 1px solid var(--bus-line); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .b-bus .dot { background: var(--blue); }
+.b-live { margin-left: 34px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.b-live .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--wait); flex: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .b-live .live-dot { animation: live-pulse 1.4s ease-in-out infinite; }
+}
+@keyframes live-pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
 .b-error { margin-left: 34px; padding: 10px 12px; border-radius: 10px; background: var(--red-bg); border: 1px solid var(--red-line); color: var(--red); font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* --- cards: a question or an approval, in the stream. The card itself is

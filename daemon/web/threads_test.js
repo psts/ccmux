@@ -348,7 +348,7 @@ test("the conversation draws from a snapshot and its events, and a hole in the n
   await p.frame(snapshot());
   await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
   await p.frame({ t: "event", seq: 7, data: { type: "message.part.updated", properties: { part: { id: "m1.0", messageID: "m1", type: "text", text: "Hi **Pat**" } } } });
-  assert.deepEqual(p.$("blocks").children.map((b) => b.className), ["b-user", "b-claude"]);
+  assert.deepEqual(p.$("blocks").children.map((b) => b.className), ["b-user", "b-claude", "b-live"], "the turn still runs: its last line says so");
   assert.equal(p.$("blocks").querySelector(".bubble").textContent, "hello there");
   assert.equal(p.$("blocks").querySelector("strong").textContent, "Pat");
   const first = p.stream();
@@ -356,6 +356,42 @@ test("the conversation draws from a snapshot and its events, and a hole in the n
   assert.equal(first.closed, true);
   assert.match(p.stream().url, /ws\?boot=&after=0$/, "no place is claimed, so the daemon sends the conversation whole");
   assert.equal(p.$("blocks").textContent.includes("after a hole"), false, "nothing past the hole was drawn");
+});
+
+test("a running turn ends in a live line: Thinking while thoughts stream, Working else, gone when it ends", async () => {
+  const p = await boot({ sessions: [lead], search: "?s=lead1" });
+  const live = () => p.$("blocks").querySelectorAll(".b-live").map((b) => b.textContent);
+  await p.frame(snapshot({ busy: true }));
+  assert.deepEqual(live(), ["Working…"], "waiting on the model after the human's message");
+  await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
+  await p.frame({ t: "event", seq: 7, data: { type: "message.part.updated", properties: { part: { id: "m1.0", messageID: "m1", type: "reasoning", text: "Let me see" } } } });
+  assert.deepEqual(live(), ["Thinking…"]);
+  await p.frame({ t: "event", seq: 8, data: { type: "message.part.updated", properties: { part: { id: "m1.1", messageID: "m1", type: "tool", tool: "run_command", callID: "c1", state: { status: "running", input: { CommandLine: "go test ./..." } } } } } });
+  assert.deepEqual(live(), [], "a run still going says working… itself");
+  assert.equal(p.$("blocks").querySelector(".work-out").textContent, "working…");
+  await p.frame({ t: "event", seq: 9, data: { type: "message.part.updated", properties: { part: { id: "m1.1", messageID: "m1", type: "tool", tool: "run_command", callID: "c1", state: { status: "completed", input: { CommandLine: "go test ./..." }, output: "ok" } } } } });
+  assert.deepEqual(live(), ["Working…"], "between steps");
+  await p.frame({ t: "event", seq: 10, data: { type: "question.asked", properties: { id: "q1", sessionID: "lead1", questions: [{ question: "Which?", header: "", options: [{ label: "A", description: "" }], multiple: false, custom: false }] } } });
+  assert.deepEqual(live(), [], "a card waiting on the human is what the page shows instead");
+  await p.frame({ t: "event", seq: 11, data: { type: "question.replied", properties: { requestID: "q1" } } });
+  assert.deepEqual(live(), ["Working…"]);
+  await p.frame({ t: "event", seq: 12, data: { type: "session.idle", properties: {} } });
+  assert.deepEqual(live(), [], "the turn ended");
+  assert.equal(p.$("empty").classList.contains("hidden"), true);
+});
+
+test("an Antigravity session is called Antigravity, not Claude", async () => {
+  let asked = "";
+  const agy = { ...lead, sdk: "antigravity" };
+  const p = await boot({ sessions: [agy], search: "?s=lead1", confirm: (q) => { asked = q; return false; } });
+  await p.frame(snapshot({ busy: true, info: { runtime: "antigravity" }, messages: [
+    { info: { id: "m1", role: "assistant" }, parts: [{ id: "m1.0", messageID: "m1", type: "text", text: "on it" }] },
+  ] }));
+  assert.equal(p.$("blocks").querySelector(".who").textContent, "Antigravity · app lead");
+  assert.equal(p.$("hint").textContent, "Lands as the next turn if Antigravity is busy");
+  p.$("restart").click();
+  await p.settle();
+  assert.match(asked, /^Antigravity is still answering/);
 });
 
 test("a message from Claude says when, beside who said it, with the whole date on hover", async () => {
@@ -2187,6 +2223,20 @@ test("several background tasks fold into one line that opens to a row each, ever
   p.book.intervals.find((i) => i.ms === 30000).fn(); // the page's minute hand
   assert.equal(time.textContent, "12m", "the minutes move on");
   assert.equal(p.$("bgtasks-bar").querySelectorAll(".bg-row")[0].querySelector(".bg-stop"), stop, "and nothing is rebuilt: focus and a Stop on its way stay put");
+});
+
+test("a task marked stoppable: false omits the Stop button", async () => {
+  const p = await boot({ sessions: [{ ...lead, state: "running", sdk: "antigravity" }], search: "?s=lead1" });
+  const a1 = { id: "agy-c1", type: "local_agent", agent: "research", description: "Codebase Researcher", since: Date.now() - 60000, stoppable: false };
+  const a2 = { id: "agy-c2", type: "local_bash", description: "go test ./...", since: Date.now() - 60000, stoppable: false };
+  await p.frame(snapshot({ info: { runtime: "antigravity", tasks: [a1] } }));
+  assert.equal(p.$("bgtasks-bar").querySelector(".bg-head .bg-name").textContent, "Codebase Researcher · research");
+  assert.equal(p.$("bgtasks-bar").querySelector(".bg-stop"), null, "single unskippable task has no Stop button");
+  await p.frame({ t: "event", seq: 6, data: { type: "session.info", properties: { info: { runtime: "antigravity", tasks: [a1, a2] } } } });
+  p.$("bgtasks-bar").querySelector(".bg-head").click();
+  const rows = p.$("bgtasks-bar").querySelectorAll(".bg-row");
+  assert.equal(rows.length, 2);
+  assert.equal(p.$("bgtasks-bar").querySelector(".bg-stop"), null, "expanded unskippable tasks have no Stop button either");
 });
 
 test("a running session's effort is picked from the header, from the levels its model takes, and says when a restart is needed", async () => {

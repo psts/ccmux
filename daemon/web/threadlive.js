@@ -66,8 +66,8 @@
   }
 
   // trayKey is what the tray shows, as one string: whether it is open and
-  // each task's id, words, kind, agent and start.
-  const trayKey = (tasks, open) => JSON.stringify([open, tasks.map((t) => [t.id, t.description, t.type, t.agent, t.since])]);
+  // each task's id, words, kind, agent, start, and whether it can be stopped.
+  const trayKey = (tasks, open) => JSON.stringify([open, tasks.map((t) => [t.id, t.description, t.type, t.agent, t.since, t.stoppable !== false])]);
 
   const limitNames = { five_hour: "5-hour", seven_day: "weekly", seven_day_opus: "weekly Opus", seven_day_sonnet: "weekly Sonnet", overage: "extra usage" };
 
@@ -210,17 +210,20 @@
     }
 
     // taskRow is one task: its kind, its words and agent, how long it has
-    // run, and Stop.
+    // run, and Stop when the runner can stop one task at a time.
     function taskRow(t, now, cls) {
       const p = taskParts(t);
       const row = el("div", cls);
       if (cls === "bg-head") row.appendChild(el("span", "bg-dot"));
-      const stop = el("button", "plain small bg-stop", "Stop");
-      stop.type = "button";
-      stop.onclick = () => act(`/tasks/${enc(t.id)}/stop`, undefined, stop);
       const time = el("span", "bg-time", ranFor(t.since, now));
       time.dataset.since = String(t.since || "");
-      row.append(el("span", "bg-kind", p.kind), el("span", "bg-name", p.agent ? `${p.name} · ${p.agent}` : p.name), time, stop);
+      row.append(el("span", "bg-kind", p.kind), el("span", "bg-name", p.agent ? `${p.name} · ${p.agent}` : p.name), time);
+      if (t.stoppable !== false) {
+        const stop = el("button", "plain small bg-stop", "Stop");
+        stop.type = "button";
+        stop.onclick = () => act(`/tasks/${enc(t.id)}/stop`, undefined, stop);
+        row.appendChild(stop);
+      }
       return row;
     }
 

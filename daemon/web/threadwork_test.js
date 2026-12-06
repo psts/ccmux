@@ -108,3 +108,42 @@ test("a message's attached-file lines become chips, the words stay as typed", ()
   assert.equal(b.text, "Read this");
   assert.deepEqual(b.attached, [{ title: "Q3.pdf", path: "/st/s1.media/ab.pdf" }]);
 });
+
+test("Antigravity tool names and input keys summarize and step like Claude's", () => {
+  const agyTurns = [
+    assistant("m1", [
+      tool("m1.0", "read_file", { Path: "/p/app/src/a.ts" }),
+      tool("m1.1", "edit_file", { Path: "/p/app/src/a.ts" }, { diff: diff("/p/app/src/a.ts", 4, 1) }),
+      tool("m1.2", "write_file", { TargetFile: "/p/app/src/b.ts" }),
+      tool("m1.3", "run_command", { CommandLine: "go test ./...\n# line 2" }, { output: "15 passed" }),
+      tool("m1.4", "search", { Query: "foo" }),
+      tool("m1.5", "invoke_subagent", { Role: "Codebase Researcher", Prompt: "scan" }),
+      tool("m1.6", "ask_question", { questions: [] }),
+    ]),
+  ];
+  const [run] = w.blocks(agyTurns, "/p/app", "app");
+  assert.equal(run.summary, "Edited 2 files in app, ran 1 command, read 1 file, searched 1 time, started 1 sub-agent, asked you 1 question");
+  assert.equal(run.outcome, "15 passed");
+  assert.deepEqual(run.steps.map((s) => [s.kind, s.what, s.note]), [
+    ["read_file", "src/a.ts", ""],
+    ["edit_file", "src/a.ts", "+4 −1"],
+    ["write_file", "src/b.ts", ""],
+    ["run_command", "go test ./...", "15 passed"],
+    ["search", "foo", ""],
+    ["invoke_subagent", "Codebase Researcher", ""],
+    ["ask_question", "", ""],
+  ]);
+  const roots = w.threadRoots({ threadId: 7 }, "/p/app", [
+    { parts: [{ type: "tool", state: { input: { Path: "/wt/app/thread-7/src/c.ts" } } }] },
+  ]);
+  assert.deepEqual(roots, ["/wt/app/thread-7", "/p/app"]);
+});
+
+test("liveLine says Thinking while reasoning streams, Working otherwise, and nothing over a running work block", () => {
+  assert.equal(w.liveLine([user("u1", "hi")], [{ kind: "user" }]), "Working…");
+  const thinking = [assistant("m1", [{ id: "m1.0", type: "reasoning", text: "hmm" }])];
+  assert.equal(w.liveLine(thinking, []), "Thinking…");
+  assert.equal(w.liveLine(thinking, [{ kind: "work", status: "running" }]), "");
+  const between = [assistant("m1", [{ id: "m1.0", type: "reasoning", text: "hmm" }, tool("m1.1", "run_command", { CommandLine: "ls" })])];
+  assert.equal(w.liveLine(between, [{ kind: "work", status: "done" }]), "Working…");
+});

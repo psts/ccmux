@@ -216,6 +216,30 @@ test("a sub-agent shows in session.info.tasks while the turn runs, and leaves wh
   await agent.shutdown();
 });
 
+test("a turn that fails or is cut off clears its tasks too", async () => {
+  for (const cut of [false, true]) {
+    const stub = makeStubACP();
+    let fail = null;
+    let opts = null;
+    const factory = stub.factory;
+    stub.factory = (o) => { opts = o; return factory(o); };
+    stub.acp.prompt = (sid) => new Promise((_, reject) => {
+      opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "c1", name: "invoke_subagent", kind: "other", status: "completed", rawInput: { Role: "Lister" } } });
+      fail = () => reject(new Error(cut ? "cancelled" : "agy fell over"));
+    });
+    const agent = quietAgent(stub, ["--session-auto", "conv-f" + cut]);
+    agent.prompt("go", "inbox-f");
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(agent.snapshot().info.tasks.length, 1);
+    if (cut) await agent.interrupt();
+    fail();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(agent.snapshot().info.tasks, [], cut ? "interrupted" : "failed");
+    assert.equal(agent.snapshot().busy, false);
+    await agent.shutdown();
+  }
+});
+
 test("mapToolForFence falls back on the call's kind for a name it does not list", () => {
   assert.equal(mapToolForFence("some_new_shell", { CommandLine: "ls" }, { kind: "execute" }).name, "Bash");
   assert.equal(mapToolForFence("peek_file", { Path: "/m/a.txt" }, { kind: "read" }).name, "Read");

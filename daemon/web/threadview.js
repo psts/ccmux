@@ -185,7 +185,15 @@
     return line;
   }
 
-  const draw = { user, claude, work, note, shell, bus, divider, error: (b) => el("div", "b-error", b.text) };
+  // live is the line at the end of a running turn ("Thinking…",
+  // "Working…"; threadwork.js liveLine), a pulsing dot before it.
+  function live(b) {
+    const line = add(el("div", "b-live"), el("span", "live-dot"), el("span", "", b.text));
+    line.setAttribute("role", "status");
+    return line;
+  }
+
+  const draw = { user, claude, work, note, shell, bus, divider, live, error: (b) => el("div", "b-error", b.text) };
 
   // block draws one block; sig is all of it that the drawing depends on, so
   // the page redraws a block only when its sig changed.
@@ -236,7 +244,8 @@
     const chat = window.ccmuxAgentChat;
     const box = el("section", "ask");
     box.dataset.card = c.id;
-    box.setAttribute("aria-label", c.kind === "question" ? "Question from Claude" : "Claude asks for approval");
+    const who = ctx.agent || "Claude";
+    box.setAttribute("aria-label", c.kind === "question" ? "Question from " + who : who + " asks for approval");
     add(box, add(el("div", "ask-head"), el("span", "ask-label", "Needs you"), el("span", "ask-when", "asked " + Model.ago(c.at, ctx.now))));
     const err = el("div", "ask-error hidden");
     const answer = async (frame) => {
@@ -247,7 +256,7 @@
       err.classList.remove("hidden");
       for (const b of box.querySelectorAll("button")) b.disabled = false;
     };
-    const inner = c.kind === "question" ? chat.questionCard(c.req, answer) : chat.permissionCard(c.req, "Claude", answer);
+    const inner = c.kind === "question" ? chat.questionCard(c.req, answer) : chat.permissionCard(c.req, who, answer);
     if (c.kind === "question") tapAnswers(inner, c.req, answer);
     add(box, keyed(inner));
     const change = c.kind === "permission" && ctx.diffFor(c.req);

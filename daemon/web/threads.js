@@ -623,13 +623,24 @@
     $("goal-text").textContent = goal;
   }
 
+  // agentName is who answers in a session: "Claude" or "Antigravity". For
+  // the session on screen its runner's own word wins (a switch waits for a
+  // restart); another row, and a draft, go by what they ask for.
+  function agentName(sess) {
+    const target = sess || (S.sel.kind === "draft" ? { sdk: S.draftSDK } : null);
+    const sv = Model.sdkView(target, isCurrent(sess) ? S.stream.info : null, S.sdks);
+    return sv.runningName || sv.wantedName;
+  }
+
   const viewCtx = () => {
     const sess = session();
     const ws = workspace();
     const repo = roots();
+    const agent = agentName(sess);
     return {
       sessionId: S.sel.kind === "session" ? S.sel.id : "", now: Date.now(), // from the address: the stream can be ahead of the lists
-      who: ws ? `Claude · ${Model.repoName(ws)}${sess && sess.kind === "lead" ? " lead" : ""}` : "Claude",
+      who: ws ? `${agent} · ${Model.repoName(ws)}${sess && sess.kind === "lead" ? " lead" : ""}` : agent,
+      agent,
       isOpen: (id) => S.open.has(id),
       toggle: (id) => { if (!S.open.delete(id)) S.open.add(id); schedule(); },
       rel: (path) => Work.rel(path, repo),
@@ -664,8 +675,9 @@
     S.jump = false;
     const past = Past.turns(); // an earlier conversation read from disk, in place of this one
     const toBlocks = (turns) => Work.blocks(turns, roots(), ws ? Model.repoName(ws) : "");
-    const blocks = past ? toBlocks(past)
+    const said = past ? toBlocks(past)
       : earlierBlocks(toBlocks).concat(toBlocks(S.stream.turns), Pending.blocks(settlePending(), R.threadHref(S.sel)));
+    const blocks = said.concat(liveBlock(past, said));
     const box = $("blocks");
     // What every block is drawn with (whose words, which session's images,
     // which of its conversations) changed: draw anew.
@@ -694,10 +706,19 @@
     for (const [key, rec] of S.drawn) if (!seen.has(key)) { rec.el.remove(); S.drawn.delete(key); }
     drawCards(ctx, past ? [] : S.stream.cards);
     const picked = S.sel.kind !== "none";
-    show("empty", !blocks.length && !S.stream.cards.length);
+    show("empty", !said.length && !S.stream.cards.length);
     $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
       : S.sel.kind === "draft" ? "Nothing here yet. Your first message starts the session." : "No messages yet.";
     if (follow) pinToEnd();
+  }
+
+  // liveBlock is the "Thinking…" or "Working…" line at the end of a turn
+  // that runs, as a block of its own; none while a card waits on the human
+  // or an earlier conversation is on screen.
+  function liveBlock(past, said) {
+    if (past || !S.stream.busy || S.stream.cards.length) return [];
+    const text = Work.liveLine(S.stream.turns, said);
+    return text ? [{ kind: "live", id: "now", text }] : [];
   }
 
   // settlePending drops the sent messages the stream now holds, and gives
@@ -797,7 +818,7 @@
     $("input").setAttribute("aria-label", `Message ${whom}`);
     drawSuggestion();
     const here = R.threadHref(S.sel);
-    $("hint").textContent = S.pending.some((p) => p.where === here && p.state === "new") ? "Sending…" : sess && sess.state === "asleep" ? "Asleep. A message wakes it." : "Lands as the next turn if Claude is busy";
+    $("hint").textContent = S.pending.some((p) => p.where === here && p.state === "new") ? "Sending…" : sess && sess.state === "asleep" ? "Asleep. A message wakes it." : `Lands as the next turn if ${agentName(sess)} is busy`;
     const box = $("attached");
     box.textContent = "";
     S.images.forEach((img, i) => box.appendChild(attachedChip(img, i)));
@@ -1120,7 +1141,7 @@
     if (!sess) return;
     $("more").open = false;
     const busy = isCurrent(sess) ? S.stream.busy : Model.stateOf(sess) === "running";
-    if (busy && !confirm("Claude is still answering. Restarting cuts that answer off. Restart anyway?")) return;
+    if (busy && !confirm(`${agentName(sess)} is still answering. Restarting cuts that answer off. Restart anyway?`)) return;
     restartNow(sess);
   }
 

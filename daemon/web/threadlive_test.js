@@ -35,6 +35,7 @@ test("the folded tray names how many run and the first two, then how many more",
   const t = (description) => ({ id: description, type: "local_agent", description });
   assert.equal(L.trayLine([t("Code review"), t("Silent-failure review"), t("Test coverage")]), "Code review, Silent-failure review, +1");
   assert.equal(L.trayLine([t("Code review"), t("Silent-failure review")]), "Code review, Silent-failure review");
+  assert.notEqual(L.trayKey([{ ...t("Sub-agent"), stoppable: false }], false), L.trayKey([t("Sub-agent")], false), "stoppable change redraws the tray");
 });
 
 test("the modes offered are the ones the runner switches to (claudeserve/sessionself.mjs)", () => {
