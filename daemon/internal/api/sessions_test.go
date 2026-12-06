@@ -199,6 +199,14 @@ func (f *fakeRunners) SetModel(id, model string) error {
 	return nil
 }
 
+func (f *fakeRunners) SetSDK(id, sdk, model string) error {
+	if id == "ended" {
+		return runner.ErrSessionDone
+	}
+	f.models = append(f.models, sdk+":"+model)
+	return nil
+}
+
 type fakeRunnerRows struct{}
 
 func (fakeRunnerRows) RunnerSessions() ([]store.RunnerSession, error)    { return nil, nil }

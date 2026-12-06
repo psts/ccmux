@@ -33,6 +33,7 @@ type Hello struct {
 	Model      string `json:"model"`
 	ClaudeCode string `json:"claudeCode"`
 	SDK        string `json:"sdk"`
+	Runtime    string `json:"runtime,omitempty"`
 }
 
 // Card is a pending permission or question as the runner lists it; only

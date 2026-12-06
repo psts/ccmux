@@ -145,22 +145,34 @@ func (s *Supervisor) changeCheck() func(store.RunnerSession) string {
 	if s.cfg.StaleLoadouts != nil {
 		stale = s.cfg.StaleLoadouts()
 	}
-	runs := ""
-	if s.cfg.RunsNow != nil {
-		runs = s.cfg.RunsNow()
-	}
-	if stale == nil && runs == "" {
+	claudeRuns, agyRuns := callMark(s.cfg.RunsNow), callMark(s.cfg.AgyRunsNow)
+	if stale == nil && claudeRuns == "" && agyRuns == "" {
 		return nil
 	}
 	return func(sess store.RunnerSession) string {
 		if stale != nil && stale(sess) {
 			return "its skills or plugins changed"
 		}
-		if runs != "" && s.startedOnOther(sess.ID, runs) {
-			return "Claude Code, the SDK or ccmux's session runner was updated"
-		}
+		return s.updatedReason(sess, claudeRuns, agyRuns)
+	}
+}
+
+func callMark(fn func() string) string {
+	if fn == nil {
 		return ""
 	}
+	return fn()
+}
+
+func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns string) string {
+	runs, why := claudeRuns, "Claude Code, the SDK or ccmux's session runner was updated"
+	if sess.SDKName() == store.SDKAntigravity {
+		runs, why = agyRuns, "Antigravity or ccmux's session runner was updated"
+	}
+	if runs != "" && s.startedOnOther(sess.ID, runs) {
+		return why
+	}
+	return ""
 }
 
 // startedOnOther says whether the session's spec marks another Claude

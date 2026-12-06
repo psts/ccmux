@@ -21,7 +21,7 @@
     drawn: new Map(), drawnFor: "", cardsSig: "", pinned: true, open: new Set(), dirty: false, jump: false,
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
-    draftModel: "", draftAdvisor: "", picked: "", later: new Set(), awaitBoot: null, restarted: false,
+    draftSDK: "claude", draftModel: "", draftAdvisor: "", sdks: [], picked: "", later: new Set(), awaitBoot: null, restarted: false,
     cmds: Cmds.load(storage()), cmdsFrom: null, // each repo's last command list, for its drafts (threadcmds.js)
   };
 
@@ -475,7 +475,10 @@
     status.textContent = { starting: "Starting", updating: "Updating" }[state] || Model.stateLabel(state);
     const live = !!sess && sess.state !== "done";
     const agent = !!sess && sess.kind === "agent"; // its base names its model, and its name
-    show("model-box", (live && !agent) || (S.sel.kind === "draft" && !!ws));
+    const canPick = (live && !agent) || (S.sel.kind === "draft" && !!ws);
+    show("model-box", canPick);
+    const sv = Model.sdkView(sess || { sdk: S.draftSDK }, S.stream.info, S.sdks);
+    show("sdk-box", canPick && (sv.multi || sv.wanted === "antigravity"));
     show("past", agent);
     show("stop", live && (S.stream.busy || S.stream.cards.length > 0));
     // The bar's places are kept from the first moment (a new thread, a
@@ -535,24 +538,31 @@
     select.value = value;
   }
 
-  // drawModel is the header's Model and Advisor pickers and the bar that
-  // says a pick applies on the next restart. Both apply then; one bar and
-  // one Restart now serve both.
+  // drawModel is the header's SDK, Model and Advisor pickers and the bar that
+  // says a pick applies on the next restart. All apply then; one bar and one
+  // Restart now serve all three.
   function drawModel(sess) {
-    const mv = Model.modelView(sess || { model: S.draftModel }, S.stream.info);
+    const target = sess || { sdk: S.draftSDK, model: S.draftModel };
+    const sv = Model.sdkView(target, S.stream.info, S.sdks);
+    fillSelect($("sdk"), sv.options, sv.wanted);
+    const mv = Model.modelView(target, S.stream.info, S.sdks);
     fillSelect($("model"), mv.options, mv.wanted);
     const live = !!sess && sess.state !== "done";
-    const av = drawAdvisor(sess, live, mv);
-    drawRestartBar(sess, Advisor.restartBar(mv, av, live && (mv.pending || S.picked === sess.id), live && av.pending), mv);
+    const av = drawAdvisor(sess, live, mv, sv);
+    const advPending = live && sv.wanted !== "antigravity" && av.pending;
+    const modPending = live && (mv.pending || S.picked === sess.id);
+    drawRestartBar(sess, Advisor.restartBar(mv, av, modPending, advPending, live ? sv : null), mv);
     window.ccmuxThreadPill.sync($);
   }
 
-  // drawAdvisor is the Advisor picker, beside the Model one: for a live
-  // session that is not a role agent's, and for a new one before it starts.
-  function drawAdvisor(sess, live, mv) {
+  // drawAdvisor is the Advisor picker, beside the Model one: for a live Claude
+  // session that is not a role agent's, and for a new Claude draft. Hidden on
+  // Antigravity (advisorModel is a Claude Code feature).
+  function drawAdvisor(sess, live, mv, sv) {
     const draft = !sess && S.sel.kind === "draft" && !!workspace();
+    const isAgy = sv && sv.wanted === "antigravity";
     const av = Advisor.advisorView(sess || { advisor: S.draftAdvisor }, sess ? S.stream.info : null, mv.wanted || (S.stream.info && S.stream.info.model));
-    show("advisor-box", (live && sess.kind !== "agent") || draft);
+    show("advisor-box", !isAgy && ((live && sess.kind !== "agent") || draft));
     fillSelect($("advisor"), av.options, av.wanted);
     return av;
   }
@@ -569,7 +579,7 @@
     const text = $("model-bar-text");
     text.textContent = "";
     text.appendChild(View.el("strong", "", `${bar.what} applies on the next restart.`));
-    text.appendChild(document.createTextNode(` This session ${bar.keeps} until then.`));
+    text.appendChild(document.createTextNode(bar.sdkSwitch ? ` This session ${bar.keeps}.` : ` This session ${bar.keeps} until then.`));
     show("restarted-bar", S.restarted && !bar.pending);
     $("restarted-bar").textContent = `Restarted on ${mv.runningName || mv.wantedName}. The session picked up where it was.`;
   }
@@ -866,10 +876,13 @@
   // git. In a folder known not to be a git repo there is nothing to land,
   // so a thread there is a plain session, as it always was.
   async function makeSession(ws, lead) {
-    const plain = { cwd: ws.repoPath, workspaceId: ws.id, model: S.draftModel, advisor: S.draftAdvisor };
+    const sdk = S.draftSDK === "antigravity" ? "antigravity" : "";
+    const advisor = sdk ? "" : S.draftAdvisor;
+    const extra = sdk ? { sdk } : {};
+    const plain = { cwd: ws.repoPath, workspaceId: ws.id, ...extra, model: S.draftModel, advisor };
     if (lead) return call("POST", "/v1/sessions", { ...plain, kind: "lead" });
     if (ws.git && ws.git.isGitRepo === false) return call("POST", "/v1/sessions", plain);
-    return (await call("POST", "/v1/threads", { workspaceId: ws.id, model: S.draftModel, advisor: S.draftAdvisor })).session;
+    return (await call("POST", "/v1/threads", { workspaceId: ws.id, ...extra, model: S.draftModel, advisor })).session;
   }
 
   // ensureSession makes the lead or thread a draft stands for (a lead that
@@ -1032,6 +1045,25 @@
       S.error = e.message;
     }
     drawAll();
+  }
+
+  async function pickSDK(value) {
+    const nextModel = Model.defaultModelForSDK(value, S.sdks);
+    const sess = session();
+    if (!sess) {
+      S.draftSDK = value;
+      S.draftModel = nextModel;
+      drawAll();
+      return;
+    }
+    await act(async () => {
+      await call("POST", `/v1/sessions/${sess.id}/sdk`, { sdk: value, model: nextModel });
+      sess.sdk = value;
+      sess.model = nextModel;
+      S.picked = sess.id;
+      S.later.delete(sess.id);
+      S.restarted = false;
+    });
   }
 
   async function pickModel(value) {
@@ -1269,6 +1301,7 @@
   }
 
   function wireHead() {
+    $("sdk").onchange = (e) => pickSDK(e.target.value);
     $("model").onchange = (e) => pickModel(e.target.value);
     $("advisor").onchange = (e) => pickAdvisor(e.target.value);
     $("restart-now").onclick = restartNow;
@@ -1312,6 +1345,7 @@
     // A notification tap that lands on this page names where to go.
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });
     S.user = await identity();
+    call("GET", "/v1/sdks").then((r) => { S.sdks = (r && r.sdks) || []; drawAll(); }).catch(() => {});
     await Side.load(); // before the first draw, so the groups do not jump into place
     Phone.land(Side.keepAlone(R.THREADS));
     Tasks.refresh();

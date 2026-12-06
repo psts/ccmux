@@ -36,6 +36,7 @@ type runnerSupervisor interface {
 	MediaDir(sessionID string) string
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
+	SetSDK(sessionID, sdk, model string) error
 	SetAdvisor(sessionID, advisor string) error
 	SetEffort(sessionID, effort string) error
 	Restart(sessionID string) error
@@ -114,12 +115,14 @@ func (s *Server) stateOf(sessionID string) string {
 }
 
 func (s *Server) sessionRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /v1/sdks", s.listSDKs)
 	mux.HandleFunc("GET /v1/sessions", s.listRunnerSessions)
 	mux.HandleFunc("POST /v1/sessions", s.createRunnerSession)
 	mux.HandleFunc("GET /v1/sessions/{id}", s.getRunnerSession)
 	mux.HandleFunc("POST /v1/sessions/{id}/prompt", s.promptRunnerSession)
 	mux.HandleFunc("POST /v1/sessions/{id}/wanted", s.setRunnerWanted)
 	mux.HandleFunc("POST /v1/sessions/{id}/model", s.setRunnerModel)
+	mux.HandleFunc("POST /v1/sessions/{id}/sdk", s.setRunnerSDK)
 	mux.HandleFunc("POST /v1/sessions/{id}/advisor", s.setRunnerAdvisor)
 	mux.HandleFunc("POST /v1/sessions/{id}/effort", s.setRunnerEffort)
 	mux.HandleFunc("POST /v1/sessions/{id}/restart", s.restartRunnerSession)
@@ -184,8 +187,8 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 	if !s.runnersReady(w) {
 		return
 	}
-	var in struct{ Cwd, Name, Model, WorkspaceID, Kind, Title, Advisor string }
-	if !decodeJSON(w, r, &in) {
+	var in struct{ Cwd, Name, Model, WorkspaceID, Kind, Title, Advisor, SDK string }
+	if !decodeJSON(w, r, &in) || !s.sdkTaken(w, in.SDK) {
 		return
 	}
 	if msg := newSessionProblem(in.Cwd, in.Kind, in.Advisor); msg != "" {
@@ -201,8 +204,12 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == store.SessionLead && s.answerLead(w, wsID) {
 		return
 	}
-	sess, err := s.runners.Create(runner.NewSession{Cwd: cwd, Name: in.Name, Model: in.Model, WorkspaceID: wsID, Kind: in.Kind, Title: sessionTitle(in.Title), Advisor: in.Advisor})
-	if errors.Is(err, store.ErrLeadExists) && s.answerLead(w, wsID) {
+	s.finishCreateSession(w, runner.NewSession{Cwd: cwd, Name: in.Name, Model: in.Model, WorkspaceID: wsID, Kind: in.Kind, Title: sessionTitle(in.Title), Advisor: in.Advisor, SDK: in.SDK})
+}
+
+func (s *Server) finishCreateSession(w http.ResponseWriter, req runner.NewSession) {
+	sess, err := s.runners.Create(req)
+	if errors.Is(err, store.ErrLeadExists) && s.answerLead(w, req.WorkspaceID) {
 		return // another window made the lead between the look and the insert
 	}
 	if err != nil {

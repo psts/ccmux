@@ -29,6 +29,19 @@ export class RunnerState {
     this.open = Array.isArray(data.open) ? data.open.filter((p) => p && p.id).map((p) => ({ id: String(p.id), text: String(p.text || "") })) : [];
     this.delivered = Array.isArray(data.delivered) ? data.delivered.slice(-deliveredCap) : [];
     this.held = data.held && typeof data.held === "object" && data.held.conv && Array.isArray(data.held.items) ? data.held : null;
+    this.acpSessions = data.acpSessions && typeof data.acpSessions === "object" && !Array.isArray(data.acpSessions) ? { ...data.acpSessions } : {};
+  }
+
+  // acpSessionFor is the ACP sessionId persisted for a ccmux conversation id,
+  // or "" when none was created yet.
+  acpSessionFor(conv) {
+    return conv && typeof this.acpSessions[conv] === "string" ? this.acpSessions[conv] : "";
+  }
+
+  // setAcpSession maps a ccmux conversation id to its ACP sessionId.
+  setAcpSession(conv, acpID) {
+    if (!conv || !acpID) return;
+    this.acpSessions[conv] = String(acpID);
   }
 
   // hold keeps a person's shell command result (shellmode.mjs) for conv's
@@ -86,6 +99,7 @@ export class RunnerState {
     const out = { open: this.open, delivered: this.delivered, note: this.note };
     if (this.lastResult) out.lastResult = this.lastResult;
     if (this.held && this.held.items.length) out.held = this.held;
+    if (Object.keys(this.acpSessions).length) out.acpSessions = this.acpSessions;
     return out;
   }
 }

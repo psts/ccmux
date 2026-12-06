@@ -180,7 +180,7 @@ func (s *Service) member(sessionID string) (store.RunnerSession, store.Thread, e
 // leads it, what it is called, the model its members start on, and the
 // advisor its lead starts with ("" for the person's settings).
 type New struct {
-	WorkspaceID, Title, Model, Advisor string
+	WorkspaceID, Title, Model, Advisor, SDK string
 }
 
 // Create starts a thread: its row, and its lead session in the repo's own
@@ -204,6 +204,7 @@ func (s *Service) Create(n New) (store.Thread, store.RunnerSession, error) {
 	}
 	first := memberSession(th, ws, store.RoleLead)
 	first.Advisor = n.Advisor
+	first.SDK = n.SDK
 	lead, err := s.Sessions.Create(first)
 	if err != nil {
 		return th, lead, s.dropUnled(th, err)

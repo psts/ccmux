@@ -21,6 +21,8 @@ type Store interface {
 	SetRunnerSessionWanted(id, wanted string, now int64) error
 	ParkRunnerSession(id string, now int64) error
 	SetRunnerSessionModel(id, model string, now int64) error
+	SetRunnerSessionSDK(id, sdk, model string, now int64) error
+	SwitchConversationSDK(id string, left store.LeftConversation, conversation, sdk, model string, now int64) error
 	SetRunnerSessionAdvisor(id, advisor string, now int64) error
 	SetRunnerSessionEffort(id, effort string, now int64) error
 	SetRunnerSessionNote(id, note string, now int64) error
@@ -187,6 +189,8 @@ type NewSession struct {
 	// Advisor is the advisor model it starts with; "" for the person's
 	// settings (store.RunnerSession.Advisor).
 	Advisor string
+	// SDK is the runner backend ("claude" when empty, or "antigravity").
+	SDK string
 }
 
 // Create records a new session and starts it. Once the row exists the
@@ -198,7 +202,7 @@ func (s *Supervisor) Create(n NewSession) (store.RunnerSession, error) {
 	sess := store.RunnerSession{ID: uuid.NewString(), Name: n.Name, Cwd: n.Cwd, Model: n.Model, Wanted: store.SessionRunning, CreatedAt: now, UpdatedAt: now, WorkspaceID: n.WorkspaceID, Kind: n.Kind, Title: n.Title,
 		ThreadID: n.ThreadID, Role: n.Role, Repo: n.Repo, ReadOnly: n.ReadOnly,
 		Worktree: n.Worktree, Branch: n.Branch, Effort: n.Effort, PermissionMode: n.PermissionMode,
-		PaneID: n.PaneID, Conversation: n.Conversation, Advisor: n.Advisor}
+		PaneID: n.PaneID, Conversation: n.Conversation, Advisor: n.Advisor, SDK: n.SDK}
 	if n.WorkspaceID != "" && sess.PaneID == "" {
 		sess.PaneID = uuid.NewString()
 	}
@@ -361,6 +365,28 @@ func (s *Supervisor) note(sessionID, text string) {
 	if err := s.st.SetRunnerSessionNote(sessionID, text, s.millis()); err != nil {
 		log.Printf("runner: session %s: note not saved: %v", short(sessionID), err)
 	}
+}
+
+// SetSDK sets the runner SDK and model a session starts on next. It applies
+// at the next start or restart (which rotates to a fresh conversation and keeps
+// the previous SDK's conversation above a divider).
+func (s *Supervisor) SetSDK(sessionID, sdk, model string) error {
+	if !store.ValidSDK(sdk) {
+		return fmt.Errorf("unknown sdk: %q", sdk)
+	}
+	defer s.lock(sessionID)()
+	sess, err := s.row(sessionID)
+	if err != nil {
+		return err
+	}
+	if sess.Wanted == store.SessionDone {
+		return ErrSessionDone
+	}
+	if err := s.st.SetRunnerSessionSDK(sessionID, sdk, model, s.millis()); err != nil {
+		return err
+	}
+	s.announce(sessionID)
+	return nil
 }
 
 // SetModel sets the model a session starts on. It applies at the
@@ -686,9 +712,15 @@ func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
 
 // start writes the spec and starts the session's unit. The runner resumes
 // its transcript itself; an agent that slept with its next start marked
-// fresh gets a new conversation first (agentsleep.go).
+// fresh gets a new conversation first (agentsleep.go), and a session whose
+// SDK changed since its last start opens a fresh conversation while keeping
+// the previous SDK's conversation above a divider.
 func (s *Supervisor) start(sess store.RunnerSession) error {
 	sess, err := s.freshen(sess)
+	if err != nil {
+		return err
+	}
+	sess, err = s.rotateIfSDKChanged(sess)
 	if err != nil {
 		return err
 	}
@@ -702,10 +734,40 @@ func (s *Supervisor) start(sess store.RunnerSession) error {
 // the new process must read the new spec, and a spec that cannot be built
 // leaves the running one alone.
 func (s *Supervisor) restart(sess store.RunnerSession) error {
+	sess, err := s.rotateIfSDKChanged(sess)
+	if err != nil {
+		return err
+	}
 	if err := s.writeSpec(sess); err != nil {
 		return err
 	}
 	return s.units.Restart(s.paths.Unit(sess.ID))
+}
+
+// rotateIfSDKChanged starts a fresh conversation when sess's wanted SDK differs
+// from the spec its runner last started on, recording the previous conversation
+// with its SDK in left_conversations so the page keeps it readable above a divider.
+func (s *Supervisor) rotateIfSDKChanged(sess store.RunnerSession) (store.RunnerSession, error) {
+	prev, err := ReadSpec(s.paths.SpecFile(sess.ID))
+	if err != nil {
+		return sess, nil // first start: nothing to rotate
+	}
+	prevSDK := store.NormalizeSDK(prev.SDK)
+	if prevSDK == sess.SDKName() {
+		return sess, nil
+	}
+	conv, now := uuid.NewString(), s.millis()
+	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: "sdk-" + uuid.NewString(), SDK: prevSDK}
+	if err := s.st.SwitchConversationSDK(sess.ID, left, conv, sess.SDKName(), sess.Model, now); err != nil {
+		return sess, err
+	}
+	sess.Conversation, sess.FreshNext, sess.Left = conv, false, append(sess.Left, left)
+	log.Printf("runner: session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, sess.SDKName(), short(conv))
+	if s.CleanStarted != nil {
+		go s.CleanStarted(sess)
+	}
+	s.announce(sess.ID)
+	return sess, nil
 }
 
 // tend is a running session's upkeep: check its protocol, settle its

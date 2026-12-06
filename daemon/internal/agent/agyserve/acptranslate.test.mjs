@@ -1,0 +1,111 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  ACPTranscript,
+  infoFromSessionResult,
+  parseModelsCLI,
+  permissionFromACP,
+  questionFromACP,
+  diffFromACP,
+  acpToCcmuxMode,
+  ccmuxToAcpMode,
+} from "./acptranslate.mjs";
+
+test("parseModelsCLI groups effort suffixes into base models", () => {
+  const out = [
+    "gemini-4-neon-high             Gemini 4 Neon (High)",
+    "gemini-4-neon-xhigh            Gemini 4 Neon (XHigh)",
+    "gemini-4-neon-low              Gemini 4 Neon (Low)",
+    "gemini-pro-orchestrator-neon   Orchestrator (Neon)",
+  ].join("\n");
+  const models = parseModelsCLI(out);
+  assert.equal(models.length, 2);
+  assert.deepEqual(models[0], { value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon", efforts: ["high", "xhigh", "low"] });
+  assert.deepEqual(models[1], { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", model: "gemini-pro-orchestrator-neon", efforts: [] });
+});
+
+test("infoFromSessionResult reads configOptions models, thought_level, and mode", () => {
+  const info = infoFromSessionResult({
+    configOptions: [
+      { id: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }, { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen" }] },
+      { id: "thought_level", currentValue: "high", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "xhigh" }] },
+      { id: "mode", currentValue: "accept-edits", options: [{ value: "default" }, { value: "accept-edits" }, { value: "plan" }] },
+    ],
+  }, "1.5.25");
+  assert.equal(info.runtime, "antigravity");
+  assert.equal(info.model, "gemini-4-neon");
+  assert.equal(info.effort, "high");
+  assert.equal(info.permissionMode, "acceptEdits");
+  assert.deepEqual(info.models[0].efforts, ["low", "medium", "high", "xhigh"]);
+  assert.equal(acpToCcmuxMode("accept-edits"), "acceptEdits");
+  assert.equal(ccmuxToAcpMode("acceptEdits"), "accept-edits");
+});
+
+test("ACPTranscript streams thoughts, text, tool calls with diffs, plan todos, and context", () => {
+  const t = new ACPTranscript("s1", () => 1000);
+  const u1 = t.applyUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Thinking " } });
+  const u2 = t.applyUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "more." } });
+  assert.equal(u1.events.length, 2);
+  assert.equal(u2.events[0].type, "message.part.delta");
+
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hello!" } });
+  t.applyUpdate({
+    sessionUpdate: "tool_call",
+    toolCallId: "tc1",
+    kind: "edit",
+    title: "Edit main.go",
+    status: "in_progress",
+    rawInput: { file_path: "main.go" },
+  });
+  t.applyUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc1",
+    status: "completed",
+    content: [{ type: "diff", path: "main.go", oldText: "a\n", newText: "b\nc\n" }],
+  });
+  const plan = t.applyUpdate({
+    sessionUpdate: "plan",
+    entries: [{ content: "Step 1", status: "completed" }, { content: "Step 2", status: "in_progress" }],
+  });
+  assert.equal(plan.events[0].type, "session.todos");
+  assert.equal(t.todos.length, 2);
+
+  const usage = t.applyUpdate({ sessionUpdate: "usage_update", used: 250000, size: 1000000 });
+  assert.deepEqual(usage.context, { used: 250000, max: 1000000, percent: 25 });
+
+  const msgs = t.messages();
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].parts.length, 3);
+  assert.equal(msgs[0].parts[0].type, "reasoning");
+  assert.equal(msgs[0].parts[0].text, "Thinking more.");
+  assert.equal(msgs[0].parts[1].type, "text");
+  assert.equal(msgs[0].parts[2].type, "tool");
+  assert.equal(msgs[0].parts[2].state.status, "completed");
+  assert.equal(msgs[0].parts[2].state.diff.added, 2);
+  assert.equal(msgs[0].parts[2].state.diff.removed, 1);
+  assert.ok(diffFromACP({ path: "x.go", oldText: "old", newText: "new" }));
+});
+
+test("permissionFromACP and questionFromACP map card shapes and replies", () => {
+  const perm = permissionFromACP("abcde", "s1", {
+    toolCall: { toolCallId: "c1", kind: "execute", title: "go test ./...", rawInput: { CommandLine: "go test ./..." } },
+    options: [
+      { optionId: "opt_once", kind: "allow_once", name: "Allow once" },
+      { optionId: "opt_always", kind: "allow_always", name: "Always allow" },
+      { optionId: "opt_deny", kind: "reject_once", name: "Deny" },
+    ],
+  });
+  assert.equal(perm.request.permission, "run_command");
+  assert.deepEqual(perm.request.always, ["*"]);
+  assert.deepEqual(perm.resolveReply("once"), { outcome: { outcome: "selected", optionId: "opt_once" } });
+  assert.deepEqual(perm.resolveReply("always"), { outcome: { outcome: "selected", optionId: "opt_always" } });
+  assert.deepEqual(perm.resolveReply("reject"), { outcome: { outcome: "selected", optionId: "opt_deny" } });
+
+  const q = questionFromACP("fghij", "s1", {
+    message: "Choose one",
+    requestedSchema: { properties: { choice: { title: "Pick", enum: ["A", "B"] } } },
+  });
+  assert.equal(q.request.questions[0].options.length, 2);
+  assert.deepEqual(q.resolveAnswers([["B"]]), { action: "accept", content: { choice: "B" } });
+  assert.deepEqual(q.reject(), { action: "decline" });
+});

@@ -190,7 +190,7 @@ func sideMember(th store.Thread, ws *model.Workspace, lead store.RunnerSession, 
 		title += "'s planner"
 	}
 	return runner.NewSession{
-		Cwd: ws.RepoPath, Name: SideHelperName(ws.RepoPath, leadRepo, planner), Model: lead.Model, WorkspaceID: ws.ID,
+		Cwd: ws.RepoPath, Name: SideHelperName(ws.RepoPath, leadRepo, planner), Model: lead.Model, SDK: lead.SDK, WorkspaceID: ws.ID,
 		Title: title, ThreadID: th.ID, Role: store.RoleHelper, Repo: ws.RepoPath, ReadOnly: true,
 	}
 }

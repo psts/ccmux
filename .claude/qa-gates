@@ -49,6 +49,10 @@ for f in daemon/internal/agent/claudeserve/*.mjs; do node --check "$f" || exit 1
 # new test file unrun until a person added it.
 node --test daemon/internal/agent/claudeserve/*.test.mjs || exit 1
 
+# The Antigravity ACP session runner sidecar (daemon/internal/agent/agyserve/).
+for f in daemon/internal/agent/agyserve/*.mjs; do node --check "$f" || exit 1; done
+node --test daemon/internal/agent/agyserve/*.test.mjs || exit 1
+
 # Web lens smoke test. Added 2026-09-11 because the parse above is not enough:
 # a const declared inside a function and referenced from module scope passes
 # `node --check` and shipped a lens whose sidebar was empty on every load

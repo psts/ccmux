@@ -53,4 +53,10 @@ test("the restart bar names what applies and what the session keeps until then",
   assert.deepEqual(A.restartBar(mv, av, false, true), { pending: true, what: "Advisor Opus", keeps: "keeps Fable as its advisor" });
   assert.equal(A.restartBar(mv, av, true, true).what, "Haiku and Advisor Opus");
   assert.equal(A.restartBar(mv, av, false, false).pending, false);
+
+  const sdkBar = A.restartBar({ wantedName: "Gemini 4 Neon" }, av, true, false, { pending: true, wantedName: "Antigravity", runningName: "Claude" });
+  assert.equal(sdkBar.pending, true);
+  assert.equal(sdkBar.sdkSwitch, true);
+  assert.equal(sdkBar.what, "Antigravity (Gemini 4 Neon)");
+  assert.match(sdkBar.keeps, /opens a new conversation/);
 });

@@ -190,3 +190,21 @@ test("an agent that runs as a session carries it: its row is the session's state
   assert.equal(m.titleOf(sess, home), "radar", "its header is the agent's name");
   assert.equal(m.titleOf({ kind: "agent", name: "radar" }, null), "radar");
 });
+
+test("sdkView and modelView switch catalogs cleanly between Claude and Antigravity", () => {
+  const catalog = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }, { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", model: "gemini-4-hydrogen" }] },
+  ];
+  const sv = m.sdkView({ sdk: "antigravity" }, { model: "claude-opus-5-5" }, catalog);
+  assert.equal(sv.wanted, "antigravity");
+  assert.equal(sv.running, "claude");
+  assert.equal(sv.pending, true);
+  assert.equal(sv.multi, true);
+
+  // While switching from a live Claude session to Antigravity, modelView offers Antigravity models (not Claude's info.models).
+  const mv = m.modelView({ sdk: "antigravity", model: "gemini-4-neon" }, { model: "claude-opus-5-5", models: [{ value: "opus", name: "Opus", model: "claude-opus-5-5" }] }, catalog);
+  assert.deepEqual(mv.options.map((o) => o.value), ["gemini-4-neon", "gemini-4-hydrogen"]);
+  assert.equal(mv.wanted, "gemini-4-neon");
+  assert.equal(m.defaultModelForSDK("antigravity", catalog), "gemini-4-neon");
+});

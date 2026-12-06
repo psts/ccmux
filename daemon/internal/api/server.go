@@ -125,6 +125,7 @@ type Server struct {
 	memTidy        memoryTidy
 	memTidyRunning bool
 	doors          RunnerDoors   // the thread page's way to a session's runner (sessionstream.go)
+	sdks           SDKCatalog    // available runner SDKs on this host (sessionsdk.go)
 	streamPace     time.Duration // how often a session stream looks at a session it is not following; 0 = a second
 
 	// agents is the base-agent folder store, wired by SetAgents; nil means

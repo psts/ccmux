@@ -1,0 +1,491 @@
+// Pure translation from ACP session/update notifications, session results,
+// and permission/question requests into the RichTranscript & runner.Protocol=2
+// wire shapes that ccmux's thread page renders (threadstream.js, threadview.js).
+import { diffCap } from "../claudeserve/toolview.mjs";
+import { splitHeld } from "../claudeserve/shellmode.mjs";
+
+const lineSplit = (text) => (text === "" ? [] : String(text).replace(/\n$/, "").split("\n"));
+const marked = (mark, text) => lineSplit(text).map((l) => mark + l);
+
+export function acpToCcmuxMode(mode) {
+  if (mode === "accept-edits") return "acceptEdits";
+  if (mode === "plan" || mode === "default" || mode === "auto") return mode;
+  return mode || "default";
+}
+
+export function ccmuxToAcpMode(mode) {
+  if (mode === "acceptEdits" || mode === "auto") return "accept-edits";
+  if (mode === "plan") return "plan";
+  return "default";
+}
+
+// diffFromACP builds a ccmux diff object from an ACP diff content block
+// ({ type: "diff", path, oldText, newText }).
+export function diffFromACP(block) {
+  if (!block || !block.path) return null;
+  const oldLines = block.oldText ? marked("-", block.oldText) : [];
+  const newLines = block.newText ? marked("+", block.newText) : [];
+  const all = [...oldLines, ...newLines];
+  const hunk = { oldStart: oldLines.length ? 1 : 0, newStart: newLines.length ? 1 : 0, lines: all.slice(0, diffCap) };
+  const diff = { path: String(block.path), added: newLines.length, removed: oldLines.length, hunks: [hunk] };
+  if (all.length > diffCap) diff.truncated = true;
+  return diff;
+}
+
+// baseModelAndEffort splits combined CLI slugs like "gemini-4-neon-high" into
+// { base: "gemini-4-neon", effort: "high" }. Slugs without a trailing effort
+// token keep effort "".
+const effortSuffix = /-(low|medium|high|xhigh|max)$/;
+export function splitModelSlug(slug) {
+  const s = String(slug || "").trim();
+  const m = effortSuffix.exec(s);
+  if (!m) return { base: s, effort: "" };
+  return { base: s.slice(0, -m[0].length), effort: m[1] };
+}
+
+// parseModelsCLI parses `agy models` stdout into deduplicated base models with
+// their supported efforts (matching ACP configOptions).
+export function parseModelsCLI(stdout) {
+  const byBase = new Map();
+  for (const raw of String(stdout || "").split("\n")) {
+    const clean = raw.replace(/\r/g, "").trim();
+    const m = /^([a-z0-9][a-z0-9._-]+)\s+(.+)$/i.exec(clean);
+    if (!m) continue;
+    const [, slug, label] = m;
+    const { base, effort } = splitModelSlug(slug);
+    const displayName = label.replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim() || base;
+    let entry = byBase.get(base);
+    if (!entry) {
+      entry = { value: base, name: displayName, model: base, efforts: [] };
+      byBase.set(base, entry);
+    }
+    if (effort && !entry.efforts.includes(effort)) entry.efforts.push(effort);
+  }
+  return [...byBase.values()];
+}
+
+// infoFromSessionResult extracts ccmux session.info fields from an ACP
+// session/new or session/load result.
+export function infoFromSessionResult(result, agentVersion = "") {
+  const info = { runtime: "antigravity" };
+  if (agentVersion) info.agyVersion = agentVersion;
+  const cfg = Array.isArray(result?.configOptions) ? result.configOptions : [];
+  const effortOpt = cfg.find((c) => c.id === "thought_level" || c.category === "thought_level");
+  const modelOpt = cfg.find((c) => c.id === "model" || c.category === "model");
+  const modeOpt = cfg.find((c) => c.id === "mode" || c.category === "mode");
+  const efforts = effortOpt && Array.isArray(effortOpt.options) ? effortOpt.options.map((o) => String(o.value)) : [];
+
+  if (modelOpt && Array.isArray(modelOpt.options) && modelOpt.options.length) {
+    info.models = modelOpt.options.map((o) => {
+      const m = { value: String(o.value), name: String(o.name || o.value), model: String(o.value) };
+      if (efforts.length) m.efforts = efforts;
+      return m;
+    });
+    if (modelOpt.currentValue) info.model = String(modelOpt.currentValue);
+  } else if (result?.models?.availableModels) {
+    const seen = new Map();
+    for (const a of result.models.availableModels) {
+      const { base, effort } = splitModelSlug(a.modelId);
+      let entry = seen.get(base);
+      if (!entry) {
+        const name = String(a.name || base).replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim();
+        entry = { value: base, name, model: base, efforts: [] };
+        seen.set(base, entry);
+      }
+      if (effort && !entry.efforts.includes(effort)) entry.efforts.push(effort);
+    }
+    info.models = [...seen.values()];
+    if (result.models.currentModelId) info.model = splitModelSlug(result.models.currentModelId).base;
+  }
+
+  if (effortOpt?.currentValue) info.effort = String(effortOpt.currentValue);
+  const rawMode = modeOpt?.currentValue || result?.modes?.currentModeId || "";
+  if (rawMode) info.permissionMode = acpToCcmuxMode(rawMode);
+  return info;
+}
+
+// commandListFromACP converts ACP availableCommands to ccmux's commandList shape.
+export function commandListFromACP(commands) {
+  const seen = new Set();
+  const out = [];
+  for (const c of commands || []) {
+    const name = String(c?.name || "").replace(/^\//, "");
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    out.push({ name, description: String(c.description || ""), hint: String(c.input?.hint || "") });
+  }
+  return out;
+}
+
+// toolNameOf maps an ACP toolCall onto a readable tool name.
+export function toolNameOf(tc) {
+  if (!tc) return "tool";
+  const raw = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
+  if (tc.kind === "execute") return "run_command";
+  if (tc.kind === "edit") return "edit_file";
+  if (tc.kind === "read") return "read_file";
+  if (tc.kind === "search") return "search";
+  if (tc.kind === "fetch") return "fetch";
+  if (tc.title && /^[A-Za-z0-9_.:-]+$/.test(tc.title)) return tc.title;
+  if (raw.CommandLine || raw.command) return "run_command";
+  return tc.title || tc.kind || "tool";
+}
+
+function firstLine(s) {
+  return String(s || "").split("\n")[0].slice(0, 120);
+}
+
+// permissionFromACP turns an ACP session/request_permission payload into a
+// ccmux permission card + option-id lookup for the reply.
+export function permissionFromACP(id, sessionID, params) {
+  const tc = params?.toolCall || {};
+  const input = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
+  const tool = toolNameOf(tc);
+  const title = firstLine(tc.title || input.CommandLine || input.command || input.Path || input.TargetFile || tool);
+  const options = Array.isArray(params?.options) ? params.options : [];
+  const allowOnce = options.find((o) => o.kind === "allow_once") || options.find((o) => /allow/i.test(o.kind || o.optionId || ""));
+  const allowAlways = options.find((o) => o.kind === "allow_always");
+  const rejectOnce = options.find((o) => o.kind === "reject_once") || options.find((o) => /reject|deny/i.test(o.kind || o.optionId || ""));
+  const request = {
+    id,
+    sessionID,
+    permission: tool,
+    patterns: [title],
+    always: allowAlways ? ["*"] : [],
+    metadata: { input, title: tc.title || "", description: tc.title || "" },
+    tool: { messageID: "", callID: tc.toolCallId || "" },
+  };
+  return {
+    request,
+    resolveReply(reply) {
+      if (reply === "always" && allowAlways) return { outcome: { outcome: "selected", optionId: allowAlways.optionId } };
+      if ((reply === "once" || reply === "always") && allowOnce) return { outcome: { outcome: "selected", optionId: allowOnce.optionId } };
+      if (rejectOnce) return { outcome: { outcome: "selected", optionId: rejectOnce.optionId } };
+      return { outcome: { outcome: "cancelled" } };
+    },
+  };
+}
+
+// questionFromACP maps an ACP elicitation request onto a ccmux question card.
+export function questionFromACP(id, sessionID, params) {
+  const schema = params?.requestedSchema || {};
+  const props = schema.properties || {};
+  const keys = Object.keys(props);
+  const questions = keys.length
+    ? keys.map((k) => {
+        const prop = props[k] || {};
+        const enums = Array.isArray(prop.enum) ? prop.enum : [];
+        return {
+          question: String(prop.description || prop.title || params?.message || k),
+          header: String(prop.title || k),
+          options: enums.map((v) => ({ label: String(v), description: "" })),
+          multiple: prop.type === "array",
+          custom: true,
+        };
+      })
+    : [{ question: String(params?.message || "Input needed"), header: "", options: [], multiple: false, custom: true }];
+  const request = { id, sessionID, questions, tool: { messageID: "", callID: "" } };
+  return {
+    request,
+    keys,
+    resolveAnswers(answers) {
+      const content = {};
+      if (!keys.length) {
+        const picked = Array.isArray(answers?.[0]) ? answers[0][0] : "";
+        return { action: "accept", content: { answer: String(picked || "") } };
+      }
+      keys.forEach((k, i) => {
+        const picked = Array.isArray(answers?.[i]) ? answers[i] : [];
+        const prop = props[k] || {};
+        content[k] = prop.type === "array" ? picked : String(picked[0] || "");
+      });
+      return { action: "accept", content };
+    },
+    reject() {
+      return { action: "decline" };
+    },
+  };
+}
+
+const msgEvent = (turn) => ({ type: "message.updated", properties: { sessionID: turn.info.sessionID, info: turn.info } });
+const partEvent = (part) => ({ type: "message.part.updated", properties: { sessionID: part.sessionID, part } });
+
+const toolStatusMap = { pending: "running", in_progress: "running", running: "running", completed: "completed", failed: "error", error: "error" };
+const todoStatusMap = { pending: "pending", in_progress: "in_progress", completed: "completed", done: "completed" };
+
+// ACPTranscript maintains the RichTranscript-compatible conversation list for
+// an Antigravity ACP session and produces SSE events on every incremental update.
+export class ACPTranscript {
+  constructor(sessionID, now = () => Date.now(), media = null) {
+    this.sessionID = sessionID;
+    this.now = now;
+    this.media = media;
+    this.turns = [];
+    this.byID = new Map();
+    this.byCall = new Map();
+    this.todos = [];
+    this.seq = 0;
+    this.activeAssistant = null;
+    this.activeUser = null;
+  }
+
+  messages() {
+    return this.turns.map((t) => ({ info: t.info, parts: t.parts.map((p) => ({ ...p })) }));
+  }
+
+  nextID() {
+    return String(++this.seq) + "-" + this.now().toString(36);
+  }
+
+  ensureTurn(id, role) {
+    let turn = this.byID.get(id);
+    if (turn) return turn;
+    turn = { info: { id, sessionID: this.sessionID, role, time: { created: this.now() } }, parts: [] };
+    this.turns.push(turn);
+    this.byID.set(id, turn);
+    return turn;
+  }
+
+  currentAssistant() {
+    for (let i = this.turns.length - 1; i >= 0; i--) {
+      const t = this.turns[i];
+      if (t.info.role !== "note") return t.info.role === "assistant" ? t : null;
+    }
+    return null;
+  }
+
+  startAssistantTurn() {
+    this.activeUser = null;
+    if (this.activeAssistant) return { turn: this.activeAssistant, events: [] };
+    const turn = this.ensureTurn("asst_" + this.nextID(), "assistant");
+    this.activeAssistant = turn;
+    return { turn, events: [msgEvent(turn)] };
+  }
+
+  endAssistantTurn() {
+    this.activeAssistant = null;
+  }
+
+  userTurn(text, id, files = []) {
+    this.activeAssistant = null;
+    this.activeUser = null;
+    const turn = this.ensureTurn(id || "usr_" + this.nextID(), "user");
+    const part = { id: turn.info.id + ".0", messageID: turn.info.id, sessionID: this.sessionID, type: "text", text: String(text || "") };
+    turn.parts.push(part);
+    const events = [msgEvent(turn), partEvent(part)];
+    for (const f of files) {
+      const file = { id: turn.info.id + "." + turn.parts.length, messageID: turn.info.id, sessionID: this.sessionID, type: "file", mime: f.mime, name: f.name };
+      turn.parts.push(file);
+      events.push(partEvent(file));
+    }
+    return events;
+  }
+
+  shellTurn(id, shell) {
+    const turn = this.ensureTurn(id, "note");
+    const part = {
+      id: id + ".0", messageID: id, sessionID: this.sessionID, type: "shell",
+      command: shell.command || "", stdout: shell.stdout || "", stderr: shell.stderr || "", code: shell.code || 0,
+    };
+    if (shell.running) part.running = true;
+    turn.parts = [part];
+    return [msgEvent(turn), partEvent(part)];
+  }
+
+  note(text, level = "notice") {
+    if (!text) return [];
+    const turn = this.ensureTurn("note_" + this.nextID(), "note");
+    turn.info.level = level;
+    const part = { id: turn.info.id + ".0", messageID: turn.info.id, sessionID: this.sessionID, type: "text", text: String(text) };
+    turn.parts = [part];
+    return [msgEvent(turn), partEvent(part)];
+  }
+
+  finishTurn(error) {
+    const turn = this.currentAssistant();
+    this.activeAssistant = null;
+    if (!error || !turn || turn.info.error) return [];
+    turn.info.error = { name: "error", data: { message: error } };
+    return [msgEvent(turn)];
+  }
+
+  errorTurn(error) {
+    this.activeAssistant = null;
+    const turn = this.ensureTurn("err_" + this.nextID(), "assistant");
+    turn.info.error = { name: "error", data: { message: error } };
+    return [msgEvent(turn)];
+  }
+
+  // appendChunk appends text or reasoning onto the current assistant turn's
+  // last part if its kind matches, else creates a new part.
+  appendChunk(kind, text) {
+    if (!text) return [];
+    const { turn, events } = this.startAssistantTurn();
+    const last = turn.parts[turn.parts.length - 1];
+    if (last && last.type === kind) {
+      last.text += text;
+      return [...events, { type: "message.part.delta", properties: { sessionID: this.sessionID, messageID: turn.info.id, partID: last.id, field: "text", delta: text } }];
+    }
+    const part = { id: turn.info.id + "." + turn.parts.length, messageID: turn.info.id, sessionID: this.sessionID, type: kind, text };
+    turn.parts.push(part);
+    return [...events, partEvent(part)];
+  }
+
+  // applyUserChunk handles replayed user messages during ACP session/load.
+  applyUserChunk(content) {
+    this.activeAssistant = null;
+    const text = content?.type === "text" ? String(content.text || "") : "";
+    if (!text && content?.type !== "image") return [];
+    if (!this.activeUser) {
+      if (text) {
+        const { shells, rest } = splitHeld(text);
+        if (shells.length) {
+          const base = "usr_" + this.nextID();
+          const evs = shells.flatMap((sh, i) => this.shellTurn(`${base}.sh${i}`, sh));
+          if (rest) {
+            const turn = this.ensureTurn(base, "user");
+            this.activeUser = turn;
+            const part = { id: base + ".0", messageID: base, sessionID: this.sessionID, type: "text", text: rest };
+            turn.parts.push(part);
+            evs.push(msgEvent(turn), partEvent(part));
+          }
+          return evs;
+        }
+      }
+      const turn = this.ensureTurn("usr_" + this.nextID(), "user");
+      this.activeUser = turn;
+      const evs = [msgEvent(turn)];
+      if (text) {
+        const part = { id: turn.info.id + ".0", messageID: turn.info.id, sessionID: this.sessionID, type: "text", text };
+        turn.parts.push(part);
+        evs.push(partEvent(part));
+      } else if (content?.type === "image" && this.media && content.data) {
+        const mime = content.mimeType || "image/png";
+        const name = this.media.put(content.data, mime);
+        if (name) {
+          const part = { id: turn.info.id + ".0", messageID: turn.info.id, sessionID: this.sessionID, type: "file", mime, name };
+          turn.parts.push(part);
+          evs.push(partEvent(part));
+        }
+      }
+      return evs;
+    }
+    const turn = this.activeUser;
+    if (text) {
+      const last = turn.parts[turn.parts.length - 1];
+      if (last && last.type === "text") {
+        last.text += text;
+        return [{ type: "message.part.delta", properties: { sessionID: this.sessionID, messageID: turn.info.id, partID: last.id, field: "text", delta: text } }];
+      }
+      const part = { id: turn.info.id + "." + turn.parts.length, messageID: turn.info.id, sessionID: this.sessionID, type: "text", text };
+      turn.parts.push(part);
+      return [partEvent(part)];
+    }
+    return [];
+  }
+
+  applyToolCall(update) {
+    const { turn, events } = this.startAssistantTurn();
+    const callID = String(update.toolCallId || "call_" + this.nextID());
+    let part = this.byCall.get(callID);
+    if (!part) {
+      const tool = toolNameOf(update);
+      part = {
+        id: turn.info.id + "." + turn.parts.length,
+        messageID: turn.info.id,
+        sessionID: this.sessionID,
+        type: "tool",
+        tool,
+        callID,
+        state: {
+          status: toolStatusMap[update.status] || "running",
+          input: update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {},
+          output: "",
+          title: firstLine(update.title || tool),
+        },
+      };
+      turn.parts.push(part);
+      this.byCall.set(callID, part);
+    }
+    this.mergeToolUpdate(part, update);
+    return [...events, partEvent(part)];
+  }
+
+  mergeToolUpdate(part, update) {
+    if (update.status && toolStatusMap[update.status]) part.state.status = toolStatusMap[update.status];
+    if (update.title) part.state.title = firstLine(update.title);
+    if (update.rawInput && typeof update.rawInput === "object" && Object.keys(update.rawInput).length) {
+      part.state.input = update.rawInput;
+    }
+    const texts = [];
+    const images = [];
+    for (const item of Array.isArray(update.content) ? update.content : []) {
+      if (!item) continue;
+      if (item.type === "diff") {
+        const d = diffFromACP(item);
+        if (d) part.state.diff = d;
+      } else if (item.type === "content" && item.content) {
+        if (item.content.type === "text" && item.content.text) texts.push(item.content.text);
+        if (item.content.type === "image" && item.content.data && this.media) {
+          const mime = item.content.mimeType || "image/png";
+          const name = this.media.put(item.content.data, mime);
+          if (name) images.push({ mime, name });
+        }
+      } else if (item.type === "text" && item.text) {
+        texts.push(item.text);
+      }
+    }
+    if (texts.length) {
+      const joined = texts.join("\n");
+      if (part.state.status === "error") part.state.error = joined;
+      else part.state.output = joined;
+    } else if (update.rawOutput !== undefined && update.rawOutput !== null && !part.state.output) {
+      const s = typeof update.rawOutput === "string" ? update.rawOutput : JSON.stringify(update.rawOutput);
+      if (part.state.status === "error") part.state.error = s;
+      else part.state.output = s;
+    }
+    if (images.length) part.state.images = images;
+  }
+
+  // applyUpdate folds one ACP session/update payload and returns
+  // { events, infoPatch?, context? }.
+  applyUpdate(update) {
+    if (!update || typeof update !== "object") return { events: [] };
+    switch (update.sessionUpdate) {
+      case "user_message_chunk":
+        return { events: this.applyUserChunk(update.content) };
+      case "agent_thought_chunk":
+        return { events: this.appendChunk("reasoning", update.content?.text || "") };
+      case "agent_message_chunk":
+        return { events: this.appendChunk("text", update.content?.text || "") };
+      case "tool_call":
+      case "tool_call_update":
+        return { events: this.applyToolCall(update) };
+      case "plan": {
+        this.todos = (update.entries || []).map((e, i) => ({
+          id: String(i + 1),
+          text: String(e.content || ""),
+          status: todoStatusMap[e.status] || "pending",
+        }));
+        return { events: [{ type: "session.todos", properties: { sessionID: this.sessionID, todos: this.todos } }] };
+      }
+      case "available_commands_update":
+        return { events: [], infoPatch: { commands: commandListFromACP(update.availableCommands) } };
+      case "current_mode_update":
+        return { events: [], infoPatch: { permissionMode: acpToCcmuxMode(update.currentModeId) } };
+      case "config_option_update": {
+        const infoPatch = infoFromSessionResult({ configOptions: update.configOptions });
+        delete infoPatch.runtime;
+        return { events: [], infoPatch };
+      }
+      case "usage_update": {
+        const used = Number(update.used) || 0;
+        const max = Number(update.size) || 0;
+        const percent = max > 0 ? Math.round((used / max) * 100) : 0;
+        return { events: [], context: { used, max, percent } };
+      }
+      default:
+        return { events: [] };
+    }
+  }
+}

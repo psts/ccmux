@@ -67,10 +67,19 @@
     return options;
   }
 
-  // restartBar is what the bar says when a model (mv, threadmodel.js) or an
-  // advisor (av) was picked that applies on the next restart: what applies,
-  // and what the session keeps until then.
-  function restartBar(mv, av, modelPending, advisorPending) {
+  // restartBar is what the bar says when an SDK (sv, threadmodel.js), a model
+  // (mv) or an advisor (av) was picked that applies on the next restart: what
+  // applies, and what the session keeps until then.
+  function restartBar(mv, av, modelPending, advisorPending, sv) {
+    if (sv && sv.pending) {
+      const target = mv.wantedName ? `${sv.wantedName} (${mv.wantedName})` : sv.wantedName;
+      return {
+        pending: true,
+        what: target,
+        keeps: `keeps running on ${sv.runningName || "its current SDK"} until then; restarting opens a new conversation and keeps this one above a divider`,
+        sdkSwitch: true,
+      };
+    }
     const what = [modelPending && mv.wantedName, advisorPending && `Advisor ${av.wantedName}`].filter(Boolean).join(" and ");
     const keeps = modelPending ? `keeps running on ${mv.runningName || "its current model"}` : `keeps ${av.runningName} as its advisor`;
     return { pending: modelPending || advisorPending, what, keeps };

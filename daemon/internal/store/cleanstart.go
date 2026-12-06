@@ -18,13 +18,15 @@ import (
 // they are not this: a rewind's fork carries the history, and an agent's
 // past conversations have their own list (api/pastconv.go).
 
-// LeftConversation is one conversation a clean start left: its id, when it
-// was left (ms), and the key of the message that asked, so a retry of that
-// message does not leave a second one.
+// LeftConversation is one conversation a clean start or SDK switch left: its
+// id, when it was left (ms), the key of the message that asked (so a retry
+// does not leave a second one), and which SDK wrote its transcript ("" reads
+// as SDKClaude).
 type LeftConversation struct {
 	ID  string `json:"id"`
 	At  int64  `json:"at"`
 	Key string `json:"key,omitempty"`
+	SDK string `json:"sdk,omitempty"`
 }
 
 // leftCap bounds the list: the page shows only the newest few anyway.
@@ -70,6 +72,17 @@ func (r RunnerSession) HasLeft(conv string) bool {
 		}
 	}
 	return false
+}
+
+// LeftSDK is the SDK that wrote a left conversation's transcript, defaulting
+// to SDKClaude for entries from before SDK selection.
+func (r RunnerSession) LeftSDK(conv string) string {
+	for _, c := range r.Left {
+		if c.ID == conv {
+			return NormalizeSDK(c.SDK)
+		}
+	}
+	return r.SDKName()
 }
 
 // LeftFor says whether the newest clean start was asked for by key, so the

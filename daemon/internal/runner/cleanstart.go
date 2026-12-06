@@ -44,7 +44,7 @@ func (s *Supervisor) cleanStart(sess *store.RunnerSession, key string) error {
 		}
 	}
 	conv, now := uuid.NewString(), s.millis()
-	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: key}
+	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: key, SDK: sess.SDKName()}
 	if err := s.st.StartCleanConversation(sess.ID, left, conv, now); err != nil {
 		return err
 	}

@@ -186,6 +186,7 @@ func (s *sandbox) sessionWalls(sess store.RunnerSession) (*walls.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
+	s.addSDKHomeWalls(plan, sess)
 	hide(plan, s.jobs)
 	// Claude Code's own sandbox around its shell commands too, when the
 	// person asked for it. A host that lacks what it needs starts nothing:
@@ -200,6 +201,16 @@ func (s *sandbox) sessionWalls(sess store.RunnerSession) (*walls.Plan, error) {
 		return nil, fmt.Errorf("its worktree cannot be walled: %w", err)
 	}
 	return plan, nil
+}
+
+func (s *sandbox) addSDKHomeWalls(plan *walls.Plan, sess store.RunnerSession) {
+	if sess.SDKName() != store.SDKAntigravity {
+		return
+	}
+	if err := walls.MakeAntigravityFolders(s.home); err != nil {
+		log.Printf("sandbox: a folder Antigravity needs behind walls could not be made: %v", err)
+	}
+	plan.AntigravityHome(s.home)
 }
 
 // jobWalls is jobs.Manager.Walls: a merge or a tidy-up is walled into the

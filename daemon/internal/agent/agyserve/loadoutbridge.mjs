@@ -1,0 +1,215 @@
+// Bridges ccmux's capability loadout, plugin MCP servers, skills/agents,
+// CLAUDE.md, and repo MEMORY.md into an Antigravity ACP session.
+import { join, basename, resolve } from "node:path";
+import { PEERS_SERVER, BUS_OWNER, expand } from "../claudeserve/mcp.mjs";
+
+const defaultRef = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
+
+// expandWithDefault expands ${VAR} and ${VAR:-fallback} using env plus extra.
+export function expandEnv(str, env, extra = {}) {
+  return String(str).replace(defaultRef, (whole, name, fallback) => {
+    if (extra[name] !== undefined) return extra[name];
+    if (env[name] !== undefined) return env[name];
+    return fallback !== undefined ? fallback : whole;
+  });
+}
+
+function readIfPresent(fs, path) {
+  try {
+    return fs.readFile(path, "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") return "";
+    throw err;
+  }
+}
+
+// claudeProjectSlug mirrors Claude Code's ~/.claude/projects/<slug> naming
+// (every non-alphanumeric character replaced with "-").
+export function claudeProjectSlug(cwd) {
+  return resolve(cwd || "/").replace(/[^A-Za-z0-9]/g, "-");
+}
+
+// toAcpServer converts a neutral or plugin .mcp.json entry into ACP's
+// session/new mcpServers element shape.
+function toAcpServer(name, entry, env, extra) {
+  if (entry.url) {
+    const out = {
+      name,
+      type: entry.type === "sse" ? "sse" : "http",
+      url: expandEnv(entry.url, env, extra),
+      headers: [],
+    };
+    for (const [k, v] of Object.entries(entry.headers || {})) {
+      out.headers.push({ name: k, value: expandEnv(v, env, extra) });
+    }
+    return out;
+  }
+  const out = {
+    name,
+    command: expandEnv(entry.command, env, extra),
+    args: (entry.args || []).map((a) => expandEnv(a, env, extra)),
+    env: [],
+  };
+  for (const [k, v] of Object.entries(entry.env || {})) {
+    out.env.push({ name: k, value: expandEnv(v, env, extra) });
+  }
+  return out;
+}
+
+// parsePluginMcp reads <pluginDir>/.mcp.json if present and returns a map of
+// server name -> ACP server entry with ${CLAUDE_PLUGIN_ROOT} expanded.
+export function parsePluginMcp(pluginDir, env, fs) {
+  const raw = readIfPresent(fs, join(pluginDir, ".mcp.json"));
+  if (!raw.trim()) return {};
+  const parsed = JSON.parse(raw);
+  const table = parsed && parsed.mcpServers && typeof parsed.mcpServers === "object" ? parsed.mcpServers : parsed;
+  if (!table || typeof table !== "object" || Array.isArray(table)) return {};
+  const extra = { CLAUDE_PLUGIN_ROOT: pluginDir };
+  const out = {};
+  for (const [name, entry] of Object.entries(table)) {
+    if (!entry || typeof entry !== "object" || (!entry.command && !entry.url)) continue;
+    out[name] = toAcpServer(name, entry, env, extra);
+  }
+  return out;
+}
+
+// buildAcpMcpServers builds the ACP session/new mcpServers array from the
+// loadout (catalog MCP + enabled plugin .mcp.json servers) and ccmux-peers.
+export function buildAcpMcpServers({ loadout, pluginDirs = [], peersCommand, owner, env = {}, fs, log = () => {} }) {
+  const denied = new Set(loadout?.deniedServers || []);
+  denied.delete(PEERS_SERVER);
+  const byName = new Map();
+
+  for (const dir of pluginDirs) {
+    try {
+      const servers = parsePluginMcp(dir, env, fs);
+      for (const [name, srv] of Object.entries(servers)) {
+        if (!denied.has(name) && name !== PEERS_SERVER) byName.set(name, srv);
+      }
+    } catch (err) {
+      log(`! plugin mcp in ${dir}: ${err && err.message ? err.message : String(err)}`);
+    }
+  }
+
+  for (const [name, entry] of Object.entries(loadout?.mcp || {})) {
+    if (denied.has(name) || name === PEERS_SERVER) continue;
+    if (!entry || (!entry.command && !entry.url)) continue;
+    byName.set(name, toAcpServer(name, entry, env, {}));
+  }
+
+  if (peersCommand) {
+    const peerEnv = [];
+    if (owner) {
+      for (const [k, v] of Object.entries(BUS_OWNER)) peerEnv.push({ name: k, value: v });
+    }
+    byName.set(PEERS_SERVER, { name: PEERS_SERVER, command: expand(peersCommand, env), args: [], env: peerEnv });
+  }
+
+  return [...byName.values()];
+}
+
+// copyTree recursively copies a skill directory as real files/folders (not
+// symlinks, because agy acp's --add-dir scanner skips symlinked skill folders).
+function copyTree(fs, src, dst) {
+  fs.mkdir(dst);
+  for (const entry of fs.readdir(src)) {
+    const s = join(src, entry.name);
+    const d = join(dst, entry.name);
+    if (entry.isDirectory()) copyTree(fs, s, d);
+    else if (entry.isFile()) fs.writeFile(d, fs.readBytes(s));
+  }
+}
+
+// commandToSkill wraps a legacy Claude plugin commands/<name>.md file as an
+// agentskills.io SKILL.md with valid frontmatter.
+export function commandToSkill(name, body) {
+  const trimmed = String(body || "").trimStart();
+  if (trimmed.startsWith("---")) return trimmed;
+  const firstHeading = trimmed.split("\n").find((l) => l.trim().length > 0) || name;
+  const desc = firstHeading.replace(/^#+\s*/, "").replace(/"/g, "'").slice(0, 160);
+  return `---\nname: ${name}\ndescription: "${desc}"\n---\n\n${trimmed}\n`;
+}
+
+// materializeLoadoutDir creates a per-session folder holding .agents/skills/
+// and .agents/agents/ for every plugin in pluginDirs, passed to agy acp via
+// --add-dir so Antigravity discovers all ccmux-catalog plugin skills/commands.
+export function materializeLoadoutDir(outDir, pluginDirs, fs, log = () => {}) {
+  if (!outDir || !pluginDirs || !pluginDirs.length) return "";
+  try {
+    fs.rm(outDir);
+    const skillsDst = join(outDir, ".agents", "skills");
+    const agentsDst = join(outDir, ".agents", "agents");
+    let count = 0;
+
+    for (const dir of pluginDirs) {
+      const skillsSrc = join(dir, "skills");
+      if (fs.exists(skillsSrc)) {
+        fs.mkdir(skillsDst);
+        for (const ent of fs.readdir(skillsSrc)) {
+          if (!ent.isDirectory()) continue;
+          const srcSkill = join(skillsSrc, ent.name);
+          if (!fs.exists(join(srcSkill, "SKILL.md"))) continue;
+          copyTree(fs, srcSkill, join(skillsDst, ent.name));
+          count++;
+        }
+      }
+      const cmdsSrc = join(dir, "commands");
+      if (fs.exists(cmdsSrc)) {
+        fs.mkdir(skillsDst);
+        for (const ent of fs.readdir(cmdsSrc)) {
+          if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
+          const name = basename(ent.name, ".md");
+          const dstDir = join(skillsDst, name);
+          if (fs.exists(join(dstDir, "SKILL.md"))) continue;
+          fs.mkdir(dstDir);
+          fs.writeFile(join(dstDir, "SKILL.md"), Buffer.from(commandToSkill(name, fs.readFile(join(cmdsSrc, ent.name), "utf8")), "utf8"));
+          count++;
+        }
+      }
+      const agentsSrc = join(dir, "agents");
+      if (fs.exists(agentsSrc)) {
+        fs.mkdir(agentsDst);
+        for (const ent of fs.readdir(agentsSrc)) {
+          if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
+          fs.writeFile(join(agentsDst, ent.name), fs.readBytes(join(agentsSrc, ent.name)));
+        }
+      }
+    }
+    return count > 0 ? outDir : "";
+  } catch (err) {
+    log(`! loadout bridge: ${err && err.message ? err.message : String(err)}`);
+    return "";
+  }
+}
+
+// buildSystemPromptAppend combines ccmux's session brief with CLAUDE.md and
+// the repo's shared MEMORY.md so Antigravity follows the same repo rules and
+// Claude-curated memory as Claude sessions.
+export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
+  const parts = [];
+  const agentsMd = cwd ? readIfPresent(fs, join(cwd, "AGENTS.md")).trim() : "";
+
+  const addSection = (title, text) => {
+    const clean = String(text || "").trim();
+    if (clean) parts.push(`## ${title}\n\n${clean}`);
+  };
+
+  if (home) {
+    const userClaude = readIfPresent(fs, join(home, ".claude", "CLAUDE.md")).trim();
+    if (userClaude) addSection("User Instructions (~/.claude/CLAUDE.md)", userClaude);
+  }
+  if (cwd) {
+    const repoClaude = readIfPresent(fs, join(cwd, "CLAUDE.md")).trim();
+    if (repoClaude && repoClaude !== agentsMd) addSection("Project Instructions (CLAUDE.md)", repoClaude);
+    const localClaude = readIfPresent(fs, join(cwd, ".claude", "CLAUDE.local.md")).trim();
+    if (localClaude) addSection("Local Project Instructions (.claude/CLAUDE.local.md)", localClaude);
+  }
+  if (home && cwd) {
+    const slug = claudeProjectSlug(cwd);
+    const memPath = join(home, ".claude", "projects", slug, "memory", "MEMORY.md");
+    const mem = readIfPresent(fs, memPath).trim();
+    if (mem) addSection("Project Memory (MEMORY.md)", mem);
+  }
+  if (brief && brief.trim()) parts.push(brief.trim());
+  return parts.join("\n\n---\n\n");
+}

@@ -6,7 +6,7 @@
 (function (root) {
   "use strict";
 
-  const PICKERS = ["model", "advisor", "effort", "mode"];
+  const PICKERS = ["sdk", "model", "advisor", "effort", "mode"];
 
   // shortLabel is an option's words as the closed picker shows them; id is
   // the picker's. Effort's Default reads as the level it runs at

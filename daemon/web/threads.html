@@ -53,6 +53,10 @@
           <div id="meta" class="meta"></div>
         </div>
         <div id="settings-pill" class="pill">
+          <label id="sdk-box" class="pick hidden" title="SDK. Switching SDK starts a new conversation on the next restart.">
+            <span class="pick-ic" aria-hidden="true">&#9881;</span><span id="sdk-shown" class="pick-shown"></span>
+            <select id="sdk" aria-label="SDK"></select>
+          </label>
           <label id="model-box" class="pick hidden" title="Model. A change applies when the session restarts.">
             <span class="pick-ic" aria-hidden="true">&#9670;</span><span id="model-shown" class="pick-shown"></span>
             <select id="model" aria-label="Model"></select>

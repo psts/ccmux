@@ -114,7 +114,12 @@ func (s *Service) StartHelper(threadID int64, repo string) error {
 	if ws == nil {
 		return fmt.Errorf("%s is not a repo session in thread #%d's window", repo, threadID)
 	}
-	if _, err := s.Sessions.Create(memberSession(th, ws, store.RoleHelper)); err != nil && !errors.Is(err, store.ErrMemberExists) {
+	helper := memberSession(th, ws, store.RoleHelper)
+	helper.SDK = lead.SDK
+	if lead.Model != "" {
+		helper.Model = lead.Model
+	}
+	if _, err := s.Sessions.Create(helper); err != nil && !errors.Is(err, store.ErrMemberExists) {
 		return err
 	}
 	s.reopen(th)

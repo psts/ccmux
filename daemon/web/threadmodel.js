@@ -172,22 +172,83 @@
   // ("claude-fable-5-2[1m]"), so two spellings of one model compare equal.
   const bare = (id) => String(id || "").replace(/\[.*\]$/, "");
 
+  const SDKS = [
+    { value: "claude", label: "Claude" },
+    { value: "antigravity", label: "Antigravity" },
+  ];
+
+  // Fallback Antigravity models before the host catalog (/v1/sdks) or live
+  // runner info arrives.
+  const antigravityFallbackModels = [
+    { value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon", efforts: ["low", "medium", "high", "xhigh"] },
+    { value: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", model: "gemini-4-hydrogen", efforts: ["low", "medium", "high", "xhigh"] },
+    { value: "gemini-4-carbon", name: "Gemini 4 Carbon", model: "gemini-4-carbon", efforts: ["low", "medium", "high"] },
+    { value: "gemini-pro-orchestrator-neon", name: "Orchestrator (Neon)", model: "gemini-pro-orchestrator-neon" },
+    { value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)", model: "gemini-pro-orchestrator" },
+    { value: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", model: "gemini-pro-orchestrator-argon" },
+  ];
+
+  const normalizeSDK = (v) => (v === "antigravity" ? "antigravity" : "claude");
+  const sdkLabel = (v) => (SDKS.find((s) => s.value === normalizeSDK(v)) || SDKS[0]).label;
+
+  // sdkView is the header's SDK picker: available SDK options, what the row
+  // asks for (wanted), what the live runner is running on (running, null when
+  // unknown), and whether a restart is needed to switch SDK.
+  function sdkView(session, info, sdks) {
+    const wanted = normalizeSDK(session && session.sdk);
+    const available = Array.isArray(sdks) && sdks.length
+      ? sdks.filter((s) => s.available || s.id === wanted).map((s) => ({ value: s.id, label: s.name || sdkLabel(s.id) }))
+      : SDKS.slice();
+    const options = available.length ? available : SDKS.slice();
+    const spoke = !!info && !!(info.runtime || info.model || info.claudeCode);
+    const running = spoke ? normalizeSDK(info.runtime) : null;
+    const pending = !!running && running !== wanted;
+    return {
+      options,
+      wanted,
+      wantedName: sdkLabel(wanted),
+      running: running || "",
+      runningName: running ? sdkLabel(running) : "",
+      pending,
+      multi: options.length > 1,
+    };
+  }
+
+  // defaultModelForSDK returns the default model value to pair with sdk when
+  // the person switches SDK in the header picker.
+  function defaultModelForSDK(sdk, sdks) {
+    if (normalizeSDK(sdk) !== "antigravity") return fallbackModels[0].value;
+    const entry = Array.isArray(sdks) ? sdks.find((s) => s.id === "antigravity") : null;
+    const list = entry && Array.isArray(entry.models) && entry.models.length ? entry.models : antigravityFallbackModels;
+    return list[0].value;
+  }
+
   // modelView is the header's model picker: the options, the one the row
   // asks for (wanted), the one the session is running on, and whether the
   // two differ, which is when "applies on the next restart" shows. The
   // running model is what the session's last turn said, not what it was
   // launched with: unknown before a turn, and then nothing is pending.
-  function modelView(session, info) {
-    const offered = info && info.models && info.models.length ? info.models : fallbackModels;
+  function modelView(session, info, sdks) {
+    const targetSDK = normalizeSDK(session && session.sdk);
+    const runningSDK = info && (info.runtime || info.model || info.claudeCode) ? normalizeSDK(info.runtime) : targetSDK;
+    const sameSDK = targetSDK === runningSDK;
+    let offered;
+    if (targetSDK === "antigravity") {
+      const cat = Array.isArray(sdks) ? sdks.find((s) => s.id === "antigravity") : null;
+      const fromInfo = sameSDK && info && info.models && info.models.length ? info.models : null;
+      offered = fromInfo || (cat && Array.isArray(cat.models) && cat.models.length ? cat.models : antigravityFallbackModels);
+    } else {
+      offered = sameSDK && info && info.models && info.models.length ? info.models : fallbackModels;
+    }
     const dflt = offered.find((m) => m.value === "default") || offered[0];
     const option = (m) => ({ value: m.value, label: m.name + (bare(m.model) === bare(dflt.model) ? " (default)" : ""), model: m.model });
     const all = offered.filter((m) => m.value !== "default").map(option);
-    const options = currentOnly(all);
+    const options = targetSDK === "antigravity" ? all.slice() : currentOnly(all);
     const within = (list, value) => list.find((o) => o.value === value) || list.find((o) => bare(o.model) === bare(value) || bare(o.value) === bare(value));
     const find = (value) => within(options, value) || within(all, value);
     const wanted = (session && session.model ? find(session.model) : options.find((o) => bare(o.model) === bare(dflt.model))) || options[0];
     if (wanted && !options.includes(wanted)) options.push(wanted);
-    const runningId = info && info.model ? info.model : "";
+    const runningId = sameSDK && info && info.model ? info.model : "";
     const running = runningId ? find(runningId) || { value: runningId, label: runningId, model: runningId } : null;
     const pending = !!running && !!wanted && bare(running.model) !== bare(wanted.model);
     const name = (o) => (o ? o.label.replace(" (default)", "") : "");
@@ -211,7 +272,7 @@
     return Math.round(s / 86400) + " d ago";
   }
 
-  const api = { stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tree, modelView, ago };
+  const api = { SDKS, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tree, sdkView, defaultModelForSDK, modelView, ago };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadModel = api;
 })(typeof window !== "undefined" ? window : this);

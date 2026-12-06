@@ -39,6 +39,9 @@ type Spec struct {
 	// so the refresh can tell a session that started before an update; ""
 	// in a spec an older daemon wrote.
 	Runs string `json:"runs,omitempty"`
+	// SDK names which runner backend this spec starts ("claude" when empty,
+	// or "antigravity"). Used to detect cross-SDK restarts.
+	SDK string `json:"sdk,omitempty"`
 	// Walls is what a walled session's runner checks before it starts
 	// (walls.Check), and Plan the walls themselves, which the supervisor
 	// writes as the unit's drop-in file (sessionwalls.go). Both nil for a
@@ -182,6 +185,28 @@ type Config struct {
 	// RunnerCode names the session runner's own code in this build
 	// (agent.ClaudeServeCodeHash), for RunsMark; "" leaves it out.
 	RunnerCode string
+	// AgySidecar installs the Antigravity ACP sidecar and returns its entry
+	// script and node binary. Nil leaves Antigravity sessions unavailable.
+	AgySidecar func() (script, node string, err error)
+	// Agy is the host's agy binary path; "" means agy is not installed.
+	Agy string
+	// AgyRunnerCode names the Antigravity sidecar's embedded code hash.
+	AgyRunnerCode string
+	// AgyRunsNow is the AgyRunsMark a new Antigravity session would get.
+	AgyRunsNow func() string
+}
+
+// AgyRunsMark names what an Antigravity start runs: the resolved agy binary,
+// sidecar script path, and embedded code hash.
+func AgyRunsMark(agyBin, script, code string) string {
+	if real, err := filepath.EvalSymlinks(agyBin); err == nil {
+		agyBin = real
+	}
+	mark := "agy=" + agyBin + " script=" + script
+	if code != "" {
+		mark += " code=" + code
+	}
+	return mark
 }
 
 // RunsMark names what a start runs: the file the claude link points at
@@ -206,13 +231,20 @@ func RunsMark(claude, script, code string) string {
 // choose.
 const settingSources = "user,project,local"
 
-// BuildSpec makes the spec for one session.
+// BuildSpec makes the spec for one session, dispatching by sess.SDKName().
 func (c Config) BuildSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
+	if sess.SDKName() == store.SDKAntigravity {
+		return c.buildAgySpec(sess, paths)
+	}
+	return c.buildClaudeSpec(sess, paths)
+}
+
+func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
 	script, node, err := c.Sidecar()
 	if err != nil {
 		return Spec{}, fmt.Errorf("session runner: %w", err)
 	}
-	sp := Spec{Node: node, Script: script, Dir: sess.Cwd, Env: c.env(sess), Runs: RunsMark(c.Claude, script, c.RunnerCode)}
+	sp := Spec{Node: node, Script: script, Dir: sess.Cwd, Env: c.env(sess), Runs: RunsMark(c.Claude, script, c.RunnerCode), SDK: store.SDKClaude}
 	if sess.Kind == store.SessionAgent {
 		return c.agentSpec(sp, sess, paths)
 	}
@@ -228,6 +260,68 @@ func (c Config) BuildSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
 		sp.Args = walledArgs(sp.Args, sess, paths, *sp.Plan)
 	}
 	return sp, nil
+}
+
+func (c Config) buildAgySpec(sess store.RunnerSession, paths Paths) (Spec, error) {
+	if c.AgySidecar == nil || c.Agy == "" {
+		return Spec{}, errors.New("session runner: Antigravity (agy) is not installed on this host")
+	}
+	script, node, err := c.AgySidecar()
+	if err != nil {
+		return Spec{}, fmt.Errorf("antigravity session runner: %w", err)
+	}
+	sp := Spec{
+		Node: node, Script: script, Dir: sess.Cwd, Env: c.agyEnv(sess),
+		Runs: AgyRunsMark(c.Agy, script, c.AgyRunnerCode), SDK: store.SDKAntigravity,
+	}
+	if sp.Plan, err = c.plan(sess, paths); err != nil {
+		return Spec{}, err
+	}
+	files, err := c.attach(&sp, sess, paths)
+	if err != nil {
+		return Spec{}, err
+	}
+	sp.Args = append(c.agyStartArgs(sess, paths), files...)
+	if sp.Plan != nil {
+		sp.Args = walledArgs(sp.Args, sess, paths, *sp.Plan)
+	}
+	return sp, nil
+}
+
+func (c Config) agyStartArgs(sess store.RunnerSession, paths Paths) []string {
+	conv := sess.ConversationID()
+	args := []string{
+		"--socket", paths.OpenSocket(sess.ID), "--state", paths.StateFile(conv), "--session-auto", conv,
+		"--detached", "1", "--agent", sessionLabel(sess), "--media", paths.MediaDir(sess.ID),
+		"--agy", c.Agy,
+	}
+	if sess.Model != "" {
+		args = append(args, "--model", sess.Model)
+	}
+	if c.Peers != "" && sess.PaneID != "" {
+		args = append(args, "--peers-command", c.Peers)
+	}
+	if sess.Effort != "" {
+		args = append(args, "--effort", sess.Effort)
+	}
+	if sess.PermissionMode != "" {
+		args = append(args, "--permission-mode", sess.PermissionMode)
+	}
+	return append(args, fenceArgs(sess)...)
+}
+
+// agyEnv returns the session environment for Antigravity without Claude's
+// ANTHROPIC_BASE_URL proxy override (Antigravity uses its own account auth).
+func (c Config) agyEnv(sess store.RunnerSession) []string {
+	full := c.env(sess)
+	out := make([]string, 0, len(full))
+	for _, kv := range full {
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 // startArgs are the flags every start of a session has, from its row: where

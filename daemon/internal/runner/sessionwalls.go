@@ -60,6 +60,9 @@ func walledArgs(args []string, sess store.RunnerSession, paths Paths, plan walls
 	if !plan.ShellBox {
 		return out
 	}
+	if sess.SDKName() == store.SDKAntigravity {
+		return append(out, "--sandbox", "1")
+	}
 	for _, dir := range plan.Open() {
 		out = append(out, "--shell-box-write", dir)
 	}

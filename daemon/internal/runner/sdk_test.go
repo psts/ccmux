@@ -1,0 +1,104 @@
+package runner
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"ccmux.dev/ccmuxd/internal/store"
+)
+
+func TestBuildSpecAntigravity(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	cfg := Config{
+		Sidecar:       func() (string, string, error) { return "/bin/claude-serve.mjs", "/usr/bin/node", nil },
+		AgySidecar:    func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil },
+		Agy:           "/usr/local/bin/agy",
+		AgyRunnerCode: "abc123",
+		Peers:         "/usr/local/bin/ccmux-peers",
+		Env:           func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
+		SessionEnv: func(store.RunnerSession) map[string]string {
+			return map[string]string{
+				"CCMUX_PANE_ID":      "p1",
+				"ANTHROPIC_BASE_URL": "http://127.0.0.1:7901/llm/pane/p1",
+			}
+		},
+	}
+	sess := store.RunnerSession{
+		ID: "s1", Cwd: t.TempDir(), SDK: store.SDKAntigravity, Model: "gemini-4-neon",
+		Effort: "high", PermissionMode: "acceptEdits", PaneID: "p1",
+	}
+	sp, err := cfg.BuildSpec(sess, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.SDK != store.SDKAntigravity || sp.Script != "/bin/agy-serve.mjs" {
+		t.Fatalf("spec sdk=%q script=%q", sp.SDK, sp.Script)
+	}
+	if !strings.Contains(sp.Runs, "agy=/usr/local/bin/agy") || !strings.Contains(sp.Runs, "code=abc123") {
+		t.Fatalf("unexpected Runs mark: %q", sp.Runs)
+	}
+	for _, want := range []string{"--agy", "/usr/local/bin/agy", "--model", "gemini-4-neon", "--effort", "high", "--permission-mode", "acceptEdits", "--peers-command", "/usr/local/bin/ccmux-peers"} {
+		if !slices.Contains(sp.Args, want) {
+			t.Errorf("missing arg %q in %v", want, sp.Args)
+		}
+	}
+	for _, kv := range sp.Env {
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") {
+			t.Errorf("Antigravity spec must not carry ANTHROPIC_BASE_URL: %q", kv)
+		}
+	}
+	if !slices.Contains(sp.Env, "CCMUX_PANE_ID=p1") {
+		t.Errorf("missing CCMUX_PANE_ID in env: %v", sp.Env)
+	}
+}
+
+func TestRestartRotatesConversationOnSDKSwitch(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	units := newUnits()
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	cfg := Config{
+		Sidecar:    func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
+		AgySidecar: func() (string, string, error) { return "/bin/agy.mjs", "/usr/bin/node", nil },
+		Agy:        "/usr/bin/agy",
+	}
+	sup := New(st, units, paths, cfg)
+	sup.soon = func(string) {}
+
+	sess, err := sup.Create(NewSession{Cwd: t.TempDir(), Model: "opus"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	origConv := sess.ConversationID()
+
+	// Switching SDK saves row without cutting the running spec yet.
+	if err := sup.SetSDK(sess.ID, store.SDKAntigravity, "gemini-4-neon"); err != nil {
+		t.Fatal(err)
+	}
+	spBefore, _ := ReadSpec(paths.SpecFile(sess.ID))
+	if store.NormalizeSDK(spBefore.SDK) != store.SDKClaude {
+		t.Fatalf("spec changed before restart: %q", spBefore.SDK)
+	}
+
+	// Restart detects SDK change, records Claude conversation in Left, and writes Antigravity spec.
+	if err := sup.Restart(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := st.RunnerSession(sess.ID)
+	if row.ConversationID() == origConv {
+		t.Fatal("expected a new conversation id after SDK switch restart")
+	}
+	if !row.HasLeft(origConv) || row.LeftSDK(origConv) != store.SDKClaude {
+		t.Fatalf("expected original Claude conv in Left: %+v", row.Left)
+	}
+	spAfter, _ := ReadSpec(paths.SpecFile(sess.ID))
+	if spAfter.SDK != store.SDKAntigravity || spAfter.Script != "/bin/agy.mjs" {
+		t.Fatalf("spec after restart: sdk=%q script=%q", spAfter.SDK, spAfter.Script)
+	}
+}
