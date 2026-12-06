@@ -274,6 +274,25 @@ func DropScratch(repo, path, branch string) error {
 	return nil
 }
 
+// DropTaskWork removes a task part's worktree, branch, brief (<worktree>.md)
+// and rebase mark, forcing the worktree and branch even if they hold
+// uncommitted files or unmerged commits: used when a person cancels or deletes
+// a task. A missing worktree, branch or file is not an error.
+func DropTaskWork(repo, worktree, branch string) error {
+	if worktree == "" {
+		return nil
+	}
+	if err := DropScratch(repo, worktree, branch); err != nil {
+		return err
+	}
+	for _, extra := range []string{worktree + ".md", RebaseMark(worktree)} {
+		if err := os.Remove(extra); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("worktree removed, %s not removed: %w", filepath.Base(extra), err)
+		}
+	}
+	return nil
+}
+
 // dropMergedBranch deletes a removed worktree's branch when the trunk holds
 // every commit on it. A branch that is gone already is done.
 func dropMergedBranch(repo, branch, trunk string) error {

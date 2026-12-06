@@ -524,6 +524,35 @@ func TestDropScratchForcesItsOwnCopyOnly(t *testing.T) {
 	}
 }
 
+// DropTaskWork removes a task part's worktree, branch, brief (.md) and rebase
+// mark even with uncommitted edits and unmerged commits, and is idempotent.
+func TestDropTaskWork_RemovesWorktreeBranchBriefAndMark(t *testing.T) {
+	repo := gitRepo(t)
+	g := ExecGit{}
+	wt := filepath.Join(t.TempDir(), "task-9")
+	if err := g.AddWorktree(repo, wt, "task/9-x", "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, wt, "unmerged.txt", "work")
+	os.WriteFile(filepath.Join(wt, "dirty.txt"), []byte("uncommitted"), 0o644)
+	os.WriteFile(wt+".md", []byte("brief"), 0o644)
+	os.WriteFile(RebaseMark(wt), []byte("1"), 0o644)
+	if err := DropTaskWork(repo, wt, "task/9-x"); err != nil {
+		t.Fatalf("DropTaskWork = %v", err)
+	}
+	for _, p := range []string{wt, wt + ".md", RebaseMark(wt)} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("%s still exists after DropTaskWork", p)
+		}
+	}
+	if hasBranch(t, repo, "task/9-x") {
+		t.Fatal("branch task/9-x stayed after DropTaskWork")
+	}
+	if err := DropTaskWork(repo, wt, "task/9-x"); err != nil {
+		t.Fatalf("second DropTaskWork = %v", err)
+	}
+}
+
 // Where the daemon merges there is no "Mark merged": work a person merged
 // by hand (a gate-file change, say) is closed by trying the merge again,
 // which finds it in the trunk and lands nothing new, without an error.

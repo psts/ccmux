@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -982,5 +983,119 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	}
 	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.Status != taskq.Pending || p.SDK != store.SDKAntigravity || p.Model != taskq.AgyHardRun.Model {
 		t.Fatalf("after sdk+retry = %+v", p.Part)
+	}
+}
+
+type tidyOpenJobs struct {
+	taskq.Jobs
+	open map[string]*store.Job
+	err  error
+}
+
+func (j tidyOpenJobs) OpenJob(subject string) (*store.Job, error) {
+	if j.err != nil {
+		return nil, j.err
+	}
+	return j.open[subject], nil
+}
+
+// Cancelling a task removes its parts' worktrees, clears worktree/branch, and
+// resets a ready part whose worktree was deleted back to pending so a requeue
+// starts fresh. A removal failure is noted without blocking cancel, and a
+// subsequent DELETE retries removing the leftover worktree.
+func TestTasks_CancelAndDeleteRemoveWorktrees(t *testing.T) {
+	s := taskServer(t)
+	var dropped []string
+	var dropErr error
+	s.dropTaskWork = func(repo, wt, branch string) error {
+		dropped = append(dropped, repo+"|"+wt+"|"+branch)
+		return dropErr
+	}
+	twoParts(t, s)
+	tk, _ := s.tasks.Task(1)
+	tk.Status = taskq.Running
+	s.tasks.SaveTask(*tk)
+	parts, _ := s.tasks.Parts()
+	parts[0].Status, parts[0].Worktree, parts[0].Branch, parts[0].PaneID = taskq.Running, "/wt/app/task-1", "task/1-x", "p-1"
+	parts[1].Status, parts[1].Worktree, parts[1].Branch = taskq.Ready, "/wt/be/task-1", "task/1-x"
+	s.tasks.SavePart(parts[0])
+	s.tasks.SavePart(parts[1])
+
+	if rec := do(t, s, "PATCH", "/v1/tasks/1", `{"status":"cancelled"}`); rec.Code != 200 {
+		t.Fatalf("cancel = %d %s", rec.Code, rec.Body)
+	}
+	if len(dropped) != 2 || dropped[0] != "/p/app|/wt/app/task-1|task/1-x" || dropped[1] != "/p/backend|/wt/be/task-1|task/1-x" {
+		t.Fatalf("dropped on cancel = %v", dropped)
+	}
+	got := tasksOf(t, s).Tasks[0]
+	for i, p := range got.Parts {
+		if p.Status != taskq.Pending || p.Worktree != "" || p.Branch != "" || p.PaneID != "" {
+			t.Fatalf("part %d after cancel = %+v, want pending with cleared worktree/branch/pane", i, p.Part)
+		}
+	}
+
+	// Task #2: cancel when removal fails logs/notes it and keeps worktree; DELETE retries removal.
+	twoParts(t, s)
+	tk2, _ := s.tasks.Task(2)
+	tk2.Status = taskq.Running
+	s.tasks.SaveTask(*tk2)
+	parts, _ = s.tasks.Parts()
+	for _, p := range parts {
+		if p.TaskID == 2 && p.RepoPath == "/p/app" {
+			p.Status, p.Worktree, p.Branch = taskq.Running, "/wt/app/task-2", "task/2-y"
+			s.tasks.SavePart(p)
+		}
+	}
+	dropped = nil
+	dropErr = errors.New("busy")
+	if rec := do(t, s, "PATCH", "/v1/tasks/2", `{"status":"cancelled"}`); rec.Code != 200 {
+		t.Fatalf("cancel with failing drop = %d %s", rec.Code, rec.Body)
+	}
+	t2 := tasksOf(t, s).Tasks[1]
+	if !strings.Contains(t2.Note, "worktree kept") || t2.Parts[0].Worktree != "/wt/app/task-2" {
+		t.Fatalf("failed drop on cancel = note:%q part:%+v", t2.Note, t2.Parts[0].Part)
+	}
+	dropped = nil
+	dropErr = nil
+	if rec := do(t, s, "DELETE", "/v1/tasks/2", ""); rec.Code != 204 {
+		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
+	}
+	if len(dropped) != 1 || dropped[0] != "/p/app|/wt/app/task-2|task/2-y" {
+		t.Fatalf("dropped on delete = %v, want task-2 worktree", dropped)
+	}
+}
+
+// Deleting a done task while its tidy-up job is still running is refused (409)
+// so we never race task-tidy; once tidy-up is done, delete succeeds and cleans
+// any remaining worktree.
+func TestTasks_DeleteRefusesWhileTidyOpen(t *testing.T) {
+	s := taskServer(t)
+	var dropped []string
+	s.dropTaskWork = func(repo, wt, branch string) error {
+		dropped = append(dropped, wt)
+		return nil
+	}
+	twoParts(t, s)
+	tk, _ := s.tasks.Task(1)
+	tk.Status = taskq.Done
+	s.tasks.SaveTask(*tk)
+	parts, _ := s.tasks.Parts()
+	parts[0].Worktree, parts[0].Branch = "/wt/app/task-1", "task/1-x"
+	s.tasks.SavePart(parts[0])
+
+	jobsStub := tidyOpenJobs{open: map[string]*store.Job{"task-tidy:1": {ID: "tidy-task-1"}}}
+	s.taskSettler = &taskq.Runner{Jobs: jobsStub}
+	if rec := do(t, s, "DELETE", "/v1/tasks/1", ""); rec.Code != 409 {
+		t.Fatalf("delete with open tidy = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if len(dropped) != 0 {
+		t.Fatalf("dropped while tidy open = %v, want none", dropped)
+	}
+	delete(jobsStub.open, "task-tidy:1")
+	if rec := do(t, s, "DELETE", "/v1/tasks/1", ""); rec.Code != 204 {
+		t.Fatalf("delete after tidy = %d %s, want 204", rec.Code, rec.Body)
+	}
+	if len(dropped) != 1 || dropped[0] != "/wt/app/task-1" {
+		t.Fatalf("dropped after tidy = %v", dropped)
 	}
 }

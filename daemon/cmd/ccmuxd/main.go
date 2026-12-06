@@ -264,6 +264,7 @@ func runDaemon() {
 	// The task queue's runner: starts filed tasks in their own worktrees.
 	// After EnablePeers: it takes the bus when it starts, to tell a worker
 	// its merge failed (taskHost.TellWorker).
+	apiSrv.SetTaskLocksDir(jobLocksDir())
 	apiSrv.StartTaskRunner(ctx, 15*time.Second, *taskSlots, *worktreesDir, jobWires.forQueue(), jobWires.off)
 	startPluginPrune(ctx, *worktreesDir) // Claude Code's records of worktrees the tidy-ups removed
 	// The job loop, last: its first look settles what ended while the daemon

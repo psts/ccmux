@@ -7,12 +7,16 @@ package api
 // the daemon the lenses talk to, so none of this is proxied.
 
 import (
+	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
+	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 )
@@ -321,24 +325,22 @@ func (s *Server) markLook(id int64, look *bool) error {
 	return nil
 }
 
+// SetTaskLocksDir gives cancel and delete the per-repo lock folder shared with
+// merge and tidy-up jobs so worktree removal never races an active job.
+func (s *Server) SetTaskLocksDir(dir string) { s.taskLocksDir = dir }
+
 // saveTaskChange saves an edited task with what its status change means
-// for its parts: a cancel, or a merge marked by hand, closes every one of
-// its Claudes now, idle ones that reported done too (not on the runner's
-// next pass, which a quick Remove or requeue would beat, leaving them
-// running untracked); a cancelled task queued again gets its unbuilt parts
-// set to start again. Worktrees and branches stay for the person.
+// for its parts: a cancel closes every one of its workers and deletes its
+// worktrees, branches and briefs (clearing those fields so a later requeue
+// starts fresh); a merge marked by hand closes idle workers while leaving
+// worktrees for the person; a cancelled task queued again gets its unbuilt
+// parts set to start again.
 func (s *Server) saveTaskChange(was, next store.Task) error {
 	parts, err := s.tasks.Parts()
 	if err != nil {
 		return err
 	}
-	var changed []store.Part
-	switch {
-	case (next.Status == taskq.Cancelled || next.Status == taskq.Done) && was.Status != next.Status:
-		changed, err = s.stopWorkers(taskq.PartsOf(parts, next.ID))
-	case was.Status == taskq.Cancelled && next.Status == taskq.Waiting:
-		changed = taskq.Requeued(taskq.PartsOf(parts, next.ID))
-	}
+	changed, err := s.partsForStatusChange(was.Status, &next, taskq.PartsOf(parts, next.ID))
 	if err != nil {
 		return err
 	}
@@ -349,6 +351,101 @@ func (s *Server) saveTaskChange(was, next store.Task) error {
 		}
 	}
 	return s.saveTask(next)
+}
+
+func (s *Server) partsForStatusChange(was string, next *store.Task, mine []store.Part) ([]store.Part, error) {
+	if was == next.Status {
+		return nil, nil
+	}
+	switch next.Status {
+	case taskq.Cancelled:
+		return s.cancelParts(mine, next)
+	case taskq.Done:
+		return s.stopWorkers(mine)
+	case taskq.Waiting:
+		if was == taskq.Cancelled {
+			return taskq.Requeued(mine), nil
+		}
+	}
+	return nil, nil
+}
+
+// cancelParts stops every part's worker and removes its worktree, branch,
+// brief and rebase mark. A removal failure is logged and noted on the task
+// without blocking the cancel; parts whose worktree was removed have their
+// worktree, branch and pane cleared (and a ready part resets to pending so a
+// later requeue rebuilds cleanly instead of pointing at a deleted branch).
+func (s *Server) cancelParts(parts []store.Part, next *store.Task) ([]store.Part, error) {
+	if _, err := s.stopWorkers(parts); err != nil {
+		return nil, err
+	}
+	var out []store.Part
+	var kept []string
+	for _, p := range parts {
+		updated, dirty, why := s.cancelOnePart(next.ID, p)
+		if why != "" {
+			kept = append(kept, why)
+		}
+		if dirty {
+			out = append(out, updated)
+		}
+	}
+	next.Note = appendKeptNote(next.Note, kept)
+	return out, nil
+}
+
+func (s *Server) cancelOnePart(taskID int64, p store.Part) (store.Part, bool, string) {
+	dirty := false
+	if p.Status == taskq.Running || p.Status == taskq.NeedsYou {
+		p.Status, p.Note, p.PaneID = taskq.Pending, "stopped: the task was cancelled", ""
+		dirty = true
+	}
+	if p.Worktree == "" {
+		return p, dirty, ""
+	}
+	if err := s.removePartWorktree(p); err != nil {
+		log.Printf("tasks: #%d cancel: worktree %s stayed: %v", taskID, p.Worktree, err)
+		return p, dirty, fmt.Sprintf("%s (%v)", filepath.Base(p.RepoPath), err)
+	}
+	p.Worktree, p.Branch, p.PaneID = "", "", ""
+	if p.Status == taskq.Ready {
+		p.Status = taskq.Pending
+	}
+	return p, true, ""
+}
+
+func appendKeptNote(note string, kept []string) string {
+	if len(kept) == 0 {
+		return note
+	}
+	msg := "worktree kept: " + strings.Join(kept, "; ")
+	if note == "" {
+		return msg
+	}
+	return note + "; " + msg
+}
+
+// removePartWorktree deletes one part's worktree, branch, brief and rebase
+// mark, taking the repo's job lock (bounded to 5s) when configured so it never
+// races an active merge or tidy-up job in the same repo.
+func (s *Server) removePartWorktree(p store.Part) error {
+	if p.Worktree == "" {
+		return nil
+	}
+	if s.taskLocksDir != "" && p.RepoPath != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		lock, err := jobs.LockRepos(ctx, s.taskLocksDir, []string{p.RepoPath}, nil)
+		if err != nil {
+			return fmt.Errorf("repo busy: %w", err)
+		}
+		defer lock.Release()
+	}
+	drop := s.dropTaskWork
+	if drop == nil {
+		drop = taskq.DropTaskWork
+	}
+	return drop(p.RepoPath, p.Worktree, p.Branch)
 }
 
 // stopWorkers closes every part's Claude, and returns the parts that were
@@ -407,7 +504,8 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"moved": found})
 }
 
-// deleteTask: DELETE /v1/tasks/{id}, for a done or cancelled task.
+// deleteTask: DELETE /v1/tasks/{id}, for a done or cancelled task. Any
+// leftover worktrees, branches and briefs of its parts are removed first.
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	if !s.tasksReady(w) {
 		return
@@ -426,6 +524,10 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, fmt.Sprintf("task #%d still starts after this one; change or cancel it first", waiters[0]))
 		return
 	}
+	if status, msg := s.cleanBeforeDelete(t); msg != "" {
+		writeError(w, status, msg)
+		return
+	}
 	if _, err := s.tasks.DeleteTask(t.ID); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -433,4 +535,37 @@ func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	s.mgr.TasksChanged()
 	s.settleTodos()
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// cleanBeforeDelete refuses while a done task's tidy-up job is running, and
+// otherwise closes any stray worker and removes leftover worktrees before the
+// task row is deleted. Removal errors are logged so a broken path never traps
+// a task as undeletable.
+func (s *Server) cleanBeforeDelete(t store.Task) (int, string) {
+	if t.Status == taskq.Done && s.taskSettler != nil {
+		open, err := s.taskSettler.HasOpenTidy(t.ID)
+		if err != nil {
+			return http.StatusInternalServerError, "checking this task's tidy-up job: " + err.Error()
+		}
+		if open {
+			return http.StatusConflict, "wait for this task's tidy-up to finish before removing it"
+		}
+	}
+	parts, err := s.tasks.Parts()
+	if err != nil {
+		return http.StatusInternalServerError, err.Error()
+	}
+	for _, p := range taskq.PartsOf(parts, t.ID) {
+		if p.Worktree == "" {
+			continue
+		}
+		if err := s.mgr.ClearTaskFolder(p.Worktree); err != nil {
+			log.Printf("tasks: #%d delete: closing worker in %s: %v", t.ID, p.Worktree, err)
+			continue
+		}
+		if err := s.removePartWorktree(p); err != nil {
+			log.Printf("tasks: #%d delete: worktree %s stayed: %v", t.ID, p.Worktree, err)
+		}
+	}
+	return 0, ""
 }

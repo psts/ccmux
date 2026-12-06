@@ -217,6 +217,15 @@ func (r *Runner) endTidyLocked(taskID int64, end func(merged string) string) (bo
 // TidyHandler is the daemon's side of a feature's tidy-up job.
 func (r *Runner) TidyHandler() jobs.Handler { return tidyHandler{r} }
 
+// HasOpenTidy reports whether a tidy-up job is currently open for taskID.
+func (r *Runner) HasOpenTidy(taskID int64) (bool, error) {
+	if r == nil || r.Jobs == nil {
+		return false, nil
+	}
+	j, err := r.Jobs.OpenJob(tidySubject(taskID))
+	return j != nil, err
+}
+
 type tidyHandler struct{ r *Runner }
 
 // Apply ends the task's note with what the tidy-up left, the daemon's own

@@ -75,6 +75,11 @@ type Server struct {
 	// daemon whose runner is stopped (-task-slots 0): a merge the last
 	// daemon started still ends, and its end is still acted on.
 	taskSettler *taskq.Runner
+	// taskLocksDir is the per-repo flock folder shared with merge and tidy-up
+	// jobs so cancelling or deleting a task never removes a worktree while a
+	// job is running in that repo. dropTaskWork defaults to taskq.DropTaskWork.
+	taskLocksDir string
+	dropTaskWork func(repo, worktree, branch string) error
 	// todos is every repo's to-do list (todos.go); nil answers 503 on its
 	// routes. todoKeys names the list a folder's items go on.
 	todos    *todos.Book
