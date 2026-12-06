@@ -45,6 +45,12 @@ function isPeersTool(tool, tc) {
   return srv === "claude-peers" || name.startsWith("mcp__claude-peers") || name.startsWith("claude-peers") || title.startsWith("claude-peers");
 }
 
+function supportsResume(init) {
+  const caps = init?.agentCapabilities;
+  const sc = caps?.sessionCapabilities || caps?.session_capabilities;
+  return !!(sc && sc.resume !== undefined && sc.resume !== null && sc.resume !== false);
+}
+
 export class AgyAgent {
   constructor(o, deps) {
     this.o = o;
@@ -104,6 +110,49 @@ export class AgyAgent {
       saveState(this.o.state, this.state, { writeFile: this.sdk.writeFile, rename: this.sdk.rename });
     } catch (err) {
       this.log("! state file: " + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  transcriptPath() {
+    return this.o.state ? `${this.o.state}.transcript.json` : "";
+  }
+
+  persistTranscript() {
+    const path = this.transcriptPath();
+    if (!path || !this.acpSessionId || !this.transcript.turns.length) return;
+    try {
+      const tmp = path + ".tmp";
+      this.sdk.writeFile(tmp, JSON.stringify(this.transcript.serialize(this.acpSessionId)));
+      this.sdk.rename(tmp, path);
+    } catch (err) {
+      this.log("! transcript cache: " + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  loadCachedTranscript(acpSessionId) {
+    const path = this.transcriptPath();
+    if (!path || !acpSessionId) return false;
+    let text;
+    try {
+      text = this.sdk.readFile(path, "utf8");
+    } catch (err) {
+      if (!err || err.code !== "ENOENT") {
+        this.log(`! transcript cache ${path}: ${err && err.message ? err.message : err}`);
+      }
+      return false;
+    }
+    try {
+      return this.transcript.restore(JSON.parse(text), acpSessionId);
+    } catch (err) {
+      this.log(`! transcript cache ${path} is not valid JSON: ${err.message}`);
+      return false;
+    }
+  }
+
+  syncAcpCwd() {
+    if (this.state.acpCwdFor(this.sid) !== this.cwd) {
+      this.state.setAcpSession(this.sid, this.acpSessionId, this.cwd);
+      this.persist();
     }
   }
 
@@ -252,21 +301,36 @@ export class AgyAgent {
     }
   }
 
-  async openSession(baseParams) {
-    if (this.acpSessionId) {
-      const prevCwd = this.state.acpCwdFor(this.sid);
-      const relocated = prevCwd && prevCwd !== this.cwd;
+  async tryResumeOrLoad(baseParams, canResume) {
+    const prevCwd = this.state.acpCwdFor(this.sid);
+    const relocated = prevCwd && prevCwd !== this.cwd;
+    if (relocated && typeof this.acp.forkSession === "function") {
+      const forked = await this.forkRelocated(baseParams);
+      if (forked) {
+        this.persistTranscript();
+        return forked;
+      }
+    }
+    if (canResume && typeof this.acp.resumeSession === "function" && this.loadCachedTranscript(this.acpSessionId)) {
       try {
-        if (relocated && typeof this.acp.forkSession === "function") {
-          const forked = await this.forkRelocated(baseParams);
-          if (forked) return forked;
-        }
-        const loaded = await this.acp.loadSession({ sessionId: this.acpSessionId, ...baseParams });
-        if (this.state.acpCwdFor(this.sid) !== this.cwd) {
-          this.state.setAcpSession(this.sid, this.acpSessionId, this.cwd);
-          this.persist();
-        }
-        return loaded;
+        const resumed = await this.acp.resumeSession({ sessionId: this.acpSessionId, ...baseParams });
+        this.syncAcpCwd();
+        return resumed;
+      } catch (err) {
+        this.log(`! could not resume Antigravity session ${this.acpSessionId.slice(0, 8)} (${err.message}); falling back to session/load`);
+        this.transcript = new ACPTranscript(this.sid, undefined, this.media);
+      }
+    }
+    const loaded = await this.acp.loadSession({ sessionId: this.acpSessionId, ...baseParams });
+    this.syncAcpCwd();
+    this.persistTranscript();
+    return loaded;
+  }
+
+  async openSession(baseParams, canResume = false) {
+    if (this.acpSessionId) {
+      try {
+        return await this.tryResumeOrLoad(baseParams, canResume);
       } catch (err) {
         this.log(`! could not load previous Antigravity session ${this.acpSessionId.slice(0, 8)} (${err.message}); opening a new one`);
         this.transcript = new ACPTranscript(this.sid, undefined, this.media);
@@ -311,7 +375,7 @@ export class AgyAgent {
       ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
       ...(appendText ? { _meta: { antigravity: { systemPrompt: { append: appendText } } } } : {}),
     };
-    const sessionRes = await this.openSession(baseParams);
+    const sessionRes = await this.openSession(baseParams, supportsResume(init));
     const learned = infoFromSessionResult(sessionRes, this.agyVersion);
     learned.mcp = mcpServers.map((s) => ({ name: s.name, status: "connected" }));
     this.learn(learned);
@@ -653,6 +717,7 @@ export class AgyAgent {
       };
       this.state.keepResult(this.sid, this.result);
       this.persist();
+      this.persistTranscript();
       this.interrupting = false;
       this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
       this.setBusy(this.promptQueue.length > 0);
@@ -674,6 +739,7 @@ export class AgyAgent {
       } else {
         this.transcript.endAssistantTurn();
       }
+      this.persistTranscript();
       this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
       this.setBusy(this.promptQueue.length > 0);
     }
@@ -767,6 +833,7 @@ export class AgyAgent {
     this.stopping = true;
     const wasBusy = this.busy;
     this.log("⚙ ending the Antigravity session");
+    this.persistTranscript();
     for (const [, p] of this.permissions) p.resolve("cancel");
     this.permissions.clear();
     for (const [, q] of this.questions) q.reject();

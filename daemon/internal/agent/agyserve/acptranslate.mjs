@@ -178,6 +178,15 @@ const partEvent = (part) => ({ type: "message.part.updated", properties: { sessi
 
 const toolStatusMap = { pending: "running", in_progress: "running", running: "running", completed: "completed", failed: "error", error: "error" };
 const todoStatusMap = { pending: "pending", in_progress: "in_progress", completed: "completed", done: "completed" };
+const TRANSCRIPT_CACHE_VERSION = 1;
+
+function validCachedTurn(t) {
+  return !!(t && typeof t === "object" && t.info && typeof t.info.id === "string" && typeof t.info.role === "string" && Array.isArray(t.parts));
+}
+
+function validCachedTodo(t) {
+  return !!(t && typeof t === "object" && typeof t.text === "string");
+}
 
 // ACPTranscript maintains the RichTranscript-compatible conversation list for
 // an Antigravity ACP session and produces SSE events on every incremental update.
@@ -197,6 +206,43 @@ export class ACPTranscript {
 
   messages() {
     return this.turns.map((t) => ({ info: t.info, parts: t.parts.map((p) => ({ ...p })) }));
+  }
+
+  serialize(acpSessionId = "") {
+    return {
+      version: TRANSCRIPT_CACHE_VERSION,
+      acpSessionId: String(acpSessionId || ""),
+      seq: this.seq,
+      turns: JSON.parse(JSON.stringify(this.turns)),
+      todos: JSON.parse(JSON.stringify(this.todos)),
+    };
+  }
+
+  restore(saved, expectedAcpSessionId = "") {
+    if (!saved || typeof saved !== "object" || saved.version !== TRANSCRIPT_CACHE_VERSION) return false;
+    if (expectedAcpSessionId && saved.acpSessionId !== expectedAcpSessionId) return false;
+    if (!Array.isArray(saved.turns) || !saved.turns.every(validCachedTurn)) return false;
+    const turns = JSON.parse(JSON.stringify(saved.turns));
+    const byID = new Map();
+    const byCall = new Map();
+    for (const turn of turns) {
+      turn.info.sessionID = this.sessionID;
+      byID.set(turn.info.id, turn);
+      for (const part of turn.parts) {
+        if (!part || typeof part !== "object") continue;
+        part.sessionID = this.sessionID;
+        if (part.type === "tool" && part.callID) byCall.set(part.callID, part);
+      }
+    }
+    const todos = Array.isArray(saved.todos) ? JSON.parse(JSON.stringify(saved.todos.filter(validCachedTodo))) : [];
+    this.turns = turns;
+    this.byID = byID;
+    this.byCall = byCall;
+    this.todos = todos;
+    this.seq = Number.isInteger(saved.seq) && saved.seq >= 0 ? saved.seq : turns.length;
+    this.activeAssistant = null;
+    this.activeUser = null;
+    return true;
   }
 
   nextID() {

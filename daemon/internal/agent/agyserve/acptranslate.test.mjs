@@ -125,3 +125,65 @@ test("a transcript names agy's tool calls by their own names", () => {
   t.applyUpdate({ sessionUpdate: "tool_call", toolCallId: "c1", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "in_progress", rawInput: { Role: "Lister" } });
   assert.equal(t.messages()[0].parts[0].tool, "invoke_subagent");
 });
+
+test("ACPTranscript serialize and restore round-trips turns, tools, diffs, images, notes, todos, and seq", () => {
+  const media = { put: () => "img-1.png" };
+  const t = new ACPTranscript("s1", () => 1000, media);
+  t.userTurn("please edit main.go", "u-1", [{ mime: "image/png", name: "shot.png" }]);
+  t.applyUpdate({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Checking file" } });
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Editing now." } });
+  t.applyUpdate({
+    sessionUpdate: "tool_call",
+    toolCallId: "tc-edit",
+    kind: "edit",
+    title: "Edit main.go",
+    status: "in_progress",
+    rawInput: { file_path: "main.go" },
+  });
+  t.applyUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "tc-edit",
+    status: "completed",
+    content: [
+      { type: "diff", path: "main.go", oldText: "a\n", newText: "b\n" },
+      { type: "content", content: { type: "image", data: "AAAA", mimeType: "image/png" } },
+    ],
+  });
+  t.note("read-only warning", "warning");
+  t.applyUpdate({ sessionUpdate: "plan", entries: [{ content: "Edit file", status: "completed" }] });
+  t.endAssistantTurn();
+
+  const saved = t.serialize("acp-sess-1");
+  const restored = new ACPTranscript("s1", () => 2000, media);
+  assert.equal(restored.restore(saved, "acp-sess-1"), true);
+  assert.deepEqual(restored.messages(), t.messages());
+  assert.deepEqual(restored.todos, t.todos);
+  assert.equal(restored.seq, t.seq);
+
+  // Rebuilt byCall lets a subsequent update modify an existing tool call in place.
+  restored.applyUpdate({ sessionUpdate: "tool_call_update", toolCallId: "tc-edit", status: "failed", rawOutput: "boom" });
+  const toolPart = restored.messages()[1].parts.find((p) => p.type === "tool");
+  assert.equal(toolPart.state.status, "error");
+  assert.equal(toolPart.state.error, "boom");
+
+  // Subsequent turns continue seq without colliding with restored IDs.
+  const prevSeq = restored.seq;
+  restored.userTurn("next question");
+  restored.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Next answer." } });
+  assert.ok(restored.seq > prevSeq);
+  const ids = restored.messages().map((m) => m.info.id);
+  assert.equal(new Set(ids).size, ids.length);
+});
+
+test("ACPTranscript restore rejects invalid, wrong-version, or mismatched-session data cleanly", () => {
+  const t = new ACPTranscript("s1", () => 1000);
+  t.userTurn("keep me", "u-keep");
+  const before = t.messages();
+
+  assert.equal(t.restore(null, "acp-1"), false);
+  assert.equal(t.restore({}, "acp-1"), false);
+  assert.equal(t.restore({ version: 99, acpSessionId: "acp-1", seq: 1, turns: [] }, "acp-1"), false);
+  assert.equal(t.restore({ version: 1, acpSessionId: "acp-other", seq: 1, turns: [] }, "acp-1"), false);
+  assert.equal(t.restore({ version: 1, acpSessionId: "acp-1", seq: 1, turns: [{ bad: true }] }, "acp-1"), false);
+  assert.deepEqual(t.messages(), before, "failed restore must not mutate existing transcript");
+});

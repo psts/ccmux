@@ -453,3 +453,145 @@ test("AgyAgent forks the ACP session onto the new cwd when relocated into a work
   assert.equal(loadCall[1].sessionId, "acp-forked");
   await agent.shutdown();
 });
+
+function makeResumeAgent(files, stub, statePath = "/tmp/res.state.json", conv = "conv-res") {
+  const o = parseAgyArgs([
+    "--socket", "/tmp/s.sock", "--state", statePath, "--session-auto", conv, "--agy", "/usr/bin/agy",
+  ]);
+  return new AgyAgent(o, {
+    cwd: "/tmp/repo",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p] !== undefined) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+}
+
+function makeResumableStub(withResumeCap = true) {
+  const stub = makeStubACP();
+  let opts = null;
+  const baseFactory = stub.factory;
+  stub.factory = (o) => { opts = o; return baseFactory(o); };
+  stub.acp.initialize = async () => {
+    stub.acp.calls.push(["initialize"]);
+    return {
+      protocolVersion: 1,
+      agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
+      agentCapabilities: withResumeCap
+        ? { loadSession: true, sessionCapabilities: { resume: {} } }
+        : { loadSession: true },
+    };
+  };
+  stub.acp.resumeSession = async (params) => {
+    stub.acp.calls.push(["resumeSession", params]);
+    return { sessionId: params.sessionId, configOptions: [] };
+  };
+  stub.acp.loadSession = async (params) => {
+    stub.acp.calls.push(["loadSession", params]);
+    opts.onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "replayed user" } } });
+    opts.onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "replayed reply" } } });
+    return { sessionId: params.sessionId, configOptions: [] };
+  };
+  return stub;
+}
+
+test("AgyAgent restarts via session/resume with cached transcript and preserves messages across turns", async () => {
+  const files = {};
+  const statePath = "/tmp/resume-ok.state.json";
+
+  // First run: create session, finish 1 turn, shut down.
+  const stub1 = makeResumableStub(true);
+  const agent1 = makeResumeAgent(files, stub1, statePath, "conv-r1");
+  await agent1.preload();
+  agent1.prompt("remember flamingo", "m1");
+  await new Promise((r) => setTimeout(r, 30));
+  await agent1.shutdown();
+  assert.ok(files[statePath + ".transcript.json"], "transcript cache persisted");
+
+  // Second run: restart with same state + transcript cache.
+  const stub2 = makeResumableStub(true);
+  const agent2 = makeResumeAgent(files, stub2, statePath, "conv-r1");
+  await agent2.preload();
+  assert.ok(stub2.acp.calls.some((c) => c[0] === "resumeSession" && c[1].sessionId === "acp-sess-1"));
+  assert.ok(!stub2.acp.calls.some((c) => c[0] === "loadSession"), "must not call session/load on cache hit");
+  assert.equal(agent2.snapshot().messages.length, 2);
+  assert.equal(agent2.snapshot().messages[0].parts[0].text, "remember flamingo");
+  assert.equal(agent2.snapshot().messages[1].parts[0].text, "Answer!");
+
+  // A follow-up prompt appends cleanly and updates the cache.
+  agent2.prompt("what was the word?", "m2");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(agent2.snapshot().messages.length, 4);
+  const cached = JSON.parse(files[statePath + ".transcript.json"]);
+  assert.equal(cached.turns.length, 4);
+  await agent2.shutdown();
+});
+
+test("AgyAgent falls back to session/load when transcript cache is missing, corrupted, or mismatched", async () => {
+  const statePath = "/tmp/resume-miss.state.json";
+  const baseState = JSON.stringify({ open: [], delivered: [], note: "", acpSessions: { "conv-m": "acp-sess-1" }, acpCwds: { "conv-m": "/tmp/repo" } });
+
+  for (const [label, cacheContent] of [
+    ["missing", undefined],
+    ["corrupted", "{not valid json"],
+    ["wrong sessionId", JSON.stringify({ version: 1, acpSessionId: "acp-other", seq: 1, turns: [], todos: [] })],
+  ]) {
+    const files = { [statePath]: baseState };
+    if (cacheContent !== undefined) files[statePath + ".transcript.json"] = cacheContent;
+    const stub = makeResumableStub(true);
+    const agent = makeResumeAgent(files, stub, statePath, "conv-m");
+    await agent.preload();
+    assert.ok(!stub.acp.calls.some((c) => c[0] === "resumeSession"), `${label}: must not call resumeSession`);
+    assert.ok(stub.acp.calls.some((c) => c[0] === "loadSession" && c[1].sessionId === "acp-sess-1"), `${label}: must fall back to loadSession`);
+    assert.equal(agent.snapshot().messages.length, 2, `${label}: replayed messages loaded`);
+    assert.ok(files[statePath + ".transcript.json"], `${label}: cache populated after loadSession`);
+    await agent.shutdown();
+  }
+});
+
+test("AgyAgent falls back to session/load with a fresh transcript when session/resume fails", async () => {
+  const files = {};
+  const statePath = "/tmp/resume-err.state.json";
+  const stub1 = makeResumableStub(true);
+  const agent1 = makeResumeAgent(files, stub1, statePath, "conv-e");
+  await agent1.preload();
+  agent1.prompt("turn 1", "e1");
+  await new Promise((r) => setTimeout(r, 30));
+  await agent1.shutdown();
+
+  const stub2 = makeResumableStub(true);
+  stub2.acp.resumeSession = async (params) => {
+    stub2.acp.calls.push(["resumeSession", params]);
+    throw new Error("resume unsupported for session");
+  };
+  const agent2 = makeResumeAgent(files, stub2, statePath, "conv-e");
+  await agent2.preload();
+  assert.ok(stub2.acp.calls.some((c) => c[0] === "resumeSession"));
+  assert.ok(stub2.acp.calls.some((c) => c[0] === "loadSession" && c[1].sessionId === "acp-sess-1"));
+  assert.equal(agent2.snapshot().messages.length, 2, "must not duplicate cached messages with replayed ones");
+  assert.equal(agent2.snapshot().messages[0].parts[0].text, "replayed user");
+  await agent2.shutdown();
+});
+
+test("AgyAgent calls session/load when initialize does not advertise resume capability", async () => {
+  const files = {};
+  const statePath = "/tmp/resume-nocap.state.json";
+  const stub1 = makeResumableStub(true);
+  const agent1 = makeResumeAgent(files, stub1, statePath, "conv-nc");
+  await agent1.preload();
+  agent1.prompt("turn 1", "nc1");
+  await new Promise((r) => setTimeout(r, 30));
+  await agent1.shutdown();
+
+  const stub2 = makeResumableStub(false);
+  const agent2 = makeResumeAgent(files, stub2, statePath, "conv-nc");
+  await agent2.preload();
+  assert.ok(!stub2.acp.calls.some((c) => c[0] === "resumeSession"));
+  assert.ok(stub2.acp.calls.some((c) => c[0] === "loadSession" && c[1].sessionId === "acp-sess-1"));
+  await agent2.shutdown();
+});
