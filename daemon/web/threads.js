@@ -637,6 +637,7 @@
     const ws = workspace();
     const repo = roots();
     const agent = agentName(sess);
+    const isAgy = (sess && sess.sdk === "antigravity") || (S.stream.info && S.stream.info.runtime === "antigravity");
     return {
       sessionId: S.sel.kind === "session" ? S.sel.id : "", now: Date.now(), // from the address: the stream can be ahead of the lists
       who: ws ? `${agent} · ${Model.repoName(ws)}${sess && sess.kind === "lead" ? " lead" : ""}` : agent,
@@ -648,7 +649,7 @@
       answer: answerCard,
       retry: retryPending,
       drop: dropPending,
-      edit: S.sel.kind === "session" && !Past.on() ? (b) => Edit.edit(S.sel.id, b) : null,
+      edit: S.sel.kind === "session" && !Past.on() && !isAgy ? (b) => Edit.edit(S.sel.id, b) : null,
     };
   };
 
@@ -680,9 +681,10 @@
     const blocks = said.concat(liveBlock(past, said));
     const box = $("blocks");
     // What every block is drawn with (whose words, which session's images,
-    // which of its conversations) changed: draw anew.
-    if (S.drawnFor !== ctx.who + "|" + ctx.sessionId + "|" + Past.key()) {
-      S.drawnFor = ctx.who + "|" + ctx.sessionId + "|" + Past.key();
+    // which of its conversations, whether Edit is offered) changed: draw anew.
+    const drawnKey = ctx.who + "|" + ctx.sessionId + "|" + Past.key() + "|" + (ctx.edit ? 1 : 0);
+    if (S.drawnFor !== drawnKey) {
+      S.drawnFor = drawnKey;
       S.drawn.clear();
       box.textContent = "";
     }

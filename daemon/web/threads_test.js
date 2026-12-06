@@ -2144,6 +2144,20 @@ test("Edit on a sent message goes back to it, after a yes, and puts its words ba
   assert.match(p.$("notice-bar").textContent, /Went back/);
 });
 
+test("Antigravity sessions hide Edit on sent messages, while Claude sessions show it", async () => {
+  const claude = await boot({ sessions: [lead], search: "?s=lead1" });
+  await claude.frame(snapshot());
+  assert.ok(claude.$("blocks").querySelector(".b-user .b-edit"), "a Claude session shows Edit");
+
+  const agyBySdk = await boot({ sessions: [{ ...lead, sdk: "antigravity" }], search: "?s=lead1" });
+  await agyBySdk.frame(snapshot());
+  assert.equal(agyBySdk.$("blocks").querySelector(".b-user .b-edit"), null, "an Antigravity session (sdk) hides Edit");
+
+  const agyByRuntime = await boot({ sessions: [lead], search: "?s=lead1" });
+  await agyByRuntime.frame(snapshot({ info: { runtime: "antigravity" } }));
+  assert.equal(agyByRuntime.$("blocks").querySelector(".b-user .b-edit"), null, "an Antigravity session (info.runtime) hides Edit");
+});
+
 // --- the predicted next prompt ---
 
 test("Claude's predicted next message shows in the empty box, Tab or the button fills it in, and typing hides it", async () => {
