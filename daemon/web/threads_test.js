@@ -1109,6 +1109,22 @@ test("a thread row's actions act on that session and leave the one on screen ope
   assert.equal(p.posts().some((c) => c.url.startsWith("/v1/sessions/lead1/")), false, "nothing was sent to the one on screen");
 });
 
+test("Restart on another row leaves the one on screen alone, and asks first when that row is mid-answer", async () => {
+  const p = await rowMenu();
+  await p.frame(snapshot());
+  await openRowMenu(p, "Trade CSV export");
+  await pickItem(p, "Restart");
+  assert.equal(p.posts().pop().url, "/v1/sessions/t1/restart");
+  await p.frame({ t: "snapshot", boot: "b2", seq: 0, data: { messages: [], info: {} } });
+  assert.equal(p.$("restarted-bar").classList.contains("hidden"), true, "the one on screen was not waiting for a new runner");
+  let asked = "";
+  const busy = await rowMenu({ sessions: [{ ...lead }, { ...threadLead, attention: "running" }], confirm: (q) => { asked = q; return false; } });
+  await openRowMenu(busy, "Trade CSV export");
+  await pickItem(busy, "Restart");
+  assert.match(asked, /^Claude is still answering/);
+  assert.equal(busy.posts().some((c) => c.url.endsWith("/restart")), false, "a no restarts nothing");
+});
+
 test("the header's ⋯ still acts on the session on screen when its items are clicked", async () => {
   const p = await rowMenu({ search: "?s=t1", routes: [[/^POST \/v1\/sessions\/t1\/title$/, (body) => ({ title: body.title })]] });
   const click = async (id) => { p.$(id).click(); await p.settle(); const c = p.posts().pop(); return [c.url, c.body]; };
