@@ -524,7 +524,7 @@ async function tasksCases() {
     puts.some(([u, b]) => u === "/v1/windows/win-a/priority" && JSON.parse(b).priority === 1), JSON.stringify(puts));
   check("the picker then shows Priority 1", /<option value="1" selected>Priority 1/.test(box.innerHTML), box.innerHTML.slice(0, 900));
   check("and the window list holds it", r.evalIn("state.windows[0].taskPriority") === 1);
-  await taskPartChecks(r, box, on, (v) => { reply = v; });
+  await taskPartChecks(r, box, on, line, (v) => { reply = v; });
   check("opening the task view leaves the session", r.ctx.ccmuxTasks.isOpen() && r.evalIn("state.wsId") === null);
   check("the view holds the window it was opened for", r.ctx.ccmuxTasks.openWindow() === "win-a", r.ctx.ccmuxTasks.openWindow());
   r.evalIn(`openWorkspace("ws-1")`);
@@ -534,7 +534,7 @@ async function tasksCases() {
 // An opened task draws its parts: each says what its Claude is started with
 // (the model and effort the daemon saves on it), and a part from before
 // parts had them says nothing. Runs inside tasksCases, on its open queue.
-async function taskPartChecks(r, box, on, setReply) {
+async function taskPartChecks(r, box, on, line, setReply) {
   setReply({ tasks: [{ id: 2, title: "y", status: "waiting", windowId: "win-a", moves: [], editable: true, parts: [
     { id: 5, repo: "app", status: "pending", plan: "p", busName: "app-task-2", model: "fable", effort: "high" },
     { id: 6, repo: "api", status: "pending", plan: "p", busName: "api-task-2" }] }], counts: {} });
@@ -546,20 +546,28 @@ async function taskPartChecks(r, box, on, setReply) {
   check("a part with no model says nothing about one",
     box.innerHTML.includes('data-part="6"') && box.innerHTML.split("this part starts with").length === 2, box.innerHTML.slice(0, 1200));
   check("an editable part offers the Builder SDK picker", box.innerHTML.includes('data-act="partsdk"'), box.innerHTML.slice(0, 1200));
-  await taskPartSDKChecks(r, box, on, setReply);
+  await taskPartSDKChecks(r, box, on, line, setReply);
   await taskSessionChecks(r, box, on, setReply);
   await taskAfterChecks(r, box, on, setReply);
 }
 
-async function taskPartSDKChecks(r, box, on, setReply) {
+async function taskPartSDKChecks(r, box, on, line, setReply) {
+  setReply({ tasks: [{ id: 2, title: "y", status: "waiting", windowId: "win-a", moves: [], editable: true, parts: [
+    { id: 5, repo: "app", status: "pending", plan: "p", busName: "app-task-2", model: "fable", effort: "high", sdk: "claude" },
+    { id: 6, repo: "api", status: "pending", plan: "p", busName: "api-task-2" }] }], counts: {} });
+  r.ctx.onFirehose({ data: JSON.stringify({ t: "tasks-changed" }) });
+  await settle();
   const prevFetch = r.ctx.fetch;
   const patches = [];
   let failPatch = false;
   r.ctx.fetch = async (url, opts) => {
     if (opts && opts.method === "PATCH") {
       patches.push([url, opts.body]);
-      if (failPatch) return { ok: false, status: 409, json: async () => ({ error: "Antigravity (agy) is not installed on this host" }) };
-      return { ok: true, status: 200, json: async () => ({}) };
+      if (failPatch) {
+        const body = { error: "Antigravity (agy) is not installed on this host" };
+        return { ok: false, status: 409, json: async () => body, text: async () => JSON.stringify(body) };
+      }
+      return { ok: true, status: 200, json: async () => ({}), text: async () => "{}" };
     }
     return prevFetch(url, opts);
   };
@@ -575,7 +583,9 @@ async function taskPartSDKChecks(r, box, on, setReply) {
   target.value = "antigravity";
   on.change({ target });
   await settle();
-  check("a rejected part SDK PATCH reverts the select to the stored SDK", target.value === "", target.value);
+  check("a rejected part SDK PATCH reverts the select to the stored non-empty SDK", target.value === "claude", target.value);
+  check("a rejected part SDK PATCH surfaces the daemon's 409 error",
+    line.textContent.includes("Antigravity (agy) is not installed"), line.textContent);
   r.ctx.fetch = prevFetch;
   setReply({ tasks: [{ id: 2, title: "y", status: "needs_you", windowId: "win-a", moves: [], parts: [
     { id: 5, repo: "app", status: "running", plan: "p", busName: "app-task-2" },
