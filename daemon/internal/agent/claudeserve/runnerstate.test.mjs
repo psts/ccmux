@@ -55,3 +55,17 @@ test("the last bill is kept for its own conversation only, and round-trips", () 
   assert.equal(new RunnerState({ lastResult: { endedAt: 1 } }).resultFor(undefined), null, "one with no conversation is dropped");
   assert.equal("lastResult" in new RunnerState().toJSON(), false);
 });
+
+test("ACP session id and cwd round-trip and stay absent when unused", () => {
+  const s = new RunnerState();
+  assert.equal("acpSessions" in s.toJSON(), false);
+  assert.equal("acpCwds" in s.toJSON(), false);
+  s.setAcpSession("c1", "acp-1", "/repo");
+  assert.equal(s.acpSessionFor("c1"), "acp-1");
+  assert.equal(s.acpCwdFor("c1"), "/repo");
+  const back = new RunnerState(JSON.parse(JSON.stringify(s)));
+  assert.equal(back.acpSessionFor("c1"), "acp-1");
+  assert.equal(back.acpCwdFor("c1"), "/repo");
+  // Legacy state without acpCwds returns "".
+  assert.equal(new RunnerState({ acpSessions: { c1: "acp-1" } }).acpCwdFor("c1"), "");
+});

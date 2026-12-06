@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, readdirSync, statSync, rmSync, renameSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AgyAgent, mapToolForFence } from "./agyagent.mjs";
 import { parseAgyArgs } from "./agyargs.mjs";
 
@@ -246,4 +250,206 @@ test("mapToolForFence falls back on the call's kind for a name it does not list"
   assert.equal(mapToolForFence("peek_file", { Path: "/m/a.txt" }, { kind: "read" }).input.file_path, "/m/a.txt");
   assert.equal(mapToolForFence("write_to_file", { TargetFile: "/a" }, { kind: "other" }).name, "Write");
   assert.equal(mapToolForFence("search_web", {}, { kind: "fetch" }).name, "search_web");
+});
+
+const realBridgeFS = {
+  readFile: (p, enc) => readFileSync(p, enc),
+  readBytes: (p) => readFileSync(p),
+  writeFile: (p, bytes) => writeFileSync(p, bytes),
+  mkdir: (d) => mkdirSync(d, { recursive: true, mode: 0o700 }),
+  exists: existsSync,
+  readdir: (d) => readdirSync(d, { withFileTypes: true }),
+  stat: statSync,
+  rm: (p) => rmSync(p, { recursive: true, force: true }),
+};
+
+function runHookScript(script, toolCall) {
+  return new Promise((resolve, reject) => {
+    const proc = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"] });
+    let out = "", err = "";
+    proc.stdout.setEncoding("utf8");
+    proc.stdout.on("data", (c) => { out += c; });
+    proc.stderr.setEncoding("utf8");
+    proc.stderr.on("data", (c) => { err += c; });
+    proc.on("error", reject);
+    proc.on("close", (code) => {
+      if (code !== 0) reject(new Error(`hook exited ${code}: ${err}`));
+      else resolve(JSON.parse(out));
+    });
+    proc.stdin.end(JSON.stringify({ toolCall }));
+  });
+}
+
+test("--read-only 1 with empty --permission-mode sets default mode, wires PreToolUse hook, refuses edits/mutating commands, and calls first-edit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-ro-test-"));
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  const targetFile = join(repo, "a.js");
+  writeFileSync(targetFile, "original\n");
+  const stateFile = join(dir, "conv-ro.state.json");
+
+  let clientOpts = null;
+  const stub = makeStubACP();
+  const baseFactory = stub.factory;
+  stub.factory = (o) => { clientOpts = o; return baseFactory(o); };
+
+  const firstEdits = [];
+  const o = parseAgyArgs([
+    "--socket", join(dir, "s.sock"), "--state", stateFile, "--session-auto", "conv-ro",
+    "--agy", "/usr/bin/agy", "--read-only", "1",
+  ]);
+  const agent = new AgyAgent(o, {
+    cwd: repo,
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p, enc) => readFileSync(p, enc),
+    writeFile: (p, t) => writeFileSync(p, t, { mode: 0o600 }),
+    rename: renameSync,
+    exit: () => {},
+    fetch: async (url, req) => {
+      const body = JSON.parse(req.body);
+      if (url.endsWith("/first-edit")) {
+        firstEdits.push(body);
+        return { ok: true, json: async () => ({ message: "moving to worktree", notice: "now in worktree" }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+    bridgeFS: realBridgeFS,
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+
+  try {
+    await agent.preload();
+    // Even with empty --permission-mode, setMode("default") must be called when fenced.
+    assert.ok(stub.acp.calls.some((c) => c[0] === "setMode" && c[2] === "default"));
+    // Loadout dir with .agents/hooks.json must be materialized and passed via --add-dir even with no plugins.
+    assert.ok(agent.loadoutDir);
+    assert.ok(clientOpts.args.includes(agent.loadoutDir));
+    const hookScript = join(agent.loadoutDir, ".agents", "ccmux-fence-hook.mjs");
+    assert.ok(existsSync(join(agent.loadoutDir, ".agents", "hooks.json")));
+
+    // Drive the real PreToolUse hook script against the agent's live FenceServer.
+    assert.deepEqual(await runHookScript(hookScript, { name: "read_file", args: { Path: targetFile } }), { decision: "allow" });
+    assert.deepEqual(await runHookScript(hookScript, { name: "run_command", args: { CommandLine: "git status" } }), { decision: "allow" });
+
+    const editRes = await runHookScript(hookScript, { name: "edit_file", args: { Path: targetFile, Target: "original", Replacement: "bad" } });
+    assert.equal(editRes.decision, "deny");
+    assert.equal(editRes.reason, "moving to worktree");
+
+    const writeRes = await runHookScript(hookScript, { name: "write_file", args: { Path: join(repo, "new.js"), Content: "x" } });
+    assert.equal(writeRes.decision, "deny");
+
+    const cmdRes = await runHookScript(hookScript, { name: "run_command", args: { CommandLine: "touch foo" } });
+    assert.equal(cmdRes.decision, "deny");
+
+    assert.deepEqual(firstEdits, [{ tool: "Edit" }, { tool: "Write" }, { tool: "Bash" }]);
+    assert.equal(agent.state.note, "now in worktree");
+    assert.equal(readFileSync(targetFile, "utf8"), "original\n");
+  } finally {
+    await agent.shutdown();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--keep-out and --keep-out-files block repo edits while allowing worktree edits", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-ko-test-"));
+  const repo = join(dir, "repo");
+  const wt = join(dir, "wt");
+  mkdirSync(repo, { recursive: true });
+  mkdirSync(wt, { recursive: true });
+
+  try {
+    for (const [flag, shellBlocked] of [["--keep-out", true], ["--keep-out-files", false]]) {
+      const stub = makeStubACP();
+      const o = parseAgyArgs([
+        "--socket", join(dir, "s.sock"), "--state", join(dir, `state-${flag}.json`),
+        "--session-auto", `conv-${flag}`, "--agy", "/usr/bin/agy", flag, repo,
+      ]);
+      const agent = new AgyAgent(o, {
+        cwd: wt,
+        env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+        readFile: (p, enc) => readFileSync(p, enc),
+        writeFile: (p, t) => writeFileSync(p, t, { mode: 0o600 }),
+        rename: renameSync,
+        exit: () => {},
+        fetch: async () => ({ ok: true, json: async () => ({}) }),
+        bridgeFS: realBridgeFS,
+        out: () => {},
+        err: () => {},
+        createACPClient: stub.factory,
+      });
+      await agent.preload();
+      const hookScript = join(agent.loadoutDir, ".agents", "ccmux-fence-hook.mjs");
+
+      // Editing inside repo is always denied.
+      const repoEdit = await runHookScript(hookScript, { name: "edit_file", args: { Path: join(repo, "a.go") } });
+      assert.equal(repoEdit.decision, "deny", flag);
+      assert.match(repoEdit.reason, /worktree/);
+
+      // Editing inside worktree is allowed.
+      assert.deepEqual(await runHookScript(hookScript, { name: "edit_file", args: { Path: join(wt, "a.go") } }), { decision: "allow" }, flag);
+
+      // Shell command naming repo is denied for --keep-out, allowed for --keep-out-files.
+      const cpCmd = await runHookScript(hookScript, { name: "run_command", args: { CommandLine: `cp ${join(repo, ".env")} .` } });
+      assert.equal(cpCmd.decision, shellBlocked ? "deny" : "allow", flag);
+
+      // Tampering with the session's own hook config dir is always denied.
+      const tamper = await runHookScript(hookScript, { name: "write_file", args: { Path: join(agent.loadoutDir, ".agents", "hooks.json") } });
+      assert.equal(tamper.decision, "deny", flag);
+
+      await agent.shutdown();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("AgyAgent forks the ACP session onto the new cwd when relocated into a worktree", async () => {
+  const files = {};
+  const statePath = "/tmp/reloc.state.json";
+  files[statePath] = JSON.stringify({
+    open: [],
+    delivered: [],
+    note: "",
+    acpSessions: { "conv-reloc": "acp-old" },
+    acpCwds: { "conv-reloc": "/repo" },
+  });
+  const stub = makeStubACP();
+  stub.acp.forkSession = async (params) => {
+    stub.acp.calls.push(["forkSession", params]);
+    return { sessionId: "acp-forked" };
+  };
+  stub.acp.loadSession = async (params) => {
+    stub.acp.calls.push(["loadSession", params]);
+    return { sessionId: params.sessionId, configOptions: [] };
+  };
+
+  const o = parseAgyArgs([
+    "--socket", "/tmp/s.sock", "--state", statePath, "--session-auto", "conv-reloc",
+    "--agy", "/usr/bin/agy", "--keep-out", "/repo",
+  ]);
+  const agent = new AgyAgent(o, {
+    cwd: "/wt",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+
+  await agent.preload();
+  assert.equal(agent.acpSessionId, "acp-forked");
+  assert.equal(agent.state.acpSessionFor("conv-reloc"), "acp-forked");
+  assert.equal(agent.state.acpCwdFor("conv-reloc"), "/wt");
+  const forkCall = stub.acp.calls.find((c) => c[0] === "forkSession");
+  assert.equal(forkCall[1].sessionId, "acp-old");
+  assert.equal(forkCall[1].cwd, "/wt");
+  const loadCall = stub.acp.calls.find((c) => c[0] === "loadSession");
+  assert.equal(loadCall[1].sessionId, "acp-forked");
+  await agent.shutdown();
 });

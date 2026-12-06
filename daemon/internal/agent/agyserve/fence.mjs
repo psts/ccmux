@@ -1,0 +1,237 @@
+// Antigravity ACP fence enforcement: maps Antigravity tool calls onto ccmux's
+// shared read-only / keep-out / write-root rules, runs a local loopback HTTP
+// endpoint inside agyserve, and materializes a fail-closed PreToolUse hook in
+// the session's --add-dir (.agents/hooks.json). Because Antigravity runs
+// PreToolUse hooks before user permission rules (including toolPermission:
+// always-proceed and accept-edits mode) and inside subagents, every write,
+// edit, mutating command, and rogue worktree is blocked before touching disk.
+import { randomBytes } from "node:crypto";
+import { createServer } from "node:http";
+import { isAbsolute, join, resolve, sep } from "node:path";
+import { WRITE_TOOLS, realish } from "../claudeserve/walls.mjs";
+import { plainRead } from "../claudeserve/readcommands.mjs";
+
+const FENCE_HOOK_TIMEOUT_SECONDS = 120;
+
+const fenceRun = new Set(["run_command", "bash"]);
+const fenceEdit = new Set(["edit_file", "replace_file_content", "multi_replace_file_content"]);
+const fenceWrite = new Set(["write_file", "create_file", "write_to_file", "delete_file", "remove_file", "move_file", "rename_file", "generate_image"]);
+const fenceRead = new Set(["read_file", "view_file"]);
+const isolatedWorkspaces = new Set(["branch", "share"]);
+
+function wantsIsolatedWorkspace(lower, raw) {
+  if (lower === "invoke_subagent") {
+    if (isolatedWorkspaces.has(String(raw.Workspace || "").toLowerCase())) return true;
+    return Array.isArray(raw.Subagents) && raw.Subagents.some((s) => s && isolatedWorkspaces.has(String(s.Workspace || "").toLowerCase()));
+  }
+  if (lower === "swarm") {
+    return isolatedWorkspaces.has(String(raw.workspace || "").toLowerCase());
+  }
+  return false;
+}
+
+function fenceName(name, kind, raw) {
+  const lower = String(name || "").toLowerCase();
+  if (wantsIsolatedWorkspace(lower, raw)) return "Agent";
+  if (lower === "run_workflow") return "Bash";
+  if (lower === "notebook_edit") return "NotebookEdit";
+  if (fenceRun.has(lower) || kind === "execute" || raw.CommandLine) return "Bash";
+  if (fenceEdit.has(lower) || kind === "edit") return "Edit";
+  if (fenceWrite.has(lower) || kind === "delete" || kind === "move") return "Write";
+  if (fenceRead.has(lower) || kind === "read") return "Read";
+  return name;
+}
+
+function pickFilePath(raw, tc) {
+  const locPath = Array.isArray(tc?.locations) && tc.locations[0] && tc.locations[0].path;
+  return raw.file_path || raw.TargetFile || raw.Path || raw.AbsolutePath || raw.path || raw.DestinationPath || raw.SourcePath || raw.OutputPath || raw.ImageName || locPath || "";
+}
+
+// mapToolForFence maps Antigravity tool names and arguments onto the Claude
+// tool names that readonly.mjs and walls.mjs inspect so the exact same fences
+// hold across both SDKs.
+export function mapToolForFence(name, input, tc) {
+  const raw = input && typeof input === "object" ? { ...input } : {};
+  const lower = String(name || "").toLowerCase();
+  const mappedName = fenceName(name, tc?.kind, raw);
+  if (mappedName === "Agent") {
+    raw.isolation = "worktree";
+    return { name: mappedName, input: raw };
+  }
+  if (lower === "run_workflow") {
+    raw.command = [raw.Cwd, raw.ScriptPath, raw.Script].filter(Boolean).join(" ") || "run_workflow";
+    return { name: "Bash", input: raw };
+  }
+  if (!raw.file_path) raw.file_path = pickFilePath(raw, tc);
+  if (mappedName === "NotebookEdit" && !raw.notebook_path) raw.notebook_path = raw.file_path;
+  if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
+  return { name: mappedName, input: raw };
+}
+
+function inside(path, root) {
+  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+}
+
+function mentions(line, dir) {
+  for (let at = line.indexOf(dir); at >= 0; at = line.indexOf(dir, at + 1)) {
+    const after = line[at + dir.length];
+    if (after === undefined || !/[A-Za-z0-9_.-]/.test(after)) return true;
+  }
+  return false;
+}
+
+// protectDirVerdict refuses writes or mutating commands targeting dir (the
+// session's materialized .agy-loadout directory) so a fenced session cannot
+// edit or delete its own .agents/hooks.json.
+export function protectDirVerdict(name, input, dir, cwd, fs) {
+  if (!dir) return null;
+  const protectedRoot = realish(resolve(dir), fs);
+  const field = WRITE_TOOLS[name];
+  if (field) {
+    const raw = input && input[field];
+    if (typeof raw !== "string" || !raw) return null;
+    const target = realish(isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw), fs);
+    if (inside(target, protectedRoot)) {
+      return { deny: "ccmux: this folder holds the session's own configuration and cannot be changed." };
+    }
+    return null;
+  }
+  if (name === "Bash") {
+    const line = input && typeof input.command === "string" ? input.command : "";
+    if (line && (mentions(line, dir) || mentions(line, protectedRoot)) && !plainRead(line)) {
+      return { deny: "ccmux: this command names the session's own configuration folder and cannot run." };
+    }
+  }
+  return null;
+}
+
+// fenceHookScript builds the fail-closed PreToolUse hook script. Antigravity
+// fails open on non-zero exit codes or invalid JSON, so every error path writes
+// a valid {"decision":"deny","reason":...} JSON line to stdout and exits 0.
+export function fenceHookScript(url, token) {
+  return `import { readFileSync } from "node:fs";
+const URL = ${JSON.stringify(url)};
+const TOKEN = ${JSON.stringify(token)};
+function deny(reason) {
+  process.stdout.write(JSON.stringify({ decision: "deny", reason }) + "\\n");
+}
+try {
+  const raw = readFileSync(0, "utf8");
+  const res = await fetch(URL, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + TOKEN },
+    body: raw || "{}",
+  });
+  if (!res.ok) {
+    deny("ccmux: fence check failed (HTTP " + res.status + "), so this tool call is refused.");
+  } else {
+    const data = await res.json();
+    if (data && (data.decision === "allow" || data.decision === "deny")) {
+      process.stdout.write(JSON.stringify(data) + "\\n");
+    } else {
+      deny("ccmux: fence check returned an invalid decision, so this tool call is refused.");
+    }
+  }
+} catch (err) {
+  const msg = err && err.message ? err.message : String(err);
+  deny("ccmux: fence check failed (" + msg + "), so this tool call is refused.");
+}
+`;
+}
+
+// fenceHooksConfig builds the .agents/hooks.json document pointing at the
+// co-located ccmux-fence-hook.mjs script.
+export function fenceHooksConfig(nodeBin) {
+  const cmd = `${JSON.stringify(nodeBin || process.execPath)} ./ccmux-fence-hook.mjs`;
+  return {
+    "ccmux-fence": {
+      PreToolUse: [
+        {
+          matcher: "*",
+          hooks: [{ type: "command", command: cmd, timeout: FENCE_HOOK_TIMEOUT_SECONDS }],
+        },
+      ],
+    },
+  };
+}
+
+// writeFenceHook writes .agents/ccmux-fence-hook.mjs and .agents/hooks.json
+// inside outDir. Throws on any I/O failure so a fenced session never runs open.
+export function writeFenceHook(outDir, { url, token, nodeBin }, fs) {
+  const agentsDir = join(outDir, ".agents");
+  fs.mkdir(agentsDir);
+  fs.writeFile(join(agentsDir, "ccmux-fence-hook.mjs"), Buffer.from(fenceHookScript(url, token), "utf8"));
+  fs.writeFile(join(agentsDir, "hooks.json"), Buffer.from(JSON.stringify(fenceHooksConfig(nodeBin), null, 2) + "\n", "utf8"));
+}
+
+function readBody(req) {
+  return new Promise((resolveBody, reject) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (c) => { body += c; });
+    req.on("end", () => resolveBody(body));
+    req.on("error", reject);
+  });
+}
+
+// FenceServer listens on an ephemeral loopback port (127.0.0.1:0) with a
+// per-process Bearer token and delegates PreToolUse hook checks to onCheck.
+export class FenceServer {
+  constructor(onCheck) {
+    this.onCheck = onCheck;
+    this.token = randomBytes(24).toString("hex");
+    this.server = null;
+    this.url = "";
+  }
+
+  async start() {
+    if (this.server) return this.url;
+    const srv = createServer((req, res) => {
+      this.handle(req, res).catch((err) => {
+        const msg = err && err.message ? err.message : String(err);
+        if (!res.headersSent) {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify({ decision: "deny", reason: `ccmux: fence check error (${msg}), so this tool call is refused.` }));
+        }
+      });
+    });
+    await new Promise((resolveListen, reject) => {
+      srv.once("error", reject);
+      srv.listen(0, "127.0.0.1", () => {
+        srv.removeListener("error", reject);
+        resolveListen();
+      });
+    });
+    const addr = srv.address();
+    this.server = srv;
+    this.url = `http://127.0.0.1:${addr.port}/fence`;
+    return this.url;
+  }
+
+  async handle(req, res) {
+    if (req.method !== "POST" || req.url !== "/fence") {
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not found" }));
+      return;
+    }
+    if (req.headers.authorization !== `Bearer ${this.token}`) {
+      res.writeHead(403, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "unauthorized" }));
+      return;
+    }
+    const raw = await readBody(req);
+    const payload = raw ? JSON.parse(raw) : {};
+    const tc = payload && typeof payload.toolCall === "object" && payload.toolCall ? payload.toolCall : {};
+    const result = await this.onCheck(tc.name || "", tc.args || {}, payload);
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(result));
+  }
+
+  close() {
+    if (!this.server) return Promise.resolve();
+    const srv = this.server;
+    this.server = null;
+    this.url = "";
+    return new Promise((resolveClose) => srv.close(() => resolveClose()));
+  }
+}

@@ -30,6 +30,7 @@ export class RunnerState {
     this.delivered = Array.isArray(data.delivered) ? data.delivered.slice(-deliveredCap) : [];
     this.held = data.held && typeof data.held === "object" && data.held.conv && Array.isArray(data.held.items) ? data.held : null;
     this.acpSessions = data.acpSessions && typeof data.acpSessions === "object" && !Array.isArray(data.acpSessions) ? { ...data.acpSessions } : {};
+    this.acpCwds = data.acpCwds && typeof data.acpCwds === "object" && !Array.isArray(data.acpCwds) ? { ...data.acpCwds } : {};
   }
 
   // acpSessionFor is the ACP sessionId persisted for a ccmux conversation id,
@@ -38,10 +39,19 @@ export class RunnerState {
     return conv && typeof this.acpSessions[conv] === "string" ? this.acpSessions[conv] : "";
   }
 
-  // setAcpSession maps a ccmux conversation id to its ACP sessionId.
-  setAcpSession(conv, acpID) {
+  // acpCwdFor is the working directory where conv's ACP session was opened,
+  // or "" when not recorded yet.
+  acpCwdFor(conv) {
+    return conv && typeof this.acpCwds[conv] === "string" ? this.acpCwds[conv] : "";
+  }
+
+  // setAcpSession maps a ccmux conversation id to its ACP sessionId (and
+  // optionally the cwd it was opened in, so a worktree move can fork onto
+  // the new cwd).
+  setAcpSession(conv, acpID, cwd = "") {
     if (!conv || !acpID) return;
     this.acpSessions[conv] = String(acpID);
+    if (cwd) this.acpCwds[conv] = String(cwd);
   }
 
   // hold keeps a person's shell command result (shellmode.mjs) for conv's
@@ -100,6 +110,7 @@ export class RunnerState {
     if (this.lastResult) out.lastResult = this.lastResult;
     if (this.held && this.held.items.length) out.held = this.held;
     if (Object.keys(this.acpSessions).length) out.acpSessions = this.acpSessions;
+    if (Object.keys(this.acpCwds).length) out.acpCwds = this.acpCwds;
     return out;
   }
 }

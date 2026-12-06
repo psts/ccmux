@@ -168,6 +168,10 @@ export class ACPClient {
     return this.request("session/resume", params, 60000);
   }
 
+  forkSession(params) {
+    return this.request("session/fork", params, 60000);
+  }
+
   listSessions(params) {
     return this.request("session/list", params || {}, 30000);
   }

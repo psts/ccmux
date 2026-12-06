@@ -2,6 +2,7 @@
 // surface over `agy acp` (ACPClient + ACPTranscript + LoadoutBridge) so ccmux's
 // supervisor, event relay, peer bus, and Threads UI work identically to Claude.
 import { randomUUID, randomInt } from "node:crypto";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { RUNNER_PROTOCOL, EventLog, loadState, saveState } from "../claudeserve/runnerstate.mjs";
 import { RunnerTurns } from "../claudeserve/runnerturns.mjs";
@@ -26,36 +27,15 @@ import {
 } from "./acptranslate.mjs";
 import { LiveTasks } from "./acptasks.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
+import { FenceServer, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
+
+export { mapToolForFence };
 
 const askAlphabet = "abcdefghijkmnopqrstuvwxyz";
 function askID() {
   let id = "";
   for (let i = 0; i < 5; i++) id += askAlphabet[randomInt(askAlphabet.length)];
   return id;
-}
-
-// mapToolForFence maps Antigravity tool names onto the Claude names that
-// readonly.mjs and walls.mjs inspect so the exact same fences hold. A name
-// not listed here falls back on the call's kind.
-const fenceRun = new Set(["run_command", "bash"]);
-const fenceEdit = new Set(["edit_file", "replace_file_content", "multi_replace_file_content"]);
-const fenceWrite = new Set(["write_file", "create_file", "write_to_file"]);
-const fenceRead = new Set(["read_file", "view_file"]);
-function fenceName(name, kind) {
-  const lower = String(name || "").toLowerCase();
-  if (fenceRun.has(lower) || kind === "execute") return "Bash";
-  if (fenceEdit.has(lower) || kind === "edit") return "Edit";
-  if (fenceWrite.has(lower) || kind === "delete" || kind === "move") return "Write";
-  if (fenceRead.has(lower) || kind === "read") return "Read";
-  return name;
-}
-
-export function mapToolForFence(name, input, tc) {
-  const raw = input && typeof input === "object" ? { ...input } : {};
-  const locPath = Array.isArray(tc?.locations) && tc.locations[0] && tc.locations[0].path;
-  if (!raw.file_path) raw.file_path = raw.TargetFile || raw.Path || raw.AbsolutePath || raw.path || locPath || "";
-  if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
-  return { name: fenceName(name, tc?.kind), input: raw };
 }
 
 function isPeersTool(tool, tc) {
@@ -111,6 +91,7 @@ export class AgyAgent {
     this.readyPromise = null;
     this.stopping = false;
     this.loadoutDir = "";
+    this.fenceServer = null;
   }
 
   log(line) {
@@ -192,17 +173,38 @@ export class AgyAgent {
 
   // --- ACP lifecycle ---
 
-  buildClient() {
+  async ensureFenceServer() {
+    if (!this.hasFence || !this.sdk.bridgeFS || this.fenceServer) return;
+    const srv = new FenceServer((name, input) => this.checkFence(name, input));
+    await srv.start();
+    this.fenceServer = srv;
+  }
+
+  prepareLoadoutDir() {
+    if (!this.sdk.bridgeFS) return "";
     const pluginDirs = this.loadout ? this.loadout.pluginDirs : [];
+    if (!pluginDirs.length && !this.hasFence) return "";
     const baseStateDir = this.o.state ? dirname(this.o.state) : "";
-    if (baseStateDir && pluginDirs.length && this.sdk.bridgeFS) {
-      this.loadoutDir = materializeLoadoutDir(
-        join(baseStateDir, `${this.sid}.agy-loadout`),
-        pluginDirs,
+    const targetDir = baseStateDir
+      ? join(baseStateDir, `${this.sid}.agy-loadout`)
+      : join(tmpdir(), `ccmux-agy-fence-${this.sid}`);
+    let dir = pluginDirs.length
+      ? materializeLoadoutDir(targetDir, pluginDirs, this.sdk.bridgeFS, (w) => this.log(w))
+      : "";
+    if (this.hasFence) {
+      if (!dir) this.sdk.bridgeFS.rm(targetDir);
+      writeFenceHook(
+        targetDir,
+        { url: this.fenceServer.url, token: this.fenceServer.token, nodeBin: this.sdk.nodeBin || process.execPath },
         this.sdk.bridgeFS,
-        (w) => this.log(w),
       );
+      dir = targetDir;
     }
+    return dir;
+  }
+
+  buildClient() {
+    this.loadoutDir = this.prepareLoadoutDir();
     const args = ["acp"];
     for (const d of this.o.addDirs || []) args.push("--add-dir", d);
     if (this.loadoutDir) args.push("--add-dir", this.loadoutDir);
@@ -236,7 +238,52 @@ export class AgyAgent {
     return this.readyPromise;
   }
 
+  async forkRelocated(baseParams) {
+    const forked = await this.acp.forkSession({ sessionId: this.acpSessionId, ...baseParams });
+    const nextId = String(forked?.sessionId || "");
+    if (!nextId) return null;
+    this.acpSessionId = nextId;
+    this.state.setAcpSession(this.sid, nextId, this.cwd);
+    this.persist();
+    try {
+      return await this.acp.loadSession({ sessionId: nextId, ...baseParams });
+    } catch {
+      return forked;
+    }
+  }
+
+  async openSession(baseParams) {
+    if (this.acpSessionId) {
+      const prevCwd = this.state.acpCwdFor(this.sid);
+      const relocated = prevCwd && prevCwd !== this.cwd;
+      try {
+        if (relocated && typeof this.acp.forkSession === "function") {
+          const forked = await this.forkRelocated(baseParams);
+          if (forked) return forked;
+        }
+        const loaded = await this.acp.loadSession({ sessionId: this.acpSessionId, ...baseParams });
+        if (this.state.acpCwdFor(this.sid) !== this.cwd) {
+          this.state.setAcpSession(this.sid, this.acpSessionId, this.cwd);
+          this.persist();
+        }
+        return loaded;
+      } catch (err) {
+        this.log(`! could not load previous Antigravity session ${this.acpSessionId.slice(0, 8)} (${err.message}); opening a new one`);
+        this.transcript = new ACPTranscript(this.sid, undefined, this.media);
+        this.acpSessionId = "";
+      }
+    }
+    const created = await this.acp.newSession(baseParams);
+    this.acpSessionId = String(created?.sessionId || "");
+    if (this.acpSessionId) {
+      this.state.setAcpSession(this.sid, this.acpSessionId, this.cwd);
+      this.persist();
+    }
+    return created;
+  }
+
   async connectAndOpen() {
+    await this.ensureFenceServer();
     if (!this.acp) this.acp = this.buildClient();
     const init = await this.acp.initialize();
     this.agyVersion = String(init?.agentInfo?.version || "");
@@ -258,38 +305,13 @@ export class AgyAgent {
     });
     const addDirs = [...(this.o.addDirs || [])];
     if (this.loadoutDir) addDirs.push(this.loadoutDir);
-
-    let sessionRes;
-    if (this.acpSessionId) {
-      try {
-        sessionRes = await this.acp.loadSession({
-          sessionId: this.acpSessionId,
-          cwd: this.cwd,
-          mcpServers,
-          ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
-          ...(appendText ? { _meta: { antigravity: { systemPrompt: { append: appendText } } } } : {}),
-        });
-      } catch (err) {
-        this.log(`! could not load previous Antigravity session ${this.acpSessionId.slice(0, 8)} (${err.message}); opening a new one`);
-        this.transcript = new ACPTranscript(this.sid, undefined, this.media);
-        this.acpSessionId = "";
-      }
-    }
-    if (!sessionRes) {
-      const params = {
-        cwd: this.cwd,
-        mcpServers,
-        ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
-        ...(appendText ? { _meta: { antigravity: { systemPrompt: { append: appendText } } } } : {}),
-      };
-      sessionRes = await this.acp.newSession(params);
-      this.acpSessionId = String(sessionRes?.sessionId || "");
-      if (this.acpSessionId) {
-        this.state.setAcpSession(this.sid, this.acpSessionId);
-        this.persist();
-      }
-    }
-
+    const baseParams = {
+      cwd: this.cwd,
+      mcpServers,
+      ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
+      ...(appendText ? { _meta: { antigravity: { systemPrompt: { append: appendText } } } } : {}),
+    };
+    const sessionRes = await this.openSession(baseParams);
     const learned = infoFromSessionResult(sessionRes, this.agyVersion);
     learned.mcp = mcpServers.map((s) => ({ name: s.name, status: "connected" }));
     this.learn(learned);
@@ -326,16 +348,20 @@ export class AgyAgent {
         this.log(`! could not set effort ${this.o.effort}: ${err.message}`);
       }
     }
-    if (this.o.permissionMode) {
-      const targetMode = this.hasFence && (this.o.permissionMode === "acceptEdits" || this.o.permissionMode === "auto")
-        ? "default"
-        : ccmuxToAcpMode(this.o.permissionMode);
-      try {
-        await this.acp.setMode(this.acpSessionId, targetMode);
-        this.learn({ permissionMode: this.o.permissionMode });
-      } catch (err) {
-        this.log(`! could not set mode ${targetMode}: ${err.message}`);
-      }
+    await this.applyInitialMode();
+  }
+
+  async applyInitialMode() {
+    if (!this.o.permissionMode && !this.hasFence) return;
+    const want = this.o.permissionMode || "default";
+    const targetMode = this.hasFence && (want === "acceptEdits" || want === "auto")
+      ? "default"
+      : ccmuxToAcpMode(want);
+    try {
+      await this.acp.setMode(this.acpSessionId, targetMode);
+      this.learn({ permissionMode: want });
+    } catch (err) {
+      this.log(`! could not set mode ${targetMode}: ${err.message}`);
     }
   }
 
@@ -360,9 +386,46 @@ export class AgyAgent {
     throw new Error("unsupported ACP client request: " + method);
   }
 
+  // checkFence evaluates a tool call against ccmux's read-only, keep-out,
+  // write-root, and hook-dir protection rules. Shared between the PreToolUse
+  // hook (primary enforcement) and handlePermissionRequest (defense in depth).
+  // Fail-closed: any unexpected error refuses the call.
+  async checkFence(name, input, tc = {}) {
+    try {
+      const mapped = mapToolForFence(name, input, tc);
+      const locked = protectDirVerdict(mapped.name, mapped.input, this.loadoutDir, this.cwd);
+      if (locked && locked.deny) {
+        this.log(`read only: ${mapped.name} refused: ${locked.deny}`);
+        this.emit(this.transcript.note(locked.deny, "warning"));
+        return { decision: "deny", reason: locked.deny };
+      }
+      if (this.o.readOnly || this.o.keepOut || this.o.keepOutFiles) {
+        const verdict = readOnlyVerdict(mapped.name, mapped.input, this.o, this.cwd);
+        if (verdict) {
+          const reason = verdict.move ? await this.askForWorktree(mapped.name) : verdict.deny;
+          this.log(`read only: ${mapped.name} refused: ${reason}`);
+          this.emit(this.transcript.note(reason, "warning"));
+          return { decision: "deny", reason };
+        }
+      }
+      const wall = wallVerdict(mapped.name, mapped.input, this.o, this.cwd);
+      if (wall && wall.deny) {
+        this.log(`walls: ${mapped.name} refused: ${wall.deny}`);
+        return { decision: "deny", reason: wall.deny };
+      }
+      return { decision: "allow" };
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      const reason = `ccmux: this call could not be checked against the session's fence (${msg}), so it is refused.`;
+      this.log(`read only: ${name} refused: ${reason}`);
+      return { decision: "deny", reason };
+    }
+  }
+
   async handlePermissionRequest(params) {
     const tc = params?.toolCall || {};
-    const mapped = mapToolForFence(toolNameOf(tc), tc.rawInput, tc);
+    const tool = toolNameOf(tc);
+    const mapped = mapToolForFence(tool, tc.rawInput, tc);
     const card = permissionFromACP(askID(), this.sid, params);
 
     // Attached media files are always readable without a card.
@@ -370,23 +433,12 @@ export class AgyAgent {
       return card.resolveReply("once");
     }
 
-    // Thread read-only / keep-out fences (same contract as claudeserve).
-    if (this.o.readOnly || this.o.keepOut || this.o.keepOutFiles) {
-      const verdict = readOnlyVerdict(mapped.name, mapped.input, this.o, this.cwd);
-      if (verdict) {
-        const reason = verdict.move ? await this.askForWorktree(mapped.name) : verdict.deny;
-        this.log(`read only: ${mapped.name} refused: ${reason}`);
-        this.emit(this.transcript.note(reason, "warning"));
-        return card.resolveReply("reject");
-      }
+    if (this.hasFence) {
+      const fenced = await this.checkFence(tool, tc.rawInput, tc);
+      if (fenced.decision === "deny") return card.resolveReply("reject");
     }
 
-    // Write-root wall check.
     const wall = wallVerdict(mapped.name, mapped.input, this.o, this.cwd);
-    if (wall && wall.deny) {
-      this.log(`walls: ${mapped.name} refused: ${wall.deny}`);
-      return card.resolveReply("reject");
-    }
     const isEdit = mapped.name === "Edit" || mapped.name === "Write";
     if (wall === "allow" || this.autoApprove || (this.acceptEditsMode && isEdit) || (this.o.peersCommand && isPeersTool(card.request.permission, tc))) {
       return card.resolveReply("once");
@@ -724,6 +776,10 @@ export class AgyAgent {
         try { await this.acp.closeSession(this.acpSessionId); } catch {}
       }
       this.acp.close();
+    }
+    if (this.fenceServer) {
+      await this.fenceServer.close();
+      this.fenceServer = null;
     }
     if (this.loadoutDir && this.sdk.bridgeFS) {
       try { this.sdk.bridgeFS.rm(this.loadoutDir); } catch {}
