@@ -127,7 +127,8 @@
 
   // menu is the right-click menu at a point on the page, over a backdrop
   // that closes it. An item is [label, fn], or [label, null, items] for one
-  // that opens its own list beside it (subItem).
+  // that opens its own list beside it (subItem), or null for a line
+  // between two parts.
   function menu(box, items, at, close) {
     box.textContent = "";
     box.onclick = (e) => { if (e.target === box) close(); };
@@ -136,8 +137,14 @@
     list.setAttribute("role", "menu");
     list.style.left = Math.max(4, at.x) + "px";
     list.style.top = Math.max(4, at.y) + "px";
-    for (const it of items) add(list, it[2] ? subItem(it, close) : menuItem(it, close));
+    for (const it of items) add(list, it === null ? separator() : it[2] ? subItem(it, close) : menuItem(it, close));
     return add(box, list);
+  }
+
+  function separator() {
+    const sep = el("div", "ctx-sep");
+    sep.setAttribute("role", "separator");
+    return sep;
   }
 
   // menuItem is one entry; one with no fn is shown and cannot be picked.

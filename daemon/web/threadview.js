@@ -327,12 +327,16 @@
   // threadRow is one of a repo's sessions. task is the task it builds when
   // that task's own row is left out: one that needs a person then puts the
   // task row's amber on this row's dot, and its status in the title.
-  function threadRow(t, ctx, task) {
+  // A right-click opens its menu (ctx.menu "thread"): the session's own
+  // actions, then its repo's (r). It has no "⋯" of its own: the repo's
+  // grid pins that button to the repo's row (threads.css).
+  function threadRow(t, ctx, task, r) {
     const ask = !!task && Tq.needsPerson(task);
     const tr = el("button", "row thread" + (ctx.isSession(t.session) ? " on" : "") + attClass(t.state) + (ask ? " task-alert" : ""));
     tr.type = "button";
     tr.title = ask ? Tq.statusWord(task.status) + ": task #" + task.id + " waits on you" : t.sub || Model.stateLabel(t.state).toLowerCase();
     tr.onclick = () => ctx.pickSession(t.session);
+    tr.oncontextmenu = (e) => { e.preventDefault(); ctx.menu("thread", { session: t.session, repo: r }, e); };
     return add(tr, el("span", "dot " + t.state), add(el("span", "row-body"), el("span", "row-name", t.title)));
   }
 
@@ -387,7 +391,7 @@
     const todo = todoBadge(r, ctx);
     if (todo) add(box, todo);
     const tasks = repoTasksOf(g, r, ctx);
-    for (const t of r.threads) add(box, threadRow(t, ctx, tasks.built.get(t.session.id)));
+    for (const t of r.threads) add(box, threadRow(t, ctx, tasks.built.get(t.session.id), r));
     return add(box, g ? repoTaskRows(g, r, ctx, tasks.rest) : null);
   }
 

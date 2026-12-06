@@ -130,9 +130,11 @@
 
   function closeMenu() { $("caps-menu").classList.add("hidden"); }
 
-  // menu opens the right-click menu of a repo row (kind "repo") or a
-  // group's name ("group") where the click was, or under the button. After
-  // Skills and plugins come the page's own entries: a group's
+  // menu opens the right-click menu of a repo row (kind "repo"), a group's
+  // name ("group") or a session's row ("thread", item { session, repo })
+  // where the click was, or under the button. A session's menu starts with
+  // its own actions (deps.threadItems) and a line, then is its repo's.
+  // After Skills and plugins come the page's own entries: a group's
   // (deps.groupItems: move it, open it alone, add a repo to it) or a
   // repo's (deps.repoItems: move it to another group).
   // A repo's menu also has its nightly memory switch, read from the daemon
@@ -142,24 +144,42 @@
   function menu(kind, item, ev) {
     const box = $("caps-menu");
     const at = pointOf(ev); // before any wait: the event's target goes
-    const pick = kind === "repo" ? () => open("repo", { id: item.id, name: item.name }) : () => open("group", { id: item.id, name: item.name });
+    const isRepo = kind === "repo" || kind === "thread";
+    const target = kind === "thread" ? item.repo : item;
+    const pick = () => open(isRepo ? "repo" : "group", { id: target.id, name: target.name });
     const own = kind === "group" ? deps.groupItems : deps.repoItems;
-    const withMemory = kind === "repo" && !item.agent;
+    const withMemory = isRepo && !target.agent;
+    const top = kind === "thread" && deps.threadItems ? deps.threadItems(item.session, target) : [];
+    const head = top.length ? [...top, null] : [];
     const show = (mem) => {
-      const memItem = withMemory ? [[Caps.memoryLabel(mem, Date.now()), mem ? () => toggleMemory(item, mem) : null]] : [];
-      CV.menu(box, [["Skills and plugins…", pick], ...memItem, ...(own ? own(item) : [])], at, closeMenu);
+      const memItem = withMemory ? [[Caps.memoryLabel(mem, Date.now()), mem ? () => toggleMemory(target, mem) : null]] : [];
+      CV.menu(box, [...head, ["Skills and plugins…", pick], ...memItem, ...(own ? own(target) : [])], at, closeMenu);
       box.classList.remove("hidden");
+      fitMenu(box);
     };
     const mine = (menuNow = {});
     show(undefined);
     if (!withMemory) return;
-    deps.call("GET", `/v1/workspaces/${enc(item.id)}/memory-tidy`).then((m) => (m && typeof m.on === "boolean" ? m : null), (e) => {
+    deps.call("GET", `/v1/workspaces/${enc(target.id)}/memory-tidy`).then((m) => (m && typeof m.on === "boolean" ? m : null), (e) => {
       // The item reads "unknown"; say why, so a broken switch is not silent.
-      console.warn(`threads: nightly memory for ${item.name} could not be read: ${e.message}`);
+      console.warn(`threads: nightly memory for ${target.name} could not be read: ${e.message}`);
       return null;
     }).then((mem) => {
       if (menuNow === mine && !box.classList.contains("hidden")) show(mem);
     });
+  }
+
+  // fitMenu moves an open menu back onto the screen when it would run off
+  // its bottom or right edge (a long session menu opened low in the
+  // sidebar). Its sub-lists open beside it (threads.css), so it is moved,
+  // never scrolled.
+  function fitMenu(box) {
+    const list = box.querySelector(".ctx-menu");
+    if (!list || typeof list.getBoundingClientRect !== "function") return;
+    const r = list.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    if (r.bottom > window.innerHeight - 4) list.style.top = Math.max(4, window.innerHeight - 4 - r.height) + "px";
+    if (r.right > window.innerWidth - 4) list.style.left = Math.max(4, window.innerWidth - 4 - r.width) + "px";
   }
 
   async function toggleMemory(item, mem) {
@@ -249,7 +269,9 @@
   // Settings window, which gets this page's tab at its front;
   // deps.groupItems(group) and deps.repoItems(repo), optional, add entries
   // to a group's or a repo's menu ([label, fn], or [label, null, entries]
-  // for a list of its own). The tab reads its list each time the window opens, and lets go
+  // for a list of its own).
+  // deps.threadItems(session, repo), optional, are a session row's own
+  // entries, above its repo's. The tab reads its list each time the window opens, and lets go
   // when it closes. One page, one of these.
   function create(d) {
     deps = d;

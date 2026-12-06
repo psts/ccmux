@@ -1046,6 +1046,78 @@ test("a right-click on a repo opens its menu, and Skills and plugins its panel; 
   assert.equal(p.$("caps-overlay").classList.contains("hidden"), true, "Escape closes it");
 });
 
+// --- a session row's own menu ---
+
+const plainThread = { id: "p1", workspaceId: "ws1", kind: "", title: "Plain notes", cwd: "/p/app", model: "", state: "running", attention: "idle", paneId: "pane-p1", createdAt: 4 };
+const agyThread = { ...threadLead, id: "g1", title: "Gemini work", sdk: "antigravity", threadId: 4, paneId: "pane-g1", name: "app-thread-4" };
+const rowMenu = (over = {}) => boot({ sessions: [{ ...lead }, { ...threadLead }, { ...plainThread }, { ...agyThread }], search: "?s=lead1", ...over,
+  routes: [...(over.routes || []), [/^GET \/v1\/workspaces\/ws1\/memory-tidy$/, () => ({ on: true })], [/^GET \/v1\/threads$/, () => ({ threads: [detail.thread, { id: 4, state: "open", title: "Gemini work" }] })]] });
+const threadRowOf = (p, title) => p.$("tree").querySelectorAll(".row.thread").find((r) => r.querySelector(".row-name").textContent === title);
+const openRowMenu = async (p, title) => {
+  let prevented = false;
+  threadRowOf(p, title).oncontextmenu({ preventDefault: () => { prevented = true; }, clientX: 40, clientY: 300 });
+  await p.settle();
+  return prevented;
+};
+const menuItems = (p) => p.$("caps-menu").querySelector(".ctx-menu").children.map((c) => (c.matches(".ctx-sep") ? "—" : c.textContent));
+const pickItem = async (p, label) => { p.$("caps-menu").querySelectorAll(".ctx-item").find((b) => b.textContent === label).click(); await p.settle(); };
+
+test("a right-click on a thread row opens its own actions, a line, then its repo's settings, for Claude and Antigravity alike", async () => {
+  for (const title of ["Trade CSV export", "Gemini work"]) {
+    const p = await rowMenu();
+    assert.equal(await openRowMenu(p, title), true, "the browser's own menu stays shut");
+    assert.equal(p.$("caps-menu").classList.contains("hidden"), false);
+    const items = menuItems(p);
+    assert.deepEqual(items.slice(0, 9), ["Merge thread", "Close thread", "Restart", "Start over", "Rename", "Put to sleep", "End this session", "—", "Skills and plugins…"], title);
+    assert.match(items[9], /^Nightly memory: on/, "the repo's switch, read after the menu opened");
+    assert.equal(items[10], "Hostnames…");
+    assert.ok(items.some((t) => t.startsWith("Move to group")));
+    assert.equal(p.$("caps-menu").querySelector(".ctx-sep").attrs.role, "separator");
+  }
+});
+
+test("Skills and plugins on a thread row's menu opens its repo's panel", async () => {
+  const p = await rowMenu({ routes: capRoutes({}) });
+  await openRowMenu(p, "Trade CSV export");
+  await pickItem(p, "Skills and plugins…");
+  assert.equal(p.$("caps-menu").classList.contains("hidden"), true);
+  assert.equal(p.$("caps-overlay").classList.contains("hidden"), false);
+  assert.equal(p.$("caps-sheet").querySelector(".sheet-title").textContent, "app · skills and plugins");
+});
+
+test("a session in no thread has no Merge or Close on its row's menu, and keeps the rest", async () => {
+  const p = await rowMenu();
+  await openRowMenu(p, "Plain notes");
+  assert.deepEqual(menuItems(p).slice(0, 7), ["Restart", "Start over", "Rename", "Put to sleep", "End this session", "—", "Skills and plugins…"]);
+});
+
+test("a thread row's actions act on that session and leave the one on screen open", async () => {
+  const p = await rowMenu({ routes: [
+    [/^POST \/v1\/sessions\/t1\/title$/, (body) => ({ title: body.title })],
+    [/^POST \/v1\/threads\/3\/(merge|end)$/, () => ({ message: "Merging thread #3: app." })],
+  ] });
+  const run = async (label) => { await openRowMenu(p, "Trade CSV export"); await pickItem(p, label); const c = p.posts().pop(); return [c.url, c.body]; };
+  assert.deepEqual(await run("Restart"), ["/v1/sessions/t1/restart", undefined]);
+  assert.deepEqual(await run("Start over"), ["/v1/sessions/t1/start-over", undefined]);
+  assert.deepEqual(await run("Put to sleep"), ["/v1/sessions/t1/wanted", { wanted: "asleep" }]);
+  assert.deepEqual(await run("Merge thread"), ["/v1/threads/3/merge", undefined]);
+  assert.deepEqual(await run("Close thread"), ["/v1/threads/3/end", undefined]);
+  assert.deepEqual(await run("End this session"), ["/v1/sessions/t1/wanted", { wanted: "done" }]);
+  assert.deepEqual(await run("Rename"), ["/v1/sessions/t1/title", { title: "Renamed" }]);
+  assert.ok(threadRowOf(p, "Renamed"), "the row reads its new name");
+  assert.equal(p.$("tree").querySelector(".row.on").querySelector(".row-name").textContent, "app", "the session on screen is still the one picked");
+  assert.equal(p.posts().some((c) => c.url.startsWith("/v1/sessions/lead1/")), false, "nothing was sent to the one on screen");
+});
+
+test("the header's ⋯ still acts on the session on screen when its items are clicked", async () => {
+  const p = await rowMenu({ search: "?s=t1", routes: [[/^POST \/v1\/sessions\/t1\/title$/, (body) => ({ title: body.title })]] });
+  const click = async (id) => { p.$(id).click(); await p.settle(); const c = p.posts().pop(); return [c.url, c.body]; };
+  assert.deepEqual(await click("rename"), ["/v1/sessions/t1/title", { title: "Renamed" }]);
+  assert.deepEqual(await click("sleep"), ["/v1/sessions/t1/wanted", { wanted: "asleep" }]);
+  assert.deepEqual(await click("end"), ["/v1/sessions/t1/wanted", { wanted: "done" }]);
+  assert.equal(p.$("tree").querySelector(".row.on"), null, "ending the one on screen leaves it");
+});
+
 test("a read that fails after another sheet was opened leaves that sheet alone", async () => {
   let fail;
   const late = new Promise((resolve) => { fail = resolve; });

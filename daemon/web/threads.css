@@ -555,6 +555,7 @@ a:hover { color: var(--blue-d); }
 .ctx-menu { position: absolute; min-width: 190px; background: var(--card); border: 1px solid var(--line3); border-radius: 8px; box-shadow: 0 6px 20px var(--shadow); padding: 4px; display: flex; flex-direction: column; }
 .ctx-item { text-align: left; border: 0; background: transparent; padding: 8px 10px; border-radius: 5px; font-size: 13px; }
 .ctx-item:hover, .ctx-item:focus-visible { background: var(--blue-bg); color: var(--blue); }
+.ctx-sep { height: 1px; background: var(--line); margin: 4px 6px; }
 /* An entry with its own list ("Move to group ›"): the list opens beside
    it, to the left where the right has no room, and in place on a phone. */
 .ctx-wrap { position: relative; display: flex; flex-direction: column; }

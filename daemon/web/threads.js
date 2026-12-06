@@ -62,6 +62,7 @@
     call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q), settings: Settings,
     fail: (text) => { S.error = text; drawAll(); },
     groupItems: (g) => [...Side.menuItems(g), ...Groups.groupItems(g)], repoItems: (r) => [...hostItems(r), ...Groups.repoItems(r)],
+    threadItems: (sess) => threadItems(sess),
   });
 
   // "Edit" on a sent message (threadedit.js): back to just before it, its
@@ -238,6 +239,10 @@
   }
 
   const session = () => (S.sel.kind === "session" ? S.sessions.find((s) => s.id === S.sel.id) || null : null);
+  // isCurrent says sess is the session on screen. The session actions below
+  // also run from a sidebar row's menu on another one (target), and only the
+  // one on screen has a stream, a restart bar and a notice to keep.
+  const isCurrent = (sess) => !!sess && S.sel.kind === "session" && S.sel.id === sess.id;
   const workspace = () => {
     const sess = session();
     const id = sess ? sess.workspaceId : S.sel.kind === "draft" ? S.sel.ws : "";
@@ -769,11 +774,11 @@
       : `Stand the ${name} helper down? Work it has not committed stays in its worktree.`;
   }
 
-  // threadAct runs one action on the picked session's thread (merge, end,
-  // stand a helper down) and shows what the daemon said of it: what it did,
-  // or why it would not.
-  async function threadAct(action, body, ask) {
-    const sess = session();
+  // threadAct runs one action on the thread of target, else of the picked
+  // session (merge, end, stand a helper down) and shows what the daemon
+  // said of it: what it did, or why it would not.
+  async function threadAct(action, body, ask, target) {
+    const sess = target || session();
     const team = Team.teamId(sess, S.threads);
     if (!team || (ask && !confirm(ask))) return;
     $("more").open = false;
@@ -1097,19 +1102,26 @@
     S.restarted = false;
   });
 
-  const restartNow = () => act(async (sess) => {
+  // restartNow restarts target, else the session on screen. Only the one on
+  // screen waits for its new runner; another one's row is read again.
+  const restartNow = (target) => act(async () => {
+    const sess = target || session();
     await call("POST", `/v1/sessions/${sess.id}/restart`);
+    S.later.delete(sess.id);
+    if (!isCurrent(sess)) { loadLists(); return; }
     S.awaitBoot = S.stream.boot;
     S.picked = "";
-    S.later.delete(sess.id);
   });
 
-  // restartFromMenu is More > Restart: a restart that cuts a running turn
-  // asks first.
-  function restartFromMenu() {
+  // restartFromMenu is More > Restart, or Restart on a row's menu: a
+  // restart that cuts a running turn asks first.
+  function restartFromMenu(target) {
+    const sess = target || session();
+    if (!sess) return;
     $("more").open = false;
-    if (S.stream.busy && !confirm("Claude is still answering. Restarting cuts that answer off. Restart anyway?")) return;
-    restartNow();
+    const busy = isCurrent(sess) ? S.stream.busy : Model.stateOf(sess) === "running";
+    if (busy && !confirm("Claude is still answering. Restarting cuts that answer off. Restart anyway?")) return;
+    restartNow(sess);
   }
 
   // startOver gives the session on screen a new conversation (POST
@@ -1118,11 +1130,12 @@
   // restarts, which Claude Code's own /clear does not.
   // It is not a restart on the same conversation, so it says so itself
   // rather than through the restart bar ("picked up where it was").
-  const startOver = () => act(async (sess) => {
+  const startOver = (target) => act(async () => {
+    const sess = target || session();
     $("more").open = false;
     await call("POST", `/v1/sessions/${sess.id}/start-over`);
     await loadLists();
-    S.said = "Started a new conversation. The last one is kept above.";
+    if (isCurrent(sess)) S.said = "Started a new conversation. The last one is kept above.";
   });
 
   // clearTyped says the composer holds /clear for a session on screen: it
@@ -1172,19 +1185,48 @@
     startOver();
   }
 
-  const setWanted = (wanted) => act(async (sess) => {
+  // setWanted puts target, else the session on screen, to sleep or ends
+  // it. Ending the one on screen leaves it; ending another stays here.
+  const setWanted = (wanted, target) => act(async () => {
+    const sess = target || session();
     await call("POST", `/v1/sessions/${sess.id}/wanted`, { wanted });
     $("more").open = false;
+    const here = isCurrent(sess);
     await loadLists();
-    if (wanted === "done") select({ kind: "none" });
+    if (wanted === "done" && here) select({ kind: "none" });
   });
 
-  const rename = () => act(async (sess) => {
+  function endSession(target) {
+    if (confirm("End this session? Its conversation stays on disk, but it will not run again.")) setWanted("done", target);
+  }
+
+  const rename = (target) => act(async () => {
+    const sess = target || session();
     $("more").open = false;
     const title = prompt("Name this thread:", sess.title || "");
     if (title === null) return;
-    sess.title = (await call("POST", `/v1/sessions/${sess.id}/title`, { title })).title;
+    const named = (await call("POST", `/v1/sessions/${sess.id}/title`, { title })).title;
+    for (const s of [sess, S.sessions.find((x) => x.id === sess.id)]) if (s) s.title = named;
   });
+
+  // threadItems are a sidebar session row's own entries (its right-click
+  // menu, above its repo's), by the rules the header's ⋯ shows them by
+  // (drawHead), each acting on that session, not the one on screen.
+  function threadItems(sess) {
+    const live = !!sess && sess.state !== "done";
+    const agent = !!sess && sess.kind === "agent";
+    const leads = live && !!sess.threadId && sess.role === "lead";
+    const closeAsk = "Close this thread? Its helpers are stood down. Work that is not merged stays on its branch.";
+    return [
+      [leads, "Merge thread", () => threadAct("merge", undefined, undefined, sess)],
+      [leads, "Close thread", () => threadAct("end", undefined, closeAsk, sess)],
+      [live && !agent, "Restart", () => restartFromMenu(sess)],
+      [live && !agent, "Start over", () => startOver(sess)],
+      [!!sess && sess.kind !== "lead" && !agent, "Rename", () => rename(sess)],
+      [live, "Put to sleep", () => setWanted("asleep", sess)],
+      [live, "End this session", () => endSession(sess)],
+    ].filter(([on]) => on).map(([, label, fn]) => [label, fn]);
+  }
 
   // maybeActed tells the daemon a human has seen a finished turn: the picked
   // session's claim is retired everywhere once it has been on screen.
@@ -1311,16 +1353,16 @@
     $("sdk").onchange = (e) => pickSDK(e.target.value);
     $("model").onchange = (e) => pickModel(e.target.value);
     $("advisor").onchange = (e) => pickAdvisor(e.target.value);
-    $("restart-now").onclick = restartNow;
-    $("restart-later").onclick = restartNow;
-    $("loadout-restart").onclick = restartNow;
+    $("restart-now").onclick = () => restartNow();
+    $("restart-later").onclick = () => restartNow();
+    $("loadout-restart").onclick = () => restartNow();
     $("later").onclick = () => { const sess = session(); if (sess) S.later.add(sess.id); drawAll(); };
     $("stop").onclick = () => act((sess) => call("POST", `/v1/sessions/${sess.id}/abort`));
     $("sleep").onclick = () => setWanted("asleep");
-    $("end").onclick = () => { if (confirm("End this session? Its conversation stays on disk, but it will not run again.")) setWanted("done"); };
-    $("rename").onclick = rename;
-    $("start-over").onclick = startOver;
-    $("restart").onclick = restartFromMenu;
+    $("end").onclick = () => endSession();
+    $("rename").onclick = () => rename();
+    $("start-over").onclick = () => startOver();
+    $("restart").onclick = () => restartFromMenu();
     $("merge-thread").onclick = () => threadAct("merge");
     $("end-thread").onclick = () => threadAct("end", undefined, "Close this thread? Its helpers are stood down. Work that is not merged stays on its branch.");
     $("stop-merge").onclick = () => threadAct("stop-merge", undefined, "Stop this merge? Its checks are ended. A repo that already landed stays landed.");
