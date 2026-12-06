@@ -70,6 +70,14 @@ func TestRunFor_ResolvesDefaultAndExplicitSDK(t *testing.T) {
 	if err != nil || RunOf(switched) != AgyHardRun {
 		t.Fatalf("EditSDK on failed part = %+v %v, want AgyHardRun", switched, err)
 	}
+	cleared, err := EditSDK(store.Task{ID: 1, Status: Waiting}, pinnedAgy, "")
+	if err != nil || cleared.SDK != "" || RunOf(cleared) != HardRun {
+		t.Fatalf("EditSDK clearing antigravity hard part = %+v %v, want HardRun", cleared, err)
+	}
+	backClaude, err := EditSDK(store.Task{ID: 1, Status: Waiting}, WithRunSDK(store.Part{ID: 3}, false, store.SDKAntigravity), store.SDKClaude)
+	if err != nil || backClaude.SDK != store.SDKClaude || backClaude.Model != NormalRun.Model || backClaude.Effort != NormalRun.Effort {
+		t.Fatalf("EditSDK switching antigravity normal to claude = %+v %v", backClaude, err)
+	}
 	if _, err := EditSDK(store.Task{ID: 1, Status: Running}, store.Part{ID: 2, Status: Running}, store.SDKAntigravity); err == nil {
 		t.Fatal("EditSDK allowed changing a running part")
 	}

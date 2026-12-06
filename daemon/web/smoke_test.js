@@ -546,8 +546,44 @@ async function taskPartChecks(r, box, on, setReply) {
   check("a part with no model says nothing about one",
     box.innerHTML.includes('data-part="6"') && box.innerHTML.split("this part starts with").length === 2, box.innerHTML.slice(0, 1200));
   check("an editable part offers the Builder SDK picker", box.innerHTML.includes('data-act="partsdk"'), box.innerHTML.slice(0, 1200));
+  await taskPartSDKChecks(r, box, on, setReply);
   await taskSessionChecks(r, box, on, setReply);
   await taskAfterChecks(r, box, on, setReply);
+}
+
+async function taskPartSDKChecks(r, box, on, setReply) {
+  const prevFetch = r.ctx.fetch;
+  const patches = [];
+  let failPatch = false;
+  r.ctx.fetch = async (url, opts) => {
+    if (opts && opts.method === "PATCH") {
+      patches.push([url, opts.body]);
+      if (failPatch) return { ok: false, status: 409, json: async () => ({ error: "Antigravity (agy) is not installed on this host" }) };
+      return { ok: true, status: 200, json: async () => ({}) };
+    }
+    return prevFetch(url, opts);
+  };
+  const target = {
+    dataset: { act: "partsdk" }, value: "antigravity",
+    closest: (sel) => (sel === ".tq-task" ? { dataset: { id: "2" } } : sel === "[data-part]" ? { dataset: { part: "5" } } : null),
+  };
+  on.change({ target });
+  await settle();
+  check("picking a part's SDK sends PATCH to that part",
+    patches.some(([u, b]) => u.startsWith("/v1/tasks/2/parts/5?") && JSON.parse(b).sdk === "antigravity"), JSON.stringify(patches));
+  failPatch = true;
+  target.value = "antigravity";
+  on.change({ target });
+  await settle();
+  check("a rejected part SDK PATCH reverts the select to the stored SDK", target.value === "", target.value);
+  r.ctx.fetch = prevFetch;
+  setReply({ tasks: [{ id: 2, title: "y", status: "needs_you", windowId: "win-a", moves: [], parts: [
+    { id: 5, repo: "app", status: "running", plan: "p", busName: "app-task-2" },
+    { id: 6, repo: "api", status: "failed", plan: "p", busName: "api-task-2", retryable: true }] }], counts: {} });
+  r.ctx.onFirehose({ data: JSON.stringify({ t: "tasks-changed" }) });
+  await settle();
+  check("non-editable task shows SDK picker only on retryable failed part",
+    box.innerHTML.split('data-act="partsdk"').length === 2, box.innerHTML.slice(0, 1500));
 }
 
 // "Open session" on a part: a builder that is a session of its own opens

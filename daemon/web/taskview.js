@@ -301,7 +301,7 @@
         if (kind === "slots" || kind === "priority") setNumber(kind, Number(e.target.value));
         if (kind === "partsdk") {
           const el = e.target.closest(".tq-task"), part = e.target.closest("[data-part]");
-          if (el && part) send(`/${Number(el.dataset.id)}/parts/${Number(part.dataset.part)}`, "PATCH", { sdk: e.target.value });
+          if (el && part) setPartSDK(Number(el.dataset.id), Number(part.dataset.part), e.target);
         }
       });
       // A report's <details> keeps its open state across redraws. toggle
@@ -312,6 +312,15 @@
         if (e.target.open) q.reports.add(id); else q.reports.delete(id);
       }, true);
       b.addEventListener("focusout", () => setTimeout(() => { if (q.pending) render(); }, 0));
+    }
+
+    async function setPartSDK(taskId, partId, select) {
+      const t = q.tasks.find((x) => x.id === taskId);
+      const p = t && (t.parts || []).find((x) => x.id === partId);
+      const prev = (p && p.sdk) || "";
+      if (!await send(`/${taskId}/parts/${partId}`, "PATCH", { sdk: select.value })) {
+        select.value = prev;
+      }
     }
 
     function onInput(e) {

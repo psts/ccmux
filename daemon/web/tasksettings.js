@@ -71,16 +71,31 @@
       : "Waiting and new tasks with no SDK of their own start on Claude (Opus / Fable). Switch to Antigravity when Claude is rate-limited.";
   }
 
+  async function readHostSDKs(kr) {
+    hostSDKs = null;
+    if (!kr) { console.warn("settings: /v1/sdks request failed"); return false; }
+    if (!kr.ok) { console.warn(`settings: /v1/sdks returned HTTP ${kr.status}`); return false; }
+    try {
+      hostSDKs = (await kr.json()).sdks || null;
+      return true;
+    } catch (e) {
+      console.warn("settings: /v1/sdks returned invalid JSON:", e);
+      return false;
+    }
+  }
+
   async function load() {
     try {
       const [sr, kr] = await Promise.all([fetch("/v1/settings"), fetch("/v1/sdks").catch(() => null)]);
       if (!sr.ok) throw new Error((await sr.json().catch(() => ({}))).error || `HTTP ${sr.status}`);
-      if (kr && kr.ok) hostSDKs = ((await kr.json().catch(() => ({}))).sdks) || null;
+      const sdksOk = await readHostSDKs(kr);
       const data = await sr.json();
       drawCap(data.taskSlotsTotal);
       note.textContent = "On top of each window's own number (its Tasks header). A task starts only where both have room.";
-      drawSDK(data.taskBuilderSdk || "claude");
-      sdkNote.textContent = sdkHint(data.taskBuilderSdk || "claude");
+      drawSDK(data.taskBuilderSdk);
+      sdkNote.textContent = !data.taskBuilderSdk
+        ? "This daemon did not report a default builder SDK."
+        : sdkHint(data.taskBuilderSdk) + (sdksOk ? "" : " (Host SDK list could not be read.)");
     } catch (e) {
       drawCap(undefined);
       drawSDK(undefined);
@@ -111,9 +126,10 @@
         method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ taskBuilderSdk: sdk }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
-      const next = (await r.json()).taskBuilderSdk || sdk;
-      drawSDK(next);
-      sdkNote.textContent = sdkHint(next);
+      const saved = (await r.json()).taskBuilderSdk;
+      if (!saved) throw new Error("daemon did not confirm taskBuilderSdk");
+      drawSDK(saved);
+      sdkNote.textContent = sdkHint(saved);
     } catch (e) {
       await load();
       sdkNote.textContent = "Couldn't save: " + e.message;

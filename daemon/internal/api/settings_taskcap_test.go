@@ -160,3 +160,49 @@ func TestSettings_TaskBuilderSDK(t *testing.T) {
 		t.Fatalf("put back to claude left %q", readTaskSDK(t, s))
 	}
 }
+
+type brokenTaskSDK struct{ store.Store }
+
+func (b brokenTaskSDK) GetSetting(key string) (string, error) {
+	if key == "task_builder_sdk" {
+		return "", errors.New("database is locked")
+	}
+	return b.Store.GetSetting(key)
+}
+
+func TestSettings_AnUnreadableTaskBuilderSDKIsAnError(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	serverOn := func(s store.Store) *Server {
+		mgr := manager.New(context.Background(), &tmux.Server{Socket: "unused"}, s)
+		mgr.Harnesses = harness.New(st)
+		return &Server{mgr: mgr}
+	}
+	get := func(s *Server) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.getSettings(rec, httptest.NewRequest("GET", "/v1/settings", nil))
+		return rec
+	}
+
+	broken := serverOn(brokenTaskSDK{Store: st})
+	if sdk, err := broken.mgr.TaskBuilderSDK(); err == nil {
+		t.Fatalf("unreadable builder sdk read as %q with no error", sdk)
+	}
+	if rec := get(broken); rec.Code != 503 || strings.Contains(rec.Body.String(), "taskBuilderSdk") {
+		t.Fatalf("settings with unreadable builder sdk = %d %s, want 503 and no sdk", rec.Code, rec.Body)
+	}
+
+	if err := st.SetSetting("task_builder_sdk", "bogus"); err != nil {
+		t.Fatal(err)
+	}
+	garbled := serverOn(st)
+	if sdk, err := garbled.mgr.TaskBuilderSDK(); err == nil || !strings.Contains(err.Error(), "bogus") {
+		t.Fatalf("garbled builder sdk read as %q %v, want error naming it", sdk, err)
+	}
+	if rec := get(garbled); rec.Code != 503 {
+		t.Fatalf("settings with garbled builder sdk = %d, want 503", rec.Code)
+	}
+}

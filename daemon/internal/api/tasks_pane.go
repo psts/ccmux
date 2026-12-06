@@ -110,10 +110,10 @@ func (a *afterList) UnmarshalJSON(b []byte) error {
 // partReq is one other repo's part of a feature being filed, hard to
 // build or not (paneTaskReq.Hard).
 type partReq struct {
-	Repo string `json:"repo"`
-	Plan string `json:"plan"`
-	Hard bool   `json:"hard"`
-	SDK  string `json:"sdk"`
+	Repo string  `json:"repo"`
+	Plan string  `json:"plan"`
+	Hard bool    `json:"hard"`
+	SDK  *string `json:"sdk"`
 }
 
 // taskFiler is who is asking: the repo, the session name stamped on what
@@ -172,21 +172,29 @@ func (s *Server) taskFilerOfPane(paneID string) (taskFiler, int, string) {
 	if err != nil {
 		return taskFiler{}, http.StatusInternalServerError, "reading this session's window: " + err.Error()
 	}
-	return taskFiler{repo: ws.RepoPath, session: ws.Name, pane: paneID, window: window, sdk: s.filingSDK(paneID)}, 0, ""
+	sdk, err := s.filingSDK(paneID)
+	if err != nil {
+		return taskFiler{}, http.StatusInternalServerError, "reading this session's sdk: " + err.Error()
+	}
+	return taskFiler{repo: ws.RepoPath, session: ws.Name, pane: paneID, window: window, sdk: sdk}, 0, ""
 }
 
 // filingSDK returns store.SDKAntigravity when paneID belongs to an Antigravity
 // runner session, or "" otherwise (so Claude sessions follow Settings -> Tasks).
-func (s *Server) filingSDK(paneID string) string {
+// A database error is returned rather than silently defaulting to Claude.
+func (s *Server) filingSDK(paneID string) (string, error) {
 	info, ok := s.mgr.RunnerPane(paneID)
 	if !ok || s.runnerRows == nil {
-		return ""
+		return "", nil
 	}
 	sess, err := s.runnerRows.RunnerSession(info.SessionID)
-	if err != nil || sess == nil || sess.SDKName() != store.SDKAntigravity {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return store.SDKAntigravity
+	if sess == nil || sess.SDKName() != store.SDKAntigravity {
+		return "", nil
+	}
+	return store.SDKAntigravity, nil
 }
 
 // checkPartSDK validates an explicit part SDK ("" is valid: follow Settings).
@@ -329,7 +337,7 @@ func (s *Server) filedStandsHelpersDown(paneID string, id int64) {
 func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, int, error) {
 	var out []store.Part
 	seen := map[string]bool{}
-	add := func(repo, plan string, hard bool, rawSDK string) (int, error) {
+	add := func(repo, plan string, hard bool, rawSDK *string) (int, error) {
 		name := filepath.Base(repo)
 		if seen[repo] {
 			return http.StatusBadRequest, fmt.Errorf("%s has two parts; give each repo one plan", name)
@@ -345,7 +353,7 @@ func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, int,
 		out = append(out, taskq.WithRunSDK(store.Part{RepoPath: repo, Plan: plan}, hard, sdk))
 		return 0, nil
 	}
-	if status, err := add(who.repo, req.Plan, deref(req.Hard), deref(req.SDK)); err != nil {
+	if status, err := add(who.repo, req.Plan, deref(req.Hard), req.SDK); err != nil {
 		return nil, status, err
 	}
 	if len(req.Parts) == 0 {
@@ -364,10 +372,12 @@ func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, int,
 	return out, 0, nil
 }
 
-func (s *Server) resolvePartSDK(explicit, fallback string) (string, int, error) {
-	raw := strings.TrimSpace(explicit)
-	if raw == "" {
-		raw = fallback
+// resolvePartSDK picks explicit when provided (including explicit "", meaning
+// follow Settings -> Tasks) and falls back to who.sdk only when omitted (nil).
+func (s *Server) resolvePartSDK(explicit *string, fallback string) (string, int, error) {
+	raw := fallback
+	if explicit != nil {
+		raw = *explicit
 	}
 	return s.checkPartSDK(raw)
 }

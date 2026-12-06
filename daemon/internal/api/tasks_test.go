@@ -763,6 +763,18 @@ func TestStartTaskRunner_ReadsTheCapAcrossWindows(t *testing.T) {
 	if n, err := s.taskRunner.TotalSlots(); n != 2 || err != nil {
 		t.Fatalf("after the cap is set to 2 the runner reads %d %v", n, err)
 	}
+	if s.taskRunner.BuilderSDK == nil {
+		t.Fatal("the started runner reads no builder sdk")
+	}
+	if sdk, err := s.taskRunner.BuilderSDK(); sdk != store.SDKClaude || err != nil {
+		t.Fatalf("default builder sdk = %q %v, want claude", sdk, err)
+	}
+	if err := s.mgr.SetTaskBuilderSDK(store.SDKAntigravity); err != nil {
+		t.Fatal(err)
+	}
+	if sdk, err := s.taskRunner.BuilderSDK(); sdk != store.SDKAntigravity || err != nil {
+		t.Fatalf("after setting antigravity the runner reads %q %v", sdk, err)
+	}
 }
 
 // runningWorker starts task id's only part in pane, the way the runner
@@ -832,13 +844,96 @@ func TestTasks_ForYouMark(t *testing.T) {
 	}
 }
 
+func strp(s string) *string { return &s }
+
+func TestTasks_FilingSDKDetection(t *testing.T) {
+	s := taskServer(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "sessions.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	s.runnerRows = st
+	repoDir := filepath.Join(t.TempDir(), "app")
+	if err := os.MkdirAll(filepath.Join(repoDir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ws, err := s.mgr.CreateAgentHome("app", "tester", "w1", "", repoDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mgr.SeedWindowMembership(ws.ID, "w1"); err != nil {
+		t.Fatal(err)
+	}
+
+	agySess := store.RunnerSession{ID: "s-agy", PaneID: "pane-agy", WorkspaceID: ws.ID, Name: "app-agy", Cwd: repoDir, Wanted: store.SessionRunning, SDK: store.SDKAntigravity}
+	claudeSess := store.RunnerSession{ID: "s-cl", PaneID: "pane-cl", WorkspaceID: ws.ID, Name: "app-cl", Cwd: repoDir, Wanted: store.SessionRunning, SDK: store.SDKClaude}
+	for _, sess := range []store.RunnerSession{agySess, claudeSess} {
+		if err := st.AddRunnerSession(sess); err != nil {
+			t.Fatal(err)
+		}
+		s.mgr.SyncRunnerPane(sess)
+	}
+
+	whoAgy, status, msg := s.taskFilerOfPane("pane-agy")
+	if msg != "" || status != 0 || whoAgy.sdk != store.SDKAntigravity {
+		t.Fatalf("antigravity pane filer = %+v (%d %q)", whoAgy, status, msg)
+	}
+	whoCl, status, msg := s.taskFilerOfPane("pane-cl")
+	if msg != "" || status != 0 || whoCl.sdk != "" {
+		t.Fatalf("claude pane filer = %+v (%d %q), want empty sdk", whoCl, status, msg)
+	}
+	if sdk, err := s.filingSDK("non-runner-pane"); err != nil || sdk != "" {
+		t.Fatalf("non-runner pane sdk = %q %v, want empty", sdk, err)
+	}
+	s.runnerRows = unreadableRows{runnerRows: st, broken: map[string]bool{"s-agy": true}}
+	if _, status, msg := s.taskFilerOfPane("pane-agy"); status != 500 || !strings.Contains(msg, "sdk") {
+		t.Fatalf("broken runnerRows = %d %q, want 500", status, msg)
+	}
+}
+
 func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	s := taskServer(t)
+	root := t.TempDir()
+	appDir, backendDir := filepath.Join(root, "app"), filepath.Join(root, "backend")
+	for _, d := range []string{appDir, backendDir} {
+		if err := os.MkdirAll(filepath.Join(d, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	appWS, err := s.mgr.CreateAgentHome("app", "tester", "w1", "", appDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backendWS, err := s.mgr.CreateAgentHome("backend", "tester", "w1", "", backendDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{appWS.ID, backendWS.ID} {
+		if err := s.mgr.SeedWindowMembership(id, "w1"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.mgr.SyncRunnerPane(store.RunnerSession{ID: "s-app", PaneID: "pane-app", WorkspaceID: appWS.ID, Name: "app", Cwd: appDir, Wanted: store.SessionRunning, SDK: store.SDKAntigravity})
+	filerApp := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1"}
+	agyFiler := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1", sdk: store.SDKAntigravity}
+
+	// Refusal when Antigravity is unavailable on the host (409) and unknown SDK (400).
+	if _, status, _ := s.applyPaneTask(agyFiler, paneTaskReq{Action: "file", Title: "no agy", Plan: "p"}); status != 409 {
+		t.Fatalf("filing from antigravity when unavailable = %d, want 409", status)
+	}
+	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "bad sdk", Plan: "p", SDK: strp("bogus")}); status != 400 {
+		t.Fatalf("filing with unknown sdk = %d, want 400", status)
+	}
+
 	s.SetSDKCatalog(stubSDKCatalog{agy: true})
-	agyFiler := appRepo
-	agyFiler.sdk = store.SDKAntigravity
 	call(t, s, agyFiler, paneTaskReq{Action: "file", Title: "from agy", Plan: "p"})
-	call(t, s, appRepo, paneTaskReq{Action: "file", Title: "from claude", Plan: "p", Hard: boolp(true)})
+	call(t, s, filerApp, paneTaskReq{Action: "file", Title: "from claude", Plan: "p", Hard: boolp(true)})
+	// Explicit sdk: "" and sdk: "claude" from an Antigravity filer override who.sdk.
+	call(t, s, agyFiler, paneTaskReq{
+		Action: "file", Title: "explicit overrides", Plan: "p", SDK: strp(""),
+		Parts: []partReq{{Repo: "backend", Plan: "bp", Hard: true, SDK: strp(store.SDKClaude)}},
+	})
 	got := tasksOf(t, s).Tasks
 	if p := got[0].Parts[0]; p.SDK != store.SDKAntigravity || p.Model != taskq.AgyNormalRun.Model {
 		t.Fatalf("filed from antigravity = %+v", p.Part)
@@ -846,12 +941,22 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	if p := got[1].Parts[0]; p.SDK != "" || p.Model != taskq.HardRun.Model {
 		t.Fatalf("filed from claude = %+v", p.Part)
 	}
-	agy := store.SDKAntigravity
-	call(t, s, appRepo, paneTaskReq{Action: "edit", ID: 2, SDK: &agy})
+	if p0, p1 := got[2].Parts[0], got[2].Parts[1]; p0.SDK != "" || p0.Model != taskq.NormalRun.Model || p1.SDK != store.SDKClaude || p1.Model != taskq.HardRun.Model {
+		t.Fatalf("explicit overrides from agy filer = %+v / %+v", p0.Part, p1.Part)
+	}
+	call(t, s, filerApp, paneTaskReq{Action: "edit", ID: 2, SDK: strp(store.SDKAntigravity)})
 	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.SDK != store.SDKAntigravity || p.Model != taskq.AgyHardRun.Model || p.Effort != taskq.AgyHardRun.Effort {
 		t.Fatalf("after tool edit sdk = %+v", p.Part)
 	}
-	// Switching SDK + retrying a failed part in one PATCH saves the new SDK.
+	// Clearing back to "" preserves HardRun.
+	call(t, s, filerApp, paneTaskReq{Action: "edit", ID: 2, SDK: strp("")})
+	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.SDK != "" || p.Model != taskq.HardRun.Model || p.Effort != taskq.HardRun.Effort {
+		t.Fatalf("after clearing sdk back to default = %+v", p.Part)
+	}
+	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "edit", ID: 2, SDK: strp("bogus")}); status != 400 {
+		t.Fatalf("edit with unknown sdk = %d, want 400", status)
+	}
+	// Refused sdk+retry leaves the failed part untouched; valid sdk+retry saves both.
 	tk, _ := s.tasks.Task(2)
 	tk.Status = taskq.NeedsYou
 	s.tasks.SaveTask(*tk)
@@ -861,6 +966,14 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 			p.Status = taskq.Failed
 			p.SDK, p.Model, p.Effort = "", taskq.HardRun.Model, taskq.HardRun.Effort
 			s.tasks.SavePart(p)
+			s.SetSDKCatalog(stubSDKCatalog{agy: false})
+			if rec := do(t, s, "PATCH", fmt.Sprintf("/v1/tasks/2/parts/%d", p.ID), `{"sdk":"antigravity","retry":true}`); rec.Code != 409 {
+				t.Fatalf("unavailable sdk+retry = %d, want 409", rec.Code)
+			}
+			if cur := tasksOf(t, s).Tasks[1].Parts[0]; cur.Status != taskq.Failed || cur.SDK != "" {
+				t.Fatalf("failed sdk+retry mutated part: %+v", cur.Part)
+			}
+			s.SetSDKCatalog(stubSDKCatalog{agy: true})
 			rec := do(t, s, "PATCH", fmt.Sprintf("/v1/tasks/2/parts/%d", p.ID), `{"sdk":"antigravity","retry":true}`)
 			if rec.Code != 200 {
 				t.Fatalf("patch sdk+retry = %d %s", rec.Code, rec.Body)
