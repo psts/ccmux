@@ -198,8 +198,8 @@
     const wanted = normalizeSDK(session && session.sdk);
     const available = Array.isArray(sdks) && sdks.length
       ? sdks.filter((s) => s.available || s.id === wanted).map((s) => ({ value: s.id, label: s.name || sdkLabel(s.id) }))
-      : SDKS.slice();
-    const options = available.length ? available : SDKS.slice();
+      : [{ value: wanted, label: sdkLabel(wanted) }];
+    const options = available.length ? available : [{ value: wanted, label: sdkLabel(wanted) }];
     const spoke = !!info && !!(info.runtime || info.model || info.claudeCode);
     const running = spoke ? normalizeSDK(info.runtime) : null;
     const pending = !!running && running !== wanted;

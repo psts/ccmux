@@ -48,8 +48,10 @@ func offlineMessagesForSDK(ctx context.Context, root, agy string, paths runner.P
 		return json.RawMessage("[]"), nil
 	}
 	stateFile := paths.StateFile(conv)
-	if _, err := os.Stat(paths.WalledStateFile(sess.ID)); err == nil {
-		stateFile = paths.WalledStateFile(sess.ID)
+	if _, err := os.Stat(stateFile); err != nil {
+		if _, werr := os.Stat(paths.WalledStateFile(sess.ID)); werr == nil {
+			stateFile = paths.WalledStateFile(sess.ID)
+		}
 	}
 	return agent.AgyOfflineMessages(ctx, root, agy, sess.Cwd, conv, "--state", stateFile, "--media", mediaDir)
 }

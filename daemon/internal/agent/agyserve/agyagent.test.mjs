@@ -107,3 +107,49 @@ test("AgyAgent opens ACP session, persists acpSessionId, streams prompt, and han
   await assert.rejects(agent.rewind("x", false), /rewind is not supported/);
   await agent.shutdown();
 });
+
+test("AgyAgent preserves open turn on shutdown and enforces fences even in acceptEdits/auto mode", async () => {
+  const files = {};
+  const signals = [];
+  let resolvePrompt = null;
+  const stub = makeStubACP();
+  stub.acp.prompt = async () => new Promise((r) => { resolvePrompt = r; });
+  stub.acp.close = () => { if (resolvePrompt) resolvePrompt = null; };
+
+  const o = parseAgyArgs([
+    "--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-fence",
+    "--agy", "/usr/bin/agy", "--permission-mode", "auto", "--keep-out-files", "/repo",
+  ]);
+  const agent = new AgyAgent(o, {
+    cwd: "/wt",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async (url, req) => { signals.push(JSON.parse(req.body).state); return { ok: true, json: async () => ({}) }; },
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+
+  await agent.preload();
+  // With a fence active, ACP must stay in "default" mode (not "accept-edits").
+  const modeCall = stub.acp.calls.find((c) => c[0] === "setMode");
+  assert.equal(modeCall[2], "default");
+
+  // A write into /repo (outside /wt) must be denied even in auto mode.
+  const denied = await stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t2", kind: "edit", title: "Edit /repo/a.go", rawInput: { path: "/repo/a.go" } },
+    options: [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  assert.deepEqual(denied, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+  // Shutdown mid-turn must keep open turn in state and signal "stopped", not "idle".
+  agent.prompt("long work", "inbox-open");
+  await new Promise((r) => setTimeout(r, 20));
+  await agent.shutdown();
+  assert.equal(agent.state.open.length, 1);
+  assert.equal(signals[signals.length - 1], "stopped");
+  assert.ok(!signals.includes("idle"));
+});

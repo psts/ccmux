@@ -108,6 +108,19 @@ export function buildAcpMcpServers({ loadout, pluginDirs = [], peersCommand, own
   return [...byName.values()];
 }
 
+function entryKind(fs, parent, entry) {
+  if (entry.isDirectory()) return "dir";
+  if (entry.isFile()) return "file";
+  if (entry.isSymbolicLink && entry.isSymbolicLink() && fs.stat) {
+    try {
+      const st = fs.stat(join(parent, entry.name));
+      if (st.isDirectory()) return "dir";
+      if (st.isFile()) return "file";
+    } catch {}
+  }
+  return "";
+}
+
 // copyTree recursively copies a skill directory as real files/folders (not
 // symlinks, because agy acp's --add-dir scanner skips symlinked skill folders).
 function copyTree(fs, src, dst) {
@@ -115,8 +128,9 @@ function copyTree(fs, src, dst) {
   for (const entry of fs.readdir(src)) {
     const s = join(src, entry.name);
     const d = join(dst, entry.name);
-    if (entry.isDirectory()) copyTree(fs, s, d);
-    else if (entry.isFile()) fs.writeFile(d, fs.readBytes(s));
+    const kind = entryKind(fs, src, entry);
+    if (kind === "dir") copyTree(fs, s, d);
+    else if (kind === "file") fs.writeFile(d, fs.readBytes(s));
   }
 }
 
@@ -146,7 +160,7 @@ export function materializeLoadoutDir(outDir, pluginDirs, fs, log = () => {}) {
       if (fs.exists(skillsSrc)) {
         fs.mkdir(skillsDst);
         for (const ent of fs.readdir(skillsSrc)) {
-          if (!ent.isDirectory()) continue;
+          if (entryKind(fs, skillsSrc, ent) !== "dir") continue;
           const srcSkill = join(skillsSrc, ent.name);
           if (!fs.exists(join(srcSkill, "SKILL.md"))) continue;
           copyTree(fs, srcSkill, join(skillsDst, ent.name));
@@ -157,7 +171,7 @@ export function materializeLoadoutDir(outDir, pluginDirs, fs, log = () => {}) {
       if (fs.exists(cmdsSrc)) {
         fs.mkdir(skillsDst);
         for (const ent of fs.readdir(cmdsSrc)) {
-          if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
+          if (entryKind(fs, cmdsSrc, ent) !== "file" || !ent.name.endsWith(".md")) continue;
           const name = basename(ent.name, ".md");
           const dstDir = join(skillsDst, name);
           if (fs.exists(join(dstDir, "SKILL.md"))) continue;
@@ -170,8 +184,9 @@ export function materializeLoadoutDir(outDir, pluginDirs, fs, log = () => {}) {
       if (fs.exists(agentsSrc)) {
         fs.mkdir(agentsDst);
         for (const ent of fs.readdir(agentsSrc)) {
-          if (!ent.isFile() || !ent.name.endsWith(".md")) continue;
+          if (entryKind(fs, agentsSrc, ent) !== "file" || !ent.name.endsWith(".md")) continue;
           fs.writeFile(join(agentsDst, ent.name), fs.readBytes(join(agentsSrc, ent.name)));
+          count++;
         }
       }
     }

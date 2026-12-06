@@ -2,7 +2,7 @@
 // ccmux-agy-serve: runs an Antigravity session over `agy acp` and serves
 // runner.Protocol = 2 on its unix socket so ccmux supervises and streams it
 // identically to claudeserve.
-import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname } from "node:path";
 import { createAgentServer } from "../claudeserve/routes.mjs";
@@ -27,6 +27,7 @@ const bridgeFS = {
   mkdir: (d) => mkdirSync(d, { recursive: true, mode: 0o700 }),
   exists: existsSync,
   readdir: (d) => readdirSync(d, { withFileTypes: true }),
+  stat: statSync,
   rm: (p) => rmSync(p, { recursive: true, force: true }),
 };
 
@@ -57,7 +58,12 @@ async function cmdServe(o) {
   const server = createAgentServer(agent);
   const where = o.socket ? `socket ${o.socket}` : `chat on port ${o.port}`;
   listen(server, o, () => agent.log(`⚙ ${o.agent || "session"} · antigravity · ${where}`));
-  const end = () => agent.shutdown().finally(() => process.exit(0));
+  let ending = false;
+  const end = () => {
+    if (ending) return;
+    ending = true;
+    agent.shutdown().finally(() => process.exit(0));
+  };
   process.on("SIGTERM", end);
   process.on("SIGINT", end);
 }
@@ -87,7 +93,7 @@ async function cmdExport(o) {
   } catch (err) {
     // A brand-new conversation that never started an ACP session has no messages yet.
     if (!/not found|no such/i.test(String(err?.message || ""))) {
-      process.stderr.write(`export ${acpId}: ${err?.message || err}\n`);
+      throw err;
     }
   } finally {
     acp.close();

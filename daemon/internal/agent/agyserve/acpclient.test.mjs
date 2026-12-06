@@ -51,6 +51,13 @@ test("ACPClient correlates requests, notifications, and server requests", async 
   const reply = proc.written.find((m) => m.id === 99);
   assert.equal(reply.result.outcome.optionId, "allow_once");
 
+  // session/cancel must be sent as a JSON-RPC notification (no id).
+  await client.cancel("s1");
+  await new Promise((r) => setTimeout(r, 10));
+  const cancelMsg = proc.written.find((m) => m.method === "session/cancel");
+  assert.ok(cancelMsg);
+  assert.equal("id" in cancelMsg, false);
+
   client.close();
 });
 

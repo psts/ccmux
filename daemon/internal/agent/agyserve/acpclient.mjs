@@ -30,13 +30,17 @@ export class ACPClient {
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.proc = proc;
+    if (proc.stdin) proc.stdin.on("error", () => {});
     const rl = createInterface({ input: proc.stdout, crlfDelay: Infinity });
     rl.on("line", (line) => this.handleLine(line));
     if (proc.stderr) {
       proc.stderr.setEncoding("utf8");
       proc.stderr.on("data", (chunk) => this.onStderr(chunk));
     }
-    proc.on("error", (err) => this.failAll(err));
+    proc.on("error", (err) => {
+      this.proc = null;
+      this.failAll(err);
+    });
     proc.on("exit", (code, signal) => {
       const err = new Error(`agy acp exited (code=${code}, signal=${signal || "none"})`);
       this.proc = null;
@@ -174,8 +178,10 @@ export class ACPClient {
     return this.request("session/prompt", { sessionId, prompt: promptBlocks }, 0);
   }
 
+  // ACP session/cancel is a JSON-RPC notification (no id, no response).
   cancel(sessionId) {
-    return this.request("session/cancel", { sessionId }, 15000);
+    this.notify("session/cancel", { sessionId });
+    return Promise.resolve();
   }
 
   setConfigOption(sessionId, configId, value) {

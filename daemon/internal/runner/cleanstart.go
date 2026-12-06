@@ -44,7 +44,7 @@ func (s *Supervisor) cleanStart(sess *store.RunnerSession, key string) error {
 		}
 	}
 	conv, now := uuid.NewString(), s.millis()
-	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: key, SDK: sess.SDKName()}
+	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: key, SDK: s.runningSDK(*sess)}
 	if err := s.st.StartCleanConversation(sess.ID, left, conv, now); err != nil {
 		return err
 	}
@@ -115,7 +115,7 @@ func runnerDown(err error) bool {
 // does before it delivers the inbox: the message waits for the new
 // conversation rather than going into the old one.
 func (s *Supervisor) restartClean(sess store.RunnerSession) {
-	if err := s.restart(sess); err != nil {
+	if err := s.restartPrepared(sess); err != nil {
 		log.Printf("runner: session %s: clean start did not restart it (%v); restarting it at the next pass", short(sess.ID), err)
 		s.due.Store(sess.ID, struct{}{})
 		s.Kick()

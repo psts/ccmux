@@ -35,18 +35,24 @@ function askID() {
 
 // mapToolForFence maps Antigravity tool names onto the Claude names that
 // readonly.mjs and walls.mjs inspect so the exact same fences hold.
-function mapToolForFence(name, input) {
+function mapToolForFence(name, input, tc) {
   const raw = input && typeof input === "object" ? { ...input } : {};
-  if (raw.TargetFile && !raw.file_path) raw.file_path = raw.TargetFile;
-  if (raw.Path && !raw.file_path) raw.file_path = raw.Path;
-  if (raw.AbsolutePath && !raw.file_path) raw.file_path = raw.AbsolutePath;
+  const locPath = Array.isArray(tc?.locations) && tc.locations[0] && tc.locations[0].path;
+  if (!raw.file_path) raw.file_path = raw.TargetFile || raw.Path || raw.AbsolutePath || raw.path || locPath || "";
   if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
   const lower = String(name || "").toLowerCase();
   if (lower === "run_command" || lower === "bash") return { name: "Bash", input: raw };
-  if (lower === "edit_file" || lower === "replace_file_content" || lower === "multi_replace_file_content") return { name: "Edit", input: raw };
-  if (lower === "write_file" || lower === "create_file" || lower === "write_to_file") return { name: "Write", input: raw };
+  if (lower === "edit_file" || lower === "replace_file_content" || lower === "multi_replace_file_content" || tc?.kind === "edit") return { name: "Edit", input: raw };
+  if (lower === "write_file" || lower === "create_file" || lower === "write_to_file" || tc?.kind === "delete" || tc?.kind === "move") return { name: "Write", input: raw };
   if (lower === "read_file" || lower === "view_file") return { name: "Read", input: raw };
   return { name, input: raw };
+}
+
+function isPeersTool(tool, tc) {
+  const name = String(tool || "").toLowerCase();
+  const title = String(tc?.title || "").toLowerCase();
+  const srv = String(tc?.serverName || tc?.rawInput?.server_name || "").toLowerCase();
+  return srv === "claude-peers" || name.startsWith("mcp__claude-peers") || name.startsWith("claude-peers") || title.startsWith("claude-peers");
 }
 
 export class AgyAgent {
@@ -81,6 +87,8 @@ export class AgyAgent {
     this.rewound = false;
     this.shells = 0;
     this.autoApprove = o.permissionMode === "auto";
+    this.acceptEditsMode = o.permissionMode === "acceptEdits";
+    this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
     this.paneToken = deps.env.CCMUX_PANE_TOKEN || "";
@@ -248,9 +256,11 @@ export class AgyAgent {
           cwd: this.cwd,
           mcpServers,
           ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
+          ...(appendText ? { _meta: { antigravity: { systemPrompt: { append: appendText } } } } : {}),
         });
       } catch (err) {
         this.log(`! could not load previous Antigravity session ${this.acpSessionId.slice(0, 8)} (${err.message}); opening a new one`);
+        this.transcript = new ACPTranscript(this.sid, undefined, this.media);
         this.acpSessionId = "";
       }
     }
@@ -306,10 +316,12 @@ export class AgyAgent {
       }
     }
     if (this.o.permissionMode) {
-      const targetMode = ccmuxToAcpMode(this.o.permissionMode);
+      const targetMode = this.hasFence && (this.o.permissionMode === "acceptEdits" || this.o.permissionMode === "auto")
+        ? "default"
+        : ccmuxToAcpMode(this.o.permissionMode);
       try {
         await this.acp.setMode(this.acpSessionId, targetMode);
-        this.learn({ permissionMode: this.o.permissionMode === "auto" ? "auto" : acpToCcmuxMode(targetMode) });
+        this.learn({ permissionMode: this.o.permissionMode });
       } catch (err) {
         this.log(`! could not set mode ${targetMode}: ${err.message}`);
       }
@@ -338,7 +350,7 @@ export class AgyAgent {
 
   async handlePermissionRequest(params) {
     const tc = params?.toolCall || {};
-    const mapped = mapToolForFence(toolNameOf(tc), tc.rawInput);
+    const mapped = mapToolForFence(toolNameOf(tc), tc.rawInput, tc);
     const card = permissionFromACP(askID(), this.sid, params);
 
     // Attached media files are always readable without a card.
@@ -363,7 +375,8 @@ export class AgyAgent {
       this.log(`walls: ${mapped.name} refused: ${wall.deny}`);
       return card.resolveReply("reject");
     }
-    if (wall === "allow" || this.autoApprove) {
+    const isEdit = mapped.name === "Edit" || mapped.name === "Write";
+    if (wall === "allow" || this.autoApprove || (this.acceptEditsMode && isEdit) || (this.o.peersCommand && isPeersTool(card.request.permission, tc))) {
       return card.resolveReply("once");
     }
 
@@ -545,13 +558,13 @@ export class AgyAgent {
     const started = Date.now();
     try {
       await this.ensureReady();
+      if (this.stopping) return;
       if (this.state.markDelivered([item.uuid])) this.persist();
+      this.queued.delete(item.uuid);
       const res = await this.acp.prompt(this.acpSessionId, item.blocks);
+      if (this.stopping) return;
       this.transcript.endAssistantTurn();
-      if (this.turns) {
-        this.turns.completed(item.uuid);
-        this.turns.result();
-      }
+      if (this.turns) this.turns.completed(item.uuid);
       const usage = res?.usage || {};
       this.result = {
         ...(this.result || {}),
@@ -573,12 +586,12 @@ export class AgyAgent {
       this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
       this.setBusy(this.promptQueue.length > 0);
     } catch (err) {
+      if (this.stopping) return;
       const text = err && err.message ? err.message : String(err);
       const cancelled = this.interrupting;
       this.interrupting = false;
       if (this.turns) {
         this.turns.completed(item.uuid);
-        this.turns.result();
         this.persist();
       }
       if (!cancelled) {
@@ -597,7 +610,7 @@ export class AgyAgent {
   async interrupt() {
     if (!this.busy || !this.acp || !this.acpSessionId) return;
     this.interrupting = true;
-    for (const [id] of this.permissions) this.replyPermission(id, "reject");
+    for (const [id] of this.permissions) this.replyPermission(id, "cancel");
     for (const [id] of this.questions) this.rejectQuestion(id);
     try {
       await this.acp.cancel(this.acpSessionId);
@@ -612,7 +625,9 @@ export class AgyAgent {
     if (!MODES.includes(mode)) throw refusal(`not a mode to switch to: ${mode}`);
     await this.ensureReady();
     this.autoApprove = mode === "auto";
-    await this.acp.setMode(this.acpSessionId, ccmuxToAcpMode(mode));
+    this.acceptEditsMode = mode === "acceptEdits";
+    const acpMode = this.hasFence && (mode === "acceptEdits" || mode === "auto") ? "default" : ccmuxToAcpMode(mode);
+    await this.acp.setMode(this.acpSessionId, acpMode);
     this.learn({ permissionMode: mode });
   }
 
@@ -620,7 +635,12 @@ export class AgyAgent {
     if (!this.turns) throw refusal("only a session runner changes its effort");
     if (!EFFORTS.includes(level)) throw refusal(`not an effort to switch to: ${level}`);
     await this.ensureReady();
-    const target = level || "high";
+    const cur = (this.info.models || []).find((m) => m.value === this.info.model || m.model === this.info.model);
+    const supported = cur && Array.isArray(cur.efforts) ? cur.efforts : [];
+    const target = level || (supported.includes("high") ? "high" : supported[0] || "high");
+    if (supported.length && !supported.includes(target)) {
+      throw refusal(`this model does not support effort "${target}"`);
+    }
     await this.acp.setConfigOption(this.acpSessionId, "thought_level", target);
     this.learn({ effort: level });
   }
@@ -671,17 +691,24 @@ export class AgyAgent {
   }
 
   async shutdown() {
+    if (this.stopping) return;
     this.stopping = true;
+    const wasBusy = this.busy;
     this.log("⚙ ending the Antigravity session");
-    for (const [id] of this.permissions) this.replyPermission(id, "reject");
-    for (const [id] of this.questions) this.rejectQuestion(id);
+    for (const [, p] of this.permissions) p.resolve("cancel");
+    this.permissions.clear();
+    for (const [, q] of this.questions) q.reject();
+    this.questions.clear();
     if (this.acp) {
       if (this.acpSessionId) {
         try { await this.acp.closeSession(this.acpSessionId); } catch {}
       }
       this.acp.close();
     }
+    if (this.loadoutDir && this.sdk.bridgeFS) {
+      try { this.sdk.bridgeFS.rm(this.loadoutDir); } catch {}
+    }
     for (const res of this.clients) res.end();
-    if (this.busy) await this.signal("stopped");
+    if (wasBusy) await this.signal("stopped");
   }
 }

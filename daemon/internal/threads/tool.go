@@ -102,18 +102,32 @@ func (s *Service) LeadChanged(sessionID string) {
 		return
 	}
 	if model != th.Model {
-		s.helpersFollow(th)
+		s.helpersFollow(th, lead)
 	}
 }
 
-// helpersFollow sets a thread's model on its helpers.
-func (s *Service) helpersFollow(th store.Thread) {
+type sdkSetter interface {
+	SetSDK(sessionID, sdk, model string) error
+}
+
+// helpersFollow sets a thread's SDK and model on its helpers so a helper never
+// receives an incompatible model from another SDK.
+func (s *Service) helpersFollow(th store.Thread, lead store.RunnerSession) {
 	helpers, err := s.helpers(th.ID)
 	if err != nil {
 		log.Printf("threads: #%d: its helpers were not set to %q: %v", th.ID, th.Model, err)
 		return
 	}
+	setter, hasSDK := s.Sessions.(sdkSetter)
 	for _, h := range helpers {
+		if h.SDKName() != lead.SDKName() {
+			if hasSDK {
+				if err := setter.SetSDK(h.ID, lead.SDKName(), th.Model); err != nil {
+					log.Printf("threads: #%d: %s was not set to %s/%q: %v", th.ID, h.Name, lead.SDKName(), th.Model, err)
+				}
+			}
+			continue
+		}
 		if err := s.Sessions.SetModel(h.ID, th.Model); err != nil {
 			log.Printf("threads: #%d: %s was not set to %q: %v", th.ID, h.Name, th.Model, err)
 		}

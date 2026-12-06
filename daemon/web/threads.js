@@ -130,7 +130,7 @@
   // A repo's to-do list (threadtodoview.js) takes the main area the same
   // way, and the two never show together: opening one closes the other.
   const Todo = window.ccmuxThreadTodoView.create({
-    user: () => S.user, model: () => S.draftModel, call, changed: () => schedule(), confirm: (q) => confirm(q),
+    user: () => S.user, model: () => (S.draftSDK === "claude" ? S.draftModel : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
     leave: () => { Tasks.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
     // An item in a planning line links to the repo's planner.
     sessions: () => S.sessions, sessionHref: (id) => R.threadHref({ kind: "session", id }), openSession: (id) => select({ kind: "session", id }),
@@ -404,7 +404,12 @@
     if (!Side.dragging()) drawTree(sess, ws);
     show("new-thread", !!ws && !ws.agent); // in the header of a repo; an agent's home holds its one session, no threads
     const info = S.stream.info || {};
-    $("side-version").textContent = info.claudeCode || S.stream.sdk ? `Claude Code ${info.claudeCode || "?"} · SDK ${S.stream.sdk || "?"}` : "";
+    if (info.runtime === "antigravity") {
+      const ver = info.agyVersion || S.stream.sdk;
+      $("side-version").textContent = ver ? `Antigravity ${ver}` : "Antigravity";
+    } else {
+      $("side-version").textContent = info.claudeCode || S.stream.sdk ? `Claude Code ${info.claudeCode || "?"} · SDK ${S.stream.sdk || "?"}` : "";
+    }
   }
 
   function drawTree(sess, ws) {
@@ -1060,7 +1065,9 @@
       await call("POST", `/v1/sessions/${sess.id}/sdk`, { sdk: value, model: nextModel });
       sess.sdk = value;
       sess.model = nextModel;
-      S.picked = sess.id;
+      const sv = Model.sdkView(sess, S.stream.info, S.sdks);
+      const mv = Model.modelView(sess, S.stream.info, S.sdks);
+      S.picked = sv.pending || mv.pending ? sess.id : "";
       S.later.delete(sess.id);
       S.restarted = false;
     });

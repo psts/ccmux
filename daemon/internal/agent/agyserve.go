@@ -51,8 +51,6 @@ var agyInstallMu sync.Mutex
 // EnsureAgyServe writes the embedded Antigravity sidecar under Root and
 // returns its entry script path and node binary. No npm install is needed.
 func (s *Store) EnsureAgyServe() (script, node string, err error) {
-	agyInstallMu.Lock()
-	defer agyInstallMu.Unlock()
 	if err := writeAgyServeFiles(filepath.Join(s.Root, AgyServeDir)); err != nil {
 		return "", "", err
 	}
@@ -64,6 +62,8 @@ func (s *Store) EnsureAgyServe() (script, node string, err error) {
 }
 
 func writeAgyServeFiles(baseDir string) error {
+	agyInstallMu.Lock()
+	defer agyInstallMu.Unlock()
 	if err := writeEmbeddedGroup(agyServeFiles, "agyserve", agyServeShipped, filepath.Join(baseDir, "agyserve")); err != nil {
 		return err
 	}
@@ -79,11 +79,22 @@ func writeEmbeddedGroup(fsys embed.FS, srcDir string, names []string, dstDir str
 		if err != nil {
 			return err
 		}
-		if _, err := writeIfChanged(filepath.Join(dstDir, name), body); err != nil {
+		if err := writeFileAtomic(filepath.Join(dstDir, name), body); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func writeFileAtomic(path string, body []byte) error {
+	if have, err := os.ReadFile(path); err == nil && bytes.Equal(have, body) {
+		return nil
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, body, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 // AgyModelInfo is one model offered by Antigravity (returned by `agy models`).
@@ -192,12 +203,10 @@ func AgyVersion(ctx context.Context, agyBin string) string {
 }
 
 func runAgyServe(ctx context.Context, root string, args ...string) ([]byte, error) {
-	script := AgyServeScript(root)
-	if _, err := os.Stat(script); err != nil {
-		if err := writeAgyServeFiles(filepath.Join(root, AgyServeDir)); err != nil {
-			return nil, fmt.Errorf("antigravity sidecar install: %w", err)
-		}
+	if err := writeAgyServeFiles(filepath.Join(root, AgyServeDir)); err != nil {
+		return nil, fmt.Errorf("antigravity sidecar install: %w", err)
 	}
+	script := AgyServeScript(root)
 	node, err := harness.LookPath("node")
 	if err != nil {
 		return nil, fmt.Errorf("node not installed: %w", err)

@@ -28,7 +28,7 @@ func agyConfig(home string) []string {
 		filepath.Join(cli, "settings.json"),
 		filepath.Join(cli, "antigravity-oauth-token"),
 	}
-	for _, name := range []string{"settings.json", "hooks.json", "mcp_config.json", "rules", "skills", "plugins", "agents", "AGENTS.md", "GEMINI.md"} {
+	for _, name := range []string{"config.json", "settings.json", "hooks.json", "mcp_config.json", "rules", "skills", "plugins", "agents", "AGENTS.md", "GEMINI.md"} {
 		out = append(out, filepath.Join(cfg, name))
 	}
 	return out
@@ -36,6 +36,7 @@ func agyConfig(home string) []string {
 
 // AntigravityHome walls ~/.gemini into the plan.
 func (p *Plan) AntigravityHome(home string) {
+	p.Sealed = append(p.Sealed, existing(agyConfig(home)...)...)
 	cli := filepath.Join(home, ".gemini", "antigravity-cli")
 	if _, err := os.Stat(cli); err != nil {
 		return
@@ -44,7 +45,6 @@ func (p *Plan) AntigravityHome(home string) {
 	for _, name := range agyPrivate {
 		p.Private = append(p.Private, existing(filepath.Join(cli, name))...)
 	}
-	p.Sealed = append(p.Sealed, existing(agyConfig(home)...)...)
 	p.Outside = append(p.Outside, existing(cli)...)
 }
 
@@ -56,7 +56,7 @@ func MakeAntigravityFolders(home string) error {
 	if _, err := os.Stat(cli); err != nil {
 		return nil
 	}
-	for _, name := range append([]string{agyData}, agyPrivate[:3]...) {
+	for _, name := range append([]string{agyData}, agyPrivate...) {
 		if err := os.MkdirAll(filepath.Join(cli, name), 0o700); err != nil {
 			return err
 		}

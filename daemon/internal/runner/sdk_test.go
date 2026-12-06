@@ -101,4 +101,20 @@ func TestRestartRotatesConversationOnSDKSwitch(t *testing.T) {
 	if spAfter.SDK != store.SDKAntigravity || spAfter.Script != "/bin/agy.mjs" {
 		t.Fatalf("spec after restart: sdk=%q script=%q", spAfter.SDK, spAfter.Script)
 	}
+
+	// A failing spec build during SDK switch must not mutate SQLite or left_conversations.
+	if err := sup.SetSDK(sess.ID, store.SDKClaude, "opus"); err != nil {
+		t.Fatal(err)
+	}
+	sup.cfg.Sidecar = func() (string, string, error) { return "", "", errBoom }
+	beforeFail, _ := st.RunnerSession(sess.ID)
+	if err := sup.Restart(sess.ID); err == nil {
+		t.Fatal("expected restart to fail when Sidecar errors")
+	}
+	afterFail, _ := st.RunnerSession(sess.ID)
+	if afterFail.ConversationID() != beforeFail.ConversationID() || len(afterFail.Left) != len(beforeFail.Left) {
+		t.Fatalf("failed SDK switch mutated DB: before=%+v after=%+v", beforeFail.Left, afterFail.Left)
+	}
 }
+
+var errBoom = store.ErrNoSession

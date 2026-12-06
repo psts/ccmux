@@ -77,7 +77,12 @@ func (s *Server) setRunnerSDK(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if sess, _ := s.runnerRows.RunnerSession(id); sess != nil && sess.Kind == store.SessionAgent {
+	sess, err := s.runnerRows.RunnerSession(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the session could not be read, so its sdk was not set; try again")
+		return
+	}
+	if sess != nil && sess.Kind == store.SessionAgent {
 		writeError(w, http.StatusConflict, "an agent runs on the SDK its base names")
 		return
 	}

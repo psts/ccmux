@@ -158,6 +158,7 @@ export function permissionFromACP(id, sessionID, params) {
   return {
     request,
     resolveReply(reply) {
+      if (reply === "cancel") return { outcome: { outcome: "cancelled" } };
       if (reply === "always" && allowAlways) return { outcome: { outcome: "selected", optionId: allowAlways.optionId } };
       if ((reply === "once" || reply === "always") && allowOnce) return { outcome: { outcome: "selected", optionId: allowOnce.optionId } };
       if (rejectOnce) return { outcome: { outcome: "selected", optionId: rejectOnce.optionId } };
@@ -381,6 +382,15 @@ export class ACPTranscript {
       turn.parts.push(part);
       return [partEvent(part)];
     }
+    if (content?.type === "image" && this.media && content.data) {
+      const mime = content.mimeType || "image/png";
+      const name = this.media.put(content.data, mime);
+      if (name) {
+        const part = { id: turn.info.id + "." + turn.parts.length, messageID: turn.info.id, sessionID: this.sessionID, type: "file", mime, name };
+        turn.parts.push(part);
+        return [partEvent(part)];
+      }
+    }
     return [];
   }
 
@@ -439,7 +449,7 @@ export class ACPTranscript {
       const joined = texts.join("\n");
       if (part.state.status === "error") part.state.error = joined;
       else part.state.output = joined;
-    } else if (update.rawOutput !== undefined && update.rawOutput !== null && !part.state.output) {
+    } else if (update.rawOutput !== undefined && update.rawOutput !== null && (part.state.status === "error" || !part.state.output)) {
       const s = typeof update.rawOutput === "string" ? update.rawOutput : JSON.stringify(update.rawOutput);
       if (part.state.status === "error") part.state.error = s;
       else part.state.output = s;

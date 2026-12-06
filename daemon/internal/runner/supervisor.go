@@ -713,18 +713,14 @@ func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
 // start writes the spec and starts the session's unit. The runner resumes
 // its transcript itself; an agent that slept with its next start marked
 // fresh gets a new conversation first (agentsleep.go), and a session whose
-// SDK changed since its last start opens a fresh conversation while keeping
-// the previous SDK's conversation above a divider.
+// SDK changed since its last start opens a fresh conversation only after its
+// new spec builds cleanly so failed starts never corrupt left_conversations.
 func (s *Supervisor) start(sess store.RunnerSession) error {
 	sess, err := s.freshen(sess)
 	if err != nil {
 		return err
 	}
-	sess, err = s.rotateIfSDKChanged(sess)
-	if err != nil {
-		return err
-	}
-	if err := s.writeSpec(sess); err != nil {
+	if err := s.writeSpecForSDK(sess); err != nil {
 		return err
 	}
 	return s.units.Start(s.paths.Unit(sess.ID))
@@ -732,42 +728,72 @@ func (s *Supervisor) start(sess store.RunnerSession) error {
 
 // restart writes the spec and restarts the session's unit, in that order:
 // the new process must read the new spec, and a spec that cannot be built
-// leaves the running one alone.
+// leaves the running one and its DB row alone.
 func (s *Supervisor) restart(sess store.RunnerSession) error {
-	sess, err := s.rotateIfSDKChanged(sess)
-	if err != nil {
+	if err := s.writeSpecForSDK(sess); err != nil {
 		return err
 	}
+	return s.units.Restart(s.paths.Unit(sess.ID))
+}
+
+// restartPrepared writes the spec without SDK rotation (used by cleanStart,
+// which already rotated the conversation and recorded LeftConversation).
+func (s *Supervisor) restartPrepared(sess store.RunnerSession) error {
 	if err := s.writeSpec(sess); err != nil {
 		return err
 	}
 	return s.units.Restart(s.paths.Unit(sess.ID))
 }
 
-// rotateIfSDKChanged starts a fresh conversation when sess's wanted SDK differs
-// from the spec its runner last started on, recording the previous conversation
-// with its SDK in left_conversations so the page keeps it readable above a divider.
-func (s *Supervisor) rotateIfSDKChanged(sess store.RunnerSession) (store.RunnerSession, error) {
-	prev, err := ReadSpec(s.paths.SpecFile(sess.ID))
-	if err != nil {
-		return sess, nil // first start: nothing to rotate
+// writeSpecForSDK builds and writes the spec for sess, rotating to a fresh
+// conversation if sess.SDKName() changed since the last spec on disk.
+// Building the spec first ensures a failing start never mutates SQLite or
+// appends bogus entries to left_conversations.
+func (s *Supervisor) writeSpecForSDK(sess store.RunnerSession) error {
+	prevSDK, changed := s.sdkChanged(sess)
+	if !changed {
+		return s.writeSpec(sess)
 	}
-	prevSDK := store.NormalizeSDK(prev.SDK)
-	if prevSDK == sess.SDKName() {
-		return sess, nil
+	cand := sess
+	cand.Conversation = uuid.NewString()
+	cand.FreshNext = false
+	if _, err := s.cfg.BuildSpec(cand, s.paths); err != nil {
+		return err
 	}
-	conv, now := uuid.NewString(), s.millis()
+	now := s.millis()
 	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: "sdk-" + uuid.NewString(), SDK: prevSDK}
-	if err := s.st.SwitchConversationSDK(sess.ID, left, conv, sess.SDKName(), sess.Model, now); err != nil {
-		return sess, err
+	if err := s.st.SwitchConversationSDK(sess.ID, left, cand.Conversation, sess.SDKName(), sess.Model, now); err != nil {
+		return err
 	}
-	sess.Conversation, sess.FreshNext, sess.Left = conv, false, append(sess.Left, left)
-	log.Printf("runner: session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, sess.SDKName(), short(conv))
+	cand.Left = append(append([]store.LeftConversation(nil), sess.Left...), left)
+	if err := s.writeSpec(cand); err != nil {
+		return err
+	}
+	log.Printf("runner: session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, sess.SDKName(), short(cand.Conversation))
 	if s.CleanStarted != nil {
-		go s.CleanStarted(sess)
+		go s.CleanStarted(cand)
 	}
 	s.announce(sess.ID)
-	return sess, nil
+	return nil
+}
+
+// sdkChanged reports whether the last spec written on disk ran a different SDK
+// than sess currently wants.
+func (s *Supervisor) sdkChanged(sess store.RunnerSession) (string, bool) {
+	prev, err := ReadSpec(s.paths.SpecFile(sess.ID))
+	if err != nil {
+		return "", false
+	}
+	prevSDK := store.NormalizeSDK(prev.SDK)
+	return prevSDK, prevSDK != sess.SDKName()
+}
+
+// runningSDK is the SDK of the last spec on disk, falling back to sess.SDKName().
+func (s *Supervisor) runningSDK(sess store.RunnerSession) string {
+	if prev, err := ReadSpec(s.paths.SpecFile(sess.ID)); err == nil {
+		return store.NormalizeSDK(prev.SDK)
+	}
+	return sess.SDKName()
 }
 
 // tend is a running session's upkeep: check its protocol, settle its
