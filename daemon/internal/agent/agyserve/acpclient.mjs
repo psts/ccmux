@@ -145,10 +145,13 @@ export class ACPClient {
     }
   }
 
+  // initialize declares form elicitation: without it agy's ask_question
+  // falls back to a plain-text list of options (seen live, agy 1.5.25);
+  // with it agy sends elicitation/create, which ccmux shows as a card.
   initialize() {
     return this.request("initialize", {
       protocolVersion: 1,
-      clientCapabilities: {},
+      clientCapabilities: { elicitation: { form: {} } },
       clientInfo: { name: "ccmux", version: "1.0" },
     }, 30000);
   }

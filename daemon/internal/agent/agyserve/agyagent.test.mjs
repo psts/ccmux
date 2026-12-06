@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AgyAgent } from "./agyagent.mjs";
+import { AgyAgent, mapToolForFence } from "./agyagent.mjs";
 import { parseAgyArgs } from "./agyargs.mjs";
 
 function makeStubACP() {
@@ -152,4 +152,74 @@ test("AgyAgent preserves open turn on shutdown and enforces fences even in accep
   assert.equal(agent.state.open.length, 1);
   assert.equal(signals[signals.length - 1], "stopped");
   assert.ok(!signals.includes("idle"));
+});
+
+function quietAgent(stub, args, sent = []) {
+  const files = {};
+  const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", ...args]);
+  return new AgyAgent(o, {
+    cwd: "/tmp/repo",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async (url, req) => { sent.push([url, JSON.parse(req.body)]); return { ok: true, json: async () => ({}) }; },
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+}
+
+test("agy's elicitation/create is a question card, and the answer goes back as its form", async () => {
+  const stub = makeStubACP();
+  const sent = [];
+  const agent = quietAgent(stub, ["--session-auto", "conv-q"], sent);
+  const seen = [];
+  agent.clients.add({ write: (line) => seen.push(line), end: () => {} });
+  await agent.preload();
+  const reply = stub.triggerRequest("elicitation/create", {
+    sessionId: "acp-sess-1", toolCallId: "call_9", mode: "form", message: "The agent has 1 questions.",
+    requestedSchema: { type: "object", properties: {
+      q1: { type: "string", title: "Which colour?", oneOf: [{ const: "1", title: "Red" }, { const: "2", title: "Blue" }] },
+      q1_other: { type: "string", title: "Other", description: "Optional free-form answer to: Which colour?" },
+    } },
+  });
+  await new Promise((r) => setTimeout(r, 5));
+  const [card] = agent.pendingQuestions();
+  assert.deepEqual(card.questions[0].options.map((o) => o.label), ["Red", "Blue"]);
+  assert.ok(seen.some((l) => l.includes('"question.asked"')));
+  assert.ok(sent.some(([url, body]) => url.endsWith("/agent-ask") && body.kind === "question"), "the card is relayed to the bus too");
+  assert.equal(agent.replyQuestion(card.id, [["Blue"]]), true);
+  assert.deepEqual(await reply, { action: "accept", content: { q1: "2" } });
+  await agent.shutdown();
+});
+
+test("a sub-agent shows in session.info.tasks while the turn runs, and leaves when it ends", async () => {
+  const stub = makeStubACP();
+  let finish = null;
+  let opts = null;
+  const factory = stub.factory;
+  stub.factory = (o) => { opts = o; return factory(o); };
+  stub.acp.prompt = (sid) => new Promise((r) => {
+    opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "c1", name: "invoke_subagent", kind: "other", status: "in_progress", rawInput: { Role: "Sleep Runner", TypeName: "self" } } });
+    opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "c1", name: "invoke_subagent", kind: "other", status: "completed" } });
+    finish = () => r({ stopReason: "end_turn" });
+  });
+  const agent = quietAgent(stub, ["--session-auto", "conv-t"]);
+  agent.prompt("go", "inbox-t");
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(agent.snapshot().info.tasks.map((t) => [t.type, t.description, t.stoppable]), [["local_agent", "Sleep Runner", false]]);
+  finish();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(agent.snapshot().info.tasks, []);
+  await agent.shutdown();
+});
+
+test("mapToolForFence falls back on the call's kind for a name it does not list", () => {
+  assert.equal(mapToolForFence("some_new_shell", { CommandLine: "ls" }, { kind: "execute" }).name, "Bash");
+  assert.equal(mapToolForFence("peek_file", { Path: "/m/a.txt" }, { kind: "read" }).name, "Read");
+  assert.equal(mapToolForFence("peek_file", { Path: "/m/a.txt" }, { kind: "read" }).input.file_path, "/m/a.txt");
+  assert.equal(mapToolForFence("write_to_file", { TargetFile: "/a" }, { kind: "other" }).name, "Write");
+  assert.equal(mapToolForFence("search_web", {}, { kind: "fetch" }).name, "search_web");
 });

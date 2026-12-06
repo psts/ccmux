@@ -117,16 +117,18 @@ export function commandListFromACP(commands) {
   return out;
 }
 
-// toolNameOf maps an ACP toolCall onto a readable tool name.
+// toolNameOf maps an ACP toolCall onto a readable tool name: the name agy
+// gives it (every tool_call carries one, seen live on agy 1.5.25: run_command,
+// invoke_subagent, ask_question, read_file, write_file), else one from its
+// kind, else its title.
+const plainName = /^[A-Za-z0-9_.:-]+$/;
+const kindNames = { execute: "run_command", edit: "edit_file", read: "read_file", search: "search", fetch: "fetch" };
 export function toolNameOf(tc) {
   if (!tc) return "tool";
+  if (tc.name && plainName.test(tc.name)) return String(tc.name);
+  if (kindNames[tc.kind]) return kindNames[tc.kind];
+  if (tc.title && plainName.test(tc.title)) return tc.title;
   const raw = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
-  if (tc.kind === "execute") return "run_command";
-  if (tc.kind === "edit") return "edit_file";
-  if (tc.kind === "read") return "read_file";
-  if (tc.kind === "search") return "search";
-  if (tc.kind === "fetch") return "fetch";
-  if (tc.title && /^[A-Za-z0-9_.:-]+$/.test(tc.title)) return tc.title;
   if (raw.CommandLine || raw.command) return "run_command";
   return tc.title || tc.kind || "tool";
 }
@@ -167,46 +169,9 @@ export function permissionFromACP(id, sessionID, params) {
   };
 }
 
-// questionFromACP maps an ACP elicitation request onto a ccmux question card.
-export function questionFromACP(id, sessionID, params) {
-  const schema = params?.requestedSchema || {};
-  const props = schema.properties || {};
-  const keys = Object.keys(props);
-  const questions = keys.length
-    ? keys.map((k) => {
-        const prop = props[k] || {};
-        const enums = Array.isArray(prop.enum) ? prop.enum : [];
-        return {
-          question: String(prop.description || prop.title || params?.message || k),
-          header: String(prop.title || k),
-          options: enums.map((v) => ({ label: String(v), description: "" })),
-          multiple: prop.type === "array",
-          custom: true,
-        };
-      })
-    : [{ question: String(params?.message || "Input needed"), header: "", options: [], multiple: false, custom: true }];
-  const request = { id, sessionID, questions, tool: { messageID: "", callID: "" } };
-  return {
-    request,
-    keys,
-    resolveAnswers(answers) {
-      const content = {};
-      if (!keys.length) {
-        const picked = Array.isArray(answers?.[0]) ? answers[0][0] : "";
-        return { action: "accept", content: { answer: String(picked || "") } };
-      }
-      keys.forEach((k, i) => {
-        const picked = Array.isArray(answers?.[i]) ? answers[i] : [];
-        const prop = props[k] || {};
-        content[k] = prop.type === "array" ? picked : String(picked[0] || "");
-      });
-      return { action: "accept", content };
-    },
-    reject() {
-      return { action: "decline" };
-    },
-  };
-}
+// questionFromACP lives in acpquestion.mjs; it is said here too, where the
+// other cards are.
+export { questionFromACP } from "./acpquestion.mjs";
 
 const msgEvent = (turn) => ({ type: "message.updated", properties: { sessionID: turn.info.sessionID, info: turn.info } });
 const partEvent = (part) => ({ type: "message.part.updated", properties: { sessionID: part.sessionID, part } });

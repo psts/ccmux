@@ -36,6 +36,7 @@ test("ACPClient correlates requests, notifications, and server requests", async 
   const initP = client.initialize();
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(proc.written[0].method, "initialize");
+  assert.deepEqual(proc.written[0].params.clientCapabilities, { elicitation: { form: {} } }, "form elicitation declared, or agy asks in plain text");
   proc.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: proc.written[0].id, result: { protocolVersion: 1, agentInfo: { version: "1.5.25" } } }) + "\n");
   const initRes = await initP;
   assert.equal(initRes.agentInfo.version, "1.5.25");

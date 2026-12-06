@@ -24,6 +24,7 @@ import {
   splitModelSlug,
   toolNameOf,
 } from "./acptranslate.mjs";
+import { LiveTasks } from "./acptasks.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
 
 const askAlphabet = "abcdefghijkmnopqrstuvwxyz";
@@ -34,18 +35,27 @@ function askID() {
 }
 
 // mapToolForFence maps Antigravity tool names onto the Claude names that
-// readonly.mjs and walls.mjs inspect so the exact same fences hold.
-function mapToolForFence(name, input, tc) {
+// readonly.mjs and walls.mjs inspect so the exact same fences hold. A name
+// not listed here falls back on the call's kind.
+const fenceRun = new Set(["run_command", "bash"]);
+const fenceEdit = new Set(["edit_file", "replace_file_content", "multi_replace_file_content"]);
+const fenceWrite = new Set(["write_file", "create_file", "write_to_file"]);
+const fenceRead = new Set(["read_file", "view_file"]);
+function fenceName(name, kind) {
+  const lower = String(name || "").toLowerCase();
+  if (fenceRun.has(lower) || kind === "execute") return "Bash";
+  if (fenceEdit.has(lower) || kind === "edit") return "Edit";
+  if (fenceWrite.has(lower) || kind === "delete" || kind === "move") return "Write";
+  if (fenceRead.has(lower) || kind === "read") return "Read";
+  return name;
+}
+
+export function mapToolForFence(name, input, tc) {
   const raw = input && typeof input === "object" ? { ...input } : {};
   const locPath = Array.isArray(tc?.locations) && tc.locations[0] && tc.locations[0].path;
   if (!raw.file_path) raw.file_path = raw.TargetFile || raw.Path || raw.AbsolutePath || raw.path || locPath || "";
   if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
-  const lower = String(name || "").toLowerCase();
-  if (lower === "run_command" || lower === "bash") return { name: "Bash", input: raw };
-  if (lower === "edit_file" || lower === "replace_file_content" || lower === "multi_replace_file_content" || tc?.kind === "edit") return { name: "Edit", input: raw };
-  if (lower === "write_file" || lower === "create_file" || lower === "write_to_file" || tc?.kind === "delete" || tc?.kind === "move") return { name: "Write", input: raw };
-  if (lower === "read_file" || lower === "view_file") return { name: "Read", input: raw };
-  return { name, input: raw };
+  return { name: fenceName(name, tc?.kind), input: raw };
 }
 
 function isPeersTool(tool, tc) {
@@ -72,6 +82,7 @@ export class AgyAgent {
     if (this.loadout) this.log("⚙ " + describeLoadout(this.loadout));
     this.media = o.socket && o.media ? new MediaStore(o.media, deps.mediaFS, (w) => this.log("! " + w)) : null;
     this.transcript = new ACPTranscript(this.sid, undefined, this.media);
+    this.tasks = new LiveTasks();
     this.info = { runtime: "antigravity" };
     this.result = o.socket ? this.state.resultFor(this.sid) : null;
     this.suggestion = "";
@@ -334,6 +345,7 @@ export class AgyAgent {
     const { events, infoPatch, context } = this.transcript.applyUpdate(update);
     if (events && events.length) this.emit(events);
     if (infoPatch) this.learn(infoPatch);
+    if (this.tasks.observe(update, toolNameOf)) this.learn({ tasks: this.tasks.list() });
     if (context) {
       this.result = { ...(this.result || {}), context };
       this.state.keepResult(this.sid, this.result);
@@ -422,6 +434,12 @@ export class AgyAgent {
       this.signal("question");
       this.relayAsk({ kind: "question", id, text: questionCardText(card.request) });
     });
+  }
+
+  // endTasks clears the background work: a turn of agy's does not end
+  // while any of it still runs (acptasks.mjs).
+  endTasks() {
+    if (this.tasks.clear()) this.learn({ tasks: [] });
   }
 
   // --- routes.mjs surface ---
@@ -564,6 +582,7 @@ export class AgyAgent {
       const res = await this.acp.prompt(this.acpSessionId, item.blocks);
       if (this.stopping) return;
       this.transcript.endAssistantTurn();
+      this.endTasks();
       if (this.turns) this.turns.completed(item.uuid);
       const usage = res?.usage || {};
       this.result = {
@@ -590,6 +609,7 @@ export class AgyAgent {
       const text = err && err.message ? err.message : String(err);
       const cancelled = this.interrupting;
       this.interrupting = false;
+      this.endTasks();
       if (this.turns) {
         this.turns.completed(item.uuid);
         this.persist();

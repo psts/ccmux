@@ -9,6 +9,7 @@ import {
   diffFromACP,
   acpToCcmuxMode,
   ccmuxToAcpMode,
+  toolNameOf,
 } from "./acptranslate.mjs";
 
 test("parseModelsCLI groups effort suffixes into base models", () => {
@@ -108,4 +109,19 @@ test("permissionFromACP and questionFromACP map card shapes and replies", () => 
   assert.equal(q.request.questions[0].options.length, 2);
   assert.deepEqual(q.resolveAnswers([["B"]]), { action: "accept", content: { choice: "B" } });
   assert.deepEqual(q.reject(), { action: "decline" });
+});
+
+test("toolNameOf reads agy's own name first, then the kind, then the title", () => {
+  assert.equal(toolNameOf({ name: "invoke_subagent", kind: "other", title: "Run invoke_subagent" }), "invoke_subagent");
+  assert.equal(toolNameOf({ name: "write_file", kind: "edit", title: "Edit a.go" }), "write_file");
+  assert.equal(toolNameOf({ kind: "execute", title: "go test ./..." }), "run_command");
+  assert.equal(toolNameOf({ kind: "other", title: "ask_question" }), "ask_question");
+  assert.equal(toolNameOf({ kind: "other", title: "Run something", rawInput: { CommandLine: "ls" } }), "run_command");
+  assert.equal(toolNameOf(null), "tool");
+});
+
+test("a transcript names agy's tool calls by their own names", () => {
+  const t = new ACPTranscript("s1", () => 1000);
+  t.applyUpdate({ sessionUpdate: "tool_call", toolCallId: "c1", name: "invoke_subagent", kind: "other", title: "Run invoke_subagent", status: "in_progress", rawInput: { Role: "Lister" } });
+  assert.equal(t.messages()[0].parts[0].tool, "invoke_subagent");
 });
