@@ -98,7 +98,7 @@ func (s *Service) taskThread(b taskq.Builder) (store.Thread, error) {
 // effort, in auto mode.
 func builderSession(th store.Thread, b taskq.Builder) runner.NewSession {
 	return runner.NewSession{
-		Cwd: b.Worktree, Name: b.Name, Model: b.Run.Model, WorkspaceID: b.WorkspaceID,
+		Cwd: b.Worktree, Name: b.Name, SDK: b.Run.SDK, Model: b.Run.Model, WorkspaceID: b.WorkspaceID,
 		Title:    fmt.Sprintf("Task #%d: %s", b.TaskID, b.Title),
 		ThreadID: th.ID, Role: store.RoleBuilder, Repo: b.Repo, Worktree: b.Worktree, Branch: b.Branch,
 		Effort: b.Run.Effort, PermissionMode: builderMode,

@@ -43,3 +43,37 @@ func TestRun_EditOnlyBeforeItStarts(t *testing.T) {
 		}
 	}
 }
+
+func TestRunFor_ResolvesDefaultAndExplicitSDK(t *testing.T) {
+	normal := WithRun(store.Part{Plan: "p"}, false)
+	hard := WithRun(store.Part{Plan: "p"}, true)
+	if got := RunFor(normal, store.SDKAntigravity); got != AgyNormalRun {
+		t.Fatalf("normal waiting part under antigravity default = %+v, want %+v", got, AgyNormalRun)
+	}
+	if got := RunFor(hard, store.SDKAntigravity); got != AgyHardRun {
+		t.Fatalf("hard waiting part under antigravity default = %+v, want %+v", got, AgyHardRun)
+	}
+	pinnedClaude := WithRunSDK(store.Part{Plan: "p"}, false, store.SDKClaude)
+	if got := RunFor(pinnedClaude, store.SDKAntigravity); got.SDK != store.SDKClaude || got.Model != NormalRun.Model {
+		t.Fatalf("explicit claude part under antigravity default = %+v", got)
+	}
+	pinnedAgy := WithRunSDK(store.Part{Plan: "p"}, true, store.SDKAntigravity)
+	if got := RunFor(pinnedAgy, store.SDKClaude); got != AgyHardRun {
+		t.Fatalf("explicit antigravity hard part under claude default = %+v", got)
+	}
+	toggled, err := EditRun(store.Task{ID: 1, Status: Waiting}, pinnedAgy, false)
+	if err != nil || RunFor(toggled, store.SDKClaude) != AgyNormalRun {
+		t.Fatalf("EditRun on antigravity part lost its SDK: %+v %v", toggled, err)
+	}
+	failed := WithRun(store.Part{ID: 2, Status: Failed}, true)
+	switched, err := EditSDK(store.Task{ID: 1, Status: NeedsYou}, failed, store.SDKAntigravity)
+	if err != nil || RunOf(switched) != AgyHardRun {
+		t.Fatalf("EditSDK on failed part = %+v %v, want AgyHardRun", switched, err)
+	}
+	if _, err := EditSDK(store.Task{ID: 1, Status: Running}, store.Part{ID: 2, Status: Running}, store.SDKAntigravity); err == nil {
+		t.Fatal("EditSDK allowed changing a running part")
+	}
+	if _, err := EditSDK(store.Task{ID: 1, Status: Waiting}, normal, "bogus"); err == nil {
+		t.Fatal("EditSDK accepted unknown sdk")
+	}
+}

@@ -28,6 +28,10 @@ func TestTaskListText(t *testing.T) {
 	if got := taskListText("", nil, 0); got != "No tasks with a part in this repo." {
 		t.Fatalf("empty = %q", got)
 	}
+	agy := partLine(queuedPart{Repo: "app", Status: "pending", BusName: "app-task-9", SDK: "antigravity", Model: "gemini-4-neon", Effort: "high"})
+	if want := "    app: pending (app-task-9)  built with antigravity (gemini-4-neon, high effort)"; agy != want {
+		t.Fatalf("antigravity partLine = %q, want %q", agy, want)
+	}
 }
 
 // A report's "read" lines are refused in the shim, before the call goes

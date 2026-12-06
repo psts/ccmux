@@ -47,6 +47,7 @@ type toolPart struct {
 	Status  string `json:"status"`
 	Note    string `json:"note,omitempty"`
 	BusName string `json:"busName"`
+	SDK     string `json:"sdk,omitempty"`
 	Model   string `json:"model,omitempty"`
 	Effort  string `json:"effort,omitempty"`
 }
@@ -105,7 +106,7 @@ func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows) toolAn
 		for _, p := range taskq.PartsOf(parts, t.ID) {
 			v.Parts = append(v.Parts, toolPart{Repo: filepath.Base(p.RepoPath), Status: p.Status,
 				Note: toolNote(t.ID, p.Note, shows.whole), BusName: taskq.BusName(p.RepoPath, t.ID),
-				Model: p.Model, Effort: p.Effort})
+				SDK: p.SDK, Model: p.Model, Effort: p.Effort})
 		}
 		out.Tasks = append(out.Tasks, v)
 	}

@@ -62,12 +62,13 @@
   const PART_WORDS = { pending: "not started", running: "working", needs_you: "needs you", ready: "done", failed: "failed" };
   function partWord(status) { return PART_WORDS[status] || status; }
 
-  // builtWith says what a part's Claude is started with, from the model and
-  // effort the daemon saves on the part (taskq.Run): "" for a part from
+  // builtWith says what a part's builder is started with, from the SDK, model
+  // and effort the daemon saves on the part (taskq.Run): "" for a part from
   // before parts had them.
   function builtWith(part) {
-    if (!part.model) return "";
-    return part.effort ? `${part.model} · ${part.effort} effort` : part.model;
+    if (!part.model) return part.sdk === "antigravity" ? "Antigravity" : "";
+    const base = part.effort ? `${part.model} · ${part.effort} effort` : part.model;
+    return part.sdk === "antigravity" ? `Antigravity · ${base}` : base;
   }
 
   // summary is the sidebar row's line: what runs, merges, waits and

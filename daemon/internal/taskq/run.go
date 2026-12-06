@@ -1,37 +1,80 @@
 package taskq
 
-import "ccmux.dev/ccmuxd/internal/store"
+import (
+	"strings"
 
-// Run is what a part's Claude is started with: Claude Code's --model and
-// --effort. Without them a worker took whatever the person's own settings
-// made the default, which had nothing to do with the task.
-type Run struct{ Model, Effort string }
-
-// NormalRun builds a part unless its planner called it hard. Most parts are
-// small and come with a full plan: of the first 57, 48 were built in under
-// 45 minutes, and the model that wrote the plan had done the thinking.
-// HardRun is for the few that stay hard with the plan in hand. Both name an
-// alias, not a model id, so each follows its family's newest model.
-var (
-	NormalRun = Run{Model: "opus", Effort: "medium"}
-	HardRun   = Run{Model: "fable", Effort: "high"}
+	"ccmux.dev/ccmuxd/internal/store"
 )
 
-// WithRun returns p set to start as a hard part or a normal one.
+// Run is what a part's builder is started with: runner SDK, model and effort.
+// Empty SDK means Claude (for backwards compatibility with parts filed before
+// SDK selection).
+type Run struct{ SDK, Model, Effort string }
+
+// NormalRun builds a Claude part unless its planner called it hard.
+// HardRun is for the few that stay hard with the plan in hand.
+// AgyNormalRun and AgyHardRun are the matching defaults for Antigravity.
+var (
+	NormalRun    = Run{Model: "opus", Effort: "medium"}
+	HardRun      = Run{Model: "fable", Effort: "high"}
+	AgyNormalRun = Run{SDK: store.SDKAntigravity, Model: "gemini-4-neon", Effort: "medium"}
+	AgyHardRun   = Run{SDK: store.SDKAntigravity, Model: "gemini-4-neon", Effort: "high"}
+)
+
+// IsHard reports whether p was filed or edited as a hard part.
+func IsHard(p store.Part) bool {
+	return p.Model != "" && p.Effort != "" && (p.Model == HardRun.Model || p.Effort == HardRun.Effort)
+}
+
+// WithRun returns p set to start as a hard part or a normal one, keeping p.SDK.
 func WithRun(p store.Part, hard bool) store.Part {
-	run := NormalRun
-	if hard {
-		run = HardRun
-	}
-	p.Model, p.Effort = run.Model, run.Effort
+	return WithRunSDK(p, hard, p.SDK)
+}
+
+// WithRunSDK returns p set to start as hard or normal on sdk ("" leaves the
+// SDK to the queue's Builder SDK setting at start time).
+func WithRunSDK(p store.Part, hard bool, sdk string) store.Part {
+	sdk = strings.TrimSpace(sdk)
+	run := defaultRun(sdk, hard)
+	p.SDK, p.Model, p.Effort = sdk, run.Model, run.Effort
 	return p
 }
 
-// RunOf is what part p starts with: what it was filed with, or NormalRun
-// for a part filed before parts had one.
-func RunOf(p store.Part) Run {
-	if p.Model == "" || p.Effort == "" {
-		return NormalRun
+// RunOf is what part p starts with under the default (Claude) builder SDK.
+func RunOf(p store.Part) Run { return RunFor(p, "") }
+
+// RunFor resolves the SDK, model and effort part p starts with given the
+// queue's default builder SDK (from Settings -> Tasks). An explicit p.SDK wins
+// over defaultSDK; an empty p.SDK adopts defaultSDK and maps normal/hard to
+// that SDK's models so already-waiting tasks follow a settings switch cleanly.
+func RunFor(p store.Part, defaultSDK string) Run {
+	eff := p.SDK
+	if eff == "" {
+		eff = strings.TrimSpace(defaultSDK)
 	}
-	return Run{Model: p.Model, Effort: p.Effort}
+	if eff == store.SDKAntigravity {
+		if p.SDK == store.SDKAntigravity && p.Model != "" && p.Effort != "" {
+			return Run{SDK: store.SDKAntigravity, Model: p.Model, Effort: p.Effort}
+		}
+		return defaultRun(store.SDKAntigravity, IsHard(p))
+	}
+	if p.Model != "" && p.Effort != "" && p.SDK != store.SDKAntigravity {
+		return Run{SDK: p.SDK, Model: p.Model, Effort: p.Effort}
+	}
+	run := defaultRun(store.SDKClaude, IsHard(p))
+	run.SDK = p.SDK
+	return run
+}
+
+func defaultRun(sdk string, hard bool) Run {
+	if sdk == store.SDKAntigravity {
+		if hard {
+			return AgyHardRun
+		}
+		return AgyNormalRun
+	}
+	if hard {
+		return HardRun
+	}
+	return NormalRun
 }

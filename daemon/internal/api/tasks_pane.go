@@ -44,10 +44,16 @@ type paneTaskReq struct {
 	Status string   `json:"status"`
 	Note   string   `json:"note"`
 	Read   []string `json:"read"`
-	// Hard says a part is hard to build, so its Claude starts with the
-	// stronger model (taskq.HardRun): this repo's part on a filing, the one
-	// an edit's plan would go to on an edit, where nil leaves it as it is.
+	// Hard says a part is hard to build, so its builder starts with the
+	// stronger model (taskq.HardRun / AgyHardRun): this repo's part on a
+	// filing, the one an edit's plan would go to on an edit, where nil leaves
+	// it as it is.
 	Hard *bool `json:"hard"`
+	// SDK optionally pins this repo's part (on edit, the part in repo) to
+	// "claude", "antigravity", or "" (follow Settings -> Tasks). On a filing
+	// without it, an Antigravity session defaults to "antigravity" and a
+	// Claude session leaves it empty (follows Settings -> Tasks).
+	SDK *string `json:"sdk"`
 	// Look is the planner's hint that the task may need a person's eye
 	// (store.Task.Look; the builder's brief carries it); on an edit, nil
 	// leaves it as it is.
@@ -107,12 +113,14 @@ type partReq struct {
 	Repo string `json:"repo"`
 	Plan string `json:"plan"`
 	Hard bool   `json:"hard"`
+	SDK  string `json:"sdk"`
 }
 
 // taskFiler is who is asking: the repo, the session name stamped on what
-// it files, the pane (a worker is known by its pane), and the ccmux window
-// its session is in, whose queue it files into ("" for none).
-type taskFiler struct{ repo, session, pane, window string }
+// it files, the pane (a worker is known by its pane), the ccmux window
+// its session is in, whose queue it files into ("" for none), and sdk
+// ("antigravity" when the filing session runs on Antigravity, else "").
+type taskFiler struct{ repo, session, pane, window, sdk string }
 
 // paneTasks: POST /v1/panes/{id}/tasks {action, ...} → {message, tasks,
 // older}: the action's own message, then the short list of tasks_toollist.go.
@@ -164,7 +172,36 @@ func (s *Server) taskFilerOfPane(paneID string) (taskFiler, int, string) {
 	if err != nil {
 		return taskFiler{}, http.StatusInternalServerError, "reading this session's window: " + err.Error()
 	}
-	return taskFiler{repo: ws.RepoPath, session: ws.Name, pane: paneID, window: window}, 0, ""
+	return taskFiler{repo: ws.RepoPath, session: ws.Name, pane: paneID, window: window, sdk: s.filingSDK(paneID)}, 0, ""
+}
+
+// filingSDK returns store.SDKAntigravity when paneID belongs to an Antigravity
+// runner session, or "" otherwise (so Claude sessions follow Settings -> Tasks).
+func (s *Server) filingSDK(paneID string) string {
+	info, ok := s.mgr.RunnerPane(paneID)
+	if !ok || s.runnerRows == nil {
+		return ""
+	}
+	sess, err := s.runnerRows.RunnerSession(info.SessionID)
+	if err != nil || sess == nil || sess.SDKName() != store.SDKAntigravity {
+		return ""
+	}
+	return store.SDKAntigravity
+}
+
+// checkPartSDK validates an explicit part SDK ("" is valid: follow Settings).
+func (s *Server) checkPartSDK(sdk string) (string, int, error) {
+	sdk = strings.TrimSpace(sdk)
+	if sdk == "" {
+		return "", 0, nil
+	}
+	if !store.ValidSDK(sdk) {
+		return "", http.StatusBadRequest, fmt.Errorf("unknown sdk: %s", sdk)
+	}
+	if !s.sdkAvailable(sdk) {
+		return "", http.StatusConflict, errors.New("Antigravity (agy) is not installed on this host")
+	}
+	return sdk, 0, nil
 }
 
 // repoTasks is the tasks with a part in repo.
@@ -216,9 +253,9 @@ func (s *Server) fileTask(who taskFiler, req paneTaskReq) (string, int, error) {
 	if err := taskq.CheckTitle(req.Title); err != nil {
 		return "", http.StatusBadRequest, err
 	}
-	parts, err := s.partsToFile(who, req)
+	parts, status, err := s.partsToFile(who, req)
 	if err != nil {
-		return "", http.StatusBadRequest, err
+		return "", status, err
 	}
 	all, err := s.tasks.Tasks()
 	if err != nil {
@@ -289,38 +326,50 @@ func (s *Server) filedStandsHelpersDown(paneID string, id int64) {
 // reaches its task through its own part: list, edit, cancel), then each
 // named repo's, found among the sessions in this one's window. One part per
 // repo, each with a plan and what its Claude starts with (taskq.WithRun).
-func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, error) {
+func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, int, error) {
 	var out []store.Part
 	seen := map[string]bool{}
-	add := func(repo, plan string, hard bool) error {
+	add := func(repo, plan string, hard bool, rawSDK string) (int, error) {
 		name := filepath.Base(repo)
 		if seen[repo] {
-			return fmt.Errorf("%s has two parts; give each repo one plan", name)
+			return http.StatusBadRequest, fmt.Errorf("%s has two parts; give each repo one plan", name)
 		}
 		if err := taskq.CheckPlan(plan); err != nil {
-			return fmt.Errorf("%s's part: %w", name, err)
+			return http.StatusBadRequest, fmt.Errorf("%s's part: %w", name, err)
+		}
+		sdk, status, err := s.resolvePartSDK(rawSDK, who.sdk)
+		if err != nil {
+			return status, err
 		}
 		seen[repo] = true
-		out = append(out, taskq.WithRun(store.Part{RepoPath: repo, Plan: plan}, hard))
-		return nil
+		out = append(out, taskq.WithRunSDK(store.Part{RepoPath: repo, Plan: plan}, hard, sdk))
+		return 0, nil
 	}
-	if err := add(who.repo, req.Plan, deref(req.Hard)); err != nil {
-		return nil, err
+	if status, err := add(who.repo, req.Plan, deref(req.Hard), deref(req.SDK)); err != nil {
+		return nil, status, err
 	}
 	if len(req.Parts) == 0 {
-		return out, nil
+		return out, 0, nil
 	}
 	peers := s.mgr.WindowPeers(who.pane)
 	for _, p := range req.Parts {
 		repo, err := repoNamed(peers, p.Repo)
 		if err != nil {
-			return nil, fmt.Errorf("%w (a feature's parts are repos in this session's ccmux window)", err)
+			return nil, http.StatusBadRequest, fmt.Errorf("%w (a feature's parts are repos in this session's ccmux window)", err)
 		}
-		if err := add(repo, p.Plan, p.Hard); err != nil {
-			return nil, err
+		if status, err := add(repo, p.Plan, p.Hard, p.SDK); err != nil {
+			return nil, status, err
 		}
 	}
-	return out, nil
+	return out, 0, nil
+}
+
+func (s *Server) resolvePartSDK(explicit, fallback string) (string, int, error) {
+	raw := strings.TrimSpace(explicit)
+	if raw == "" {
+		raw = fallback
+	}
+	return s.checkPartSDK(raw)
 }
 
 func fileMessage(id int64, parts []store.Part, after []int64, look bool) string {
@@ -408,24 +457,52 @@ func partRepoOf(who taskFiler, req paneTaskReq) string {
 // the repo whose folder is named name: a new plan, and whether the part is
 // hard. nil when the edit carries neither.
 func (s *Server) partEditOf(t store.Task, name string, req paneTaskReq) (*store.Part, int, error) {
-	if req.Plan == "" && req.Hard == nil {
+	if !hasPartEdit(req) {
 		return nil, 0, nil
 	}
 	next, status, err := s.partNamed(t, name)
 	if err != nil {
 		return nil, status, err
 	}
+	next, status, err = s.applyPartEdits(t, next, req)
+	if err != nil {
+		return nil, status, err
+	}
+	return &next, 0, nil
+}
+
+func hasPartEdit(req paneTaskReq) bool {
+	return req.Plan != "" || req.Hard != nil || req.SDK != nil
+}
+
+func (s *Server) applyPartEdits(t store.Task, next store.Part, req paneTaskReq) (store.Part, int, error) {
+	var err error
 	if req.Plan != "" {
 		if next, err = taskq.EditPlan(t, next, req.Plan); err != nil {
-			return nil, http.StatusConflict, err
+			return next, http.StatusConflict, err
 		}
 	}
 	if req.Hard != nil {
 		if next, err = taskq.EditRun(t, next, *req.Hard); err != nil {
-			return nil, http.StatusConflict, err
+			return next, http.StatusConflict, err
 		}
 	}
-	return &next, 0, nil
+	if req.SDK != nil {
+		return s.applyPartSDK(t, next, *req.SDK)
+	}
+	return next, 0, nil
+}
+
+func (s *Server) applyPartSDK(t store.Task, p store.Part, raw string) (store.Part, int, error) {
+	sdk, status, err := s.checkPartSDK(raw)
+	if err != nil {
+		return p, status, err
+	}
+	next, err := taskq.EditSDK(t, p, sdk)
+	if err != nil {
+		return p, http.StatusConflict, err
+	}
+	return next, 0, nil
 }
 
 // partNamed is the part of task t in the repo whose folder is named name.

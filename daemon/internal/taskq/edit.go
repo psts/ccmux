@@ -94,6 +94,21 @@ func EditRun(t store.Task, p store.Part, hard bool) (store.Part, error) {
 	return WithRun(p, hard), nil
 }
 
+// EditSDK sets a part's builder SDK ("" for the queue's default, "claude", or
+// "antigravity") before its task starts or while the part is failed (before
+// retry). A worker already running keeps the SDK it was started with.
+func EditSDK(t store.Task, p store.Part, sdk string) (store.Part, error) {
+	sdk = strings.TrimSpace(sdk)
+	if !store.ValidSDK(sdk) {
+		return p, fmt.Errorf("unknown sdk: %s", sdk)
+	}
+	canRetry := p.Status == Failed && (t.Status == Running || t.Status == NeedsYou)
+	if !Editable(t.Status) && !canRetry {
+		return p, fmt.Errorf("task #%d is %s; a part's SDK changes only before it starts or before a retry", t.ID, t.Status)
+	}
+	return WithRunSDK(p, IsHard(p), sdk), nil
+}
+
 // Retry puts a failed part of a started task back to start again.
 func Retry(t store.Task, p store.Part) (store.Part, error) {
 	if p.Status != Failed || (t.Status != Running && t.Status != NeedsYou) {

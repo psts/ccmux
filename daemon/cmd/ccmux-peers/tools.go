@@ -219,6 +219,7 @@ var toolsList = []map[string]any{
 							"repo": map[string]any{"type": "string", "description": "The repo's folder name."},
 							"plan": map[string]any{"type": "string", "description": "The full plan for that repo's part."},
 							"hard": map[string]any{"type": "boolean", "description": "true if that repo's part is hard to build; see hard."},
+							"sdk":  map[string]any{"type": "string", "enum": []string{"claude", "antigravity", ""}, "description": "Optional builder SDK override for that repo's part."},
 						},
 						"required": []string{"repo", "plan"},
 					},
@@ -235,6 +236,11 @@ var toolsList = []map[string]any{
 				"hard": map[string]any{
 					"type":        "boolean",
 					"description": "file/edit: true has this repo's part (on edit, the part in repo) built by the strongest model, which is slower and costs more. Leave it out for most parts: the default model builds a part well from a full plan. Set it only when the part stays hard with the plan in hand: a design the plan leaves open, concurrency, or a change many files must agree on. A long plan is not a reason. On edit, false makes the part a normal one again.",
+				},
+				"sdk": map[string]any{
+					"type":        "string",
+					"enum":        []string{"claude", "antigravity", ""},
+					"description": "file/edit: optional builder SDK (\"claude\", \"antigravity\", or \"\" to follow Settings -> Tasks). When omitted on file, an Antigravity session defaults to \"antigravity\" and a Claude session follows Settings -> Tasks.",
 				},
 				"look": map[string]any{
 					"type":        "boolean",

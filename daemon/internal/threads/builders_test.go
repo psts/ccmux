@@ -203,3 +203,13 @@ func TestTheThreadToolAndFirstEditAreNotABuilders(t *testing.T) {
 		t.Fatalf("and restarts nothing in the middle of its work: %v", got)
 	}
 }
+
+func TestStartBuilderPassesSDK(t *testing.T) {
+	r := newRig(t)
+	b := r.builderFor("app")
+	b.Run = taskq.AgyHardRun
+	app := r.build(b)
+	if app.SDK != store.SDKAntigravity || app.Model != taskq.AgyHardRun.Model || app.Effort != taskq.AgyHardRun.Effort {
+		t.Fatalf("builder session did not carry Antigravity run: %+v", app)
+	}
+}

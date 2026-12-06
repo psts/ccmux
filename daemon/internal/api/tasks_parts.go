@@ -8,14 +8,16 @@ import (
 	"ccmux.dev/ccmuxd/internal/taskq"
 )
 
-// patchPart: PATCH /v1/tasks/{id}/parts/{part} with {plan} before the task
-// runs, or {retry: true} on a failed part of a running task.
+// patchPart: PATCH /v1/tasks/{id}/parts/{part} with {plan}, {sdk} before the
+// task runs (or {sdk} on a failed part before retry), or {retry: true} on a
+// failed part of a running task.
 func (s *Server) patchPart(w http.ResponseWriter, r *http.Request) {
 	if !s.tasksReady(w) {
 		return
 	}
 	var req struct {
 		Plan  *string `json:"plan"`
+		SDK   *string `json:"sdk"`
 		Retry bool    `json:"retry"`
 	}
 	if !decodeJSON(w, r, &req) {
@@ -31,23 +33,34 @@ func (s *Server) patchPart(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Retry {
-		s.retryPart(w, t, p)
+	next, status, err := s.applyPartPatch(t, p, req.Plan, req.SDK)
+	if err != nil {
+		writeError(w, status, err.Error())
 		return
 	}
-	next := p
-	if req.Plan != nil {
-		var err error
-		if next, err = taskq.EditPlan(t, p, *req.Plan); err != nil {
-			writeError(w, http.StatusConflict, err.Error())
-			return
-		}
+	if req.Retry {
+		s.retryPart(w, t, next)
+		return
 	}
 	if err := s.savePart(next); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, s.partViewOf(t, next))
+}
+
+func (s *Server) applyPartPatch(t store.Task, p store.Part, plan, rawSDK *string) (store.Part, int, error) {
+	next := p
+	if plan != nil {
+		var err error
+		if next, err = taskq.EditPlan(t, next, *plan); err != nil {
+			return p, http.StatusConflict, err
+		}
+	}
+	if rawSDK != nil {
+		return s.applyPartSDK(t, next, *rawSDK)
+	}
+	return next, 0, nil
 }
 
 // retryPart starts failed part p again (taskq.RetryTask): a feature with
@@ -59,7 +72,13 @@ func (s *Server) retryPart(w http.ResponseWriter, t store.Task, p store.Part) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	next, again, err := taskq.RetryTask(t, taskq.PartsOf(all, t.ID), p)
+	mine := taskq.PartsOf(all, t.ID)
+	for i := range mine {
+		if mine[i].ID == p.ID {
+			mine[i] = p
+		}
+	}
+	next, again, err := taskq.RetryTask(t, mine, p)
 	if err != nil {
 		writeError(w, http.StatusConflict, err.Error())
 		return

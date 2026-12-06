@@ -783,6 +783,12 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["taskSlotsTotal"] = taskCap
+	taskSDK, err := s.mgr.TaskBuilderSDK()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	resp["taskBuilderSdk"] = taskSDK
 	if !s.addLLMSettings(w, resp) {
 		return
 	}
@@ -852,6 +858,8 @@ type settingsRequest struct {
 	HarnessRules *[]harness.Rule `json:"harnessRules"`
 	// The most queued tasks built at once across every window; 0 for none.
 	TaskSlotsTotal *int `json:"taskSlotsTotal"`
+	// The default runner SDK for task builders ("claude" or "antigravity").
+	TaskBuilderSDK *string `json:"taskBuilderSdk"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -867,11 +875,18 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if !s.validateTaskBuilderSDK(w, req) {
+		return
+	}
 	if err := s.applySettings(req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	if err := taskCapOf(req, s.mgr.SetTaskSlotsTotal); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if err := taskSDKOf(req, s.mgr.SetTaskBuilderSDK); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
@@ -887,6 +902,25 @@ func taskCapOf(req settingsRequest, do func(int) error) error {
 		return nil
 	}
 	return do(*req.TaskSlotsTotal)
+}
+
+func taskSDKOf(req settingsRequest, do func(string) error) error {
+	if req.TaskBuilderSDK == nil {
+		return nil
+	}
+	return do(*req.TaskBuilderSDK)
+}
+
+func (s *Server) validateTaskBuilderSDK(w http.ResponseWriter, req settingsRequest) bool {
+	if req.TaskBuilderSDK == nil {
+		return true
+	}
+	sdk := strings.TrimSpace(*req.TaskBuilderSDK)
+	if err := manager.ValidateTaskBuilderSDK(sdk); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return s.sdkTaken(w, sdk)
 }
 
 // rejectSettings validates the request against the state it would produce,

@@ -30,6 +30,7 @@ type queuedPart struct {
 	Status  string `json:"status"`
 	Note    string `json:"note"`
 	BusName string `json:"busName"`
+	SDK     string `json:"sdk"`
 	Model   string `json:"model"`
 	Effort  string `json:"effort"`
 }
@@ -137,7 +138,11 @@ func taskNumbers(ids []int64) string {
 func partLine(p queuedPart) string {
 	line := fmt.Sprintf("    %s: %s (%s)", p.Repo, p.Status, p.BusName)
 	if p.Model != "" {
-		line += fmt.Sprintf("  built with %s, %s effort", p.Model, p.Effort)
+		if p.SDK == "antigravity" {
+			line += fmt.Sprintf("  built with antigravity (%s, %s effort)", p.Model, p.Effort)
+		} else {
+			line += fmt.Sprintf("  built with %s, %s effort", p.Model, p.Effort)
+		}
 	}
 	if p.Note != "" {
 		line += "  " + p.Note

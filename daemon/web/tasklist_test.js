@@ -75,6 +75,8 @@ test("a window with no number from the daemon gets no picker", () => {
 test("a part says what it is built with, and one from before says nothing", () => {
   assert.strictEqual(L.builtWith({ repo: "app", model: "opus", effort: "medium" }), "opus · medium effort");
   assert.strictEqual(L.builtWith({ repo: "app", model: "fable", effort: "high" }), "fable · high effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "antigravity", model: "gemini-4-neon", effort: "medium" }), "Antigravity · gemini-4-neon · medium effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "antigravity" }), "Antigravity");
   assert.strictEqual(L.builtWith({ repo: "app", model: "opus" }), "opus");
   assert.strictEqual(L.builtWith(part("app")), "");
 });

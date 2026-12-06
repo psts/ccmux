@@ -544,7 +544,8 @@ async function taskPartChecks(r, box, on, setReply) {
   on.click({ target: { closest: (sel) => (sel === "[data-act]" ? taskLine : sel === ".tq-task" ? { dataset: { id: "2" } } : null) } });
   check("an opened task's part says what it is built with", box.innerHTML.includes(">fable · high effort</span>"), box.innerHTML.slice(0, 1200));
   check("a part with no model says nothing about one",
-    box.innerHTML.includes('data-part="6"') && box.innerHTML.split("Claude starts with").length === 2, box.innerHTML.slice(0, 1200));
+    box.innerHTML.includes('data-part="6"') && box.innerHTML.split("this part starts with").length === 2, box.innerHTML.slice(0, 1200));
+  check("an editable part offers the Builder SDK picker", box.innerHTML.includes('data-act="partsdk"'), box.innerHTML.slice(0, 1200));
   await taskSessionChecks(r, box, on, setReply);
   await taskAfterChecks(r, box, on, setReply);
 }

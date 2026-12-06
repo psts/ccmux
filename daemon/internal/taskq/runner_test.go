@@ -581,6 +581,32 @@ func TestRunner_StartsEachPartOnItsRun(t *testing.T) {
 	}
 }
 
+// Flipping the queue's default BuilderSDK routes already-waiting parts with no
+// explicit SDK onto Antigravity; an unreadable BuilderSDK starts nothing new.
+func TestRunner_BuilderSDKRoutesWaitingParts(t *testing.T) {
+	g := newRig(t)
+	g.feature(1, 0, "app", "backend")
+	g.st.parts[0] = WithRun(g.st.parts[0], false)
+	g.st.parts[1] = WithRun(g.st.parts[1], true)
+	g.r.BuilderSDK = func() (string, error) { return "", errors.New("db locked") }
+	g.r.Tick()
+	if len(g.host.started) != 0 {
+		t.Fatalf("unreadable BuilderSDK still started %d builders", len(g.host.started))
+	}
+	g.r.BuilderSDK = func() (string, error) { return store.SDKAntigravity, nil }
+	g.r.Tick()
+	if len(g.host.started) != 2 {
+		t.Fatalf("started %d builders, want 2", len(g.host.started))
+	}
+	if g.host.started[0].Run != AgyNormalRun || g.host.started[1].Run != AgyHardRun {
+		t.Fatalf("started runs = %+v %+v, want AgyNormalRun / AgyHardRun", g.host.started[0].Run, g.host.started[1].Run)
+	}
+	app, be := g.partsOf(1)[0], g.partsOf(1)[1]
+	if app.SDK != store.SDKAntigravity || app.Model != AgyNormalRun.Model || be.SDK != store.SDKAntigravity || be.Effort != AgyHardRun.Effort {
+		t.Fatalf("saved parts = %+v %+v", app, be)
+	}
+}
+
 // A feature is ready to merge only when every part reported done; until
 // then it runs, and a part needing a person shows on the feature.
 func TestRunner_RollsUpParts(t *testing.T) {

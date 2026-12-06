@@ -149,7 +149,7 @@ func (s *Server) StartTaskRunner(ctx context.Context, every time.Duration, slots
 	r := &taskq.Runner{
 		Store: s.tasks, Host: host, Git: taskq.ExecGit{}, MergeGit: taskq.ExecGit{}, BuildersOff: buildersOff,
 		Jobs: merges, JobsOff: jobsOff, CheckLine: 20 * time.Minute, Lock: &s.tasksMu,
-		Slots: slots, WindowSlots: s.mgr.WindowSlots, TotalSlots: s.mgr.TaskSlotsTotal, WindowPriorities: s.mgr.WindowPriorities,
+		Slots: slots, WindowSlots: s.mgr.WindowSlots, TotalSlots: s.mgr.TaskSlotsTotal, BuilderSDK: s.mgr.TaskBuilderSDK, WindowPriorities: s.mgr.WindowPriorities,
 		Root: root, Now: time.Now,
 	}
 	s.taskSettler = r

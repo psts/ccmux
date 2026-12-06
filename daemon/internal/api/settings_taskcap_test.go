@@ -121,3 +121,42 @@ func TestSettings_AnUnreadableTaskCapIsAnError(t *testing.T) {
 		t.Fatalf("a readable cap = %d, want 3", got)
 	}
 }
+
+func readTaskSDK(t *testing.T, s *Server) string {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.getSettings(rec, httptest.NewRequest("GET", "/v1/settings", nil))
+	var got struct {
+		SDK *string `json:"taskBuilderSdk"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.SDK == nil {
+		t.Fatalf("settings carry no taskBuilderSdk: %v %s", err, rec.Body)
+	}
+	return *got.SDK
+}
+
+func TestSettings_TaskBuilderSDK(t *testing.T) {
+	s := settingsServer(t)
+	if got := readTaskSDK(t, s); got != store.SDKClaude {
+		t.Fatalf("fresh daemon builder sdk = %q, want claude", got)
+	}
+	if code := putTaskCap(s, `{"taskBuilderSdk":"antigravity"}`); code != 409 {
+		t.Fatalf("antigravity without host catalog = %d, want 409", code)
+	}
+	s.SetSDKCatalog(stubSDKCatalog{agy: true})
+	if code := putTaskCap(s, `{"taskBuilderSdk":"antigravity"}`); code != 200 {
+		t.Fatalf("put antigravity = %d", code)
+	}
+	if got, err := s.mgr.TaskBuilderSDK(); got != store.SDKAntigravity || err != nil || readTaskSDK(t, s) != store.SDKAntigravity {
+		t.Fatalf("after put: runner=%q %v settings=%q", got, err, readTaskSDK(t, s))
+	}
+	if code := putTaskCap(s, `{"taskBuilderSdk":"bogus"}`); code != 400 {
+		t.Fatalf("unknown sdk = %d, want 400", code)
+	}
+	if code := putTaskCap(s, `{"owner":""}`); code != 200 || readTaskSDK(t, s) != store.SDKAntigravity {
+		t.Fatalf("unrelated put changed taskBuilderSdk to %q", readTaskSDK(t, s))
+	}
+	if code := putTaskCap(s, `{"taskBuilderSdk":"claude"}`); code != 200 || readTaskSDK(t, s) != store.SDKClaude {
+		t.Fatalf("put back to claude left %q", readTaskSDK(t, s))
+	}
+}

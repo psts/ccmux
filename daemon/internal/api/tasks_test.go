@@ -831,3 +831,43 @@ func TestTasks_ForYouMark(t *testing.T) {
 		t.Fatalf("new lines after a read = %s", got)
 	}
 }
+
+func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
+	s := taskServer(t)
+	s.SetSDKCatalog(stubSDKCatalog{agy: true})
+	agyFiler := appRepo
+	agyFiler.sdk = store.SDKAntigravity
+	call(t, s, agyFiler, paneTaskReq{Action: "file", Title: "from agy", Plan: "p"})
+	call(t, s, appRepo, paneTaskReq{Action: "file", Title: "from claude", Plan: "p", Hard: boolp(true)})
+	got := tasksOf(t, s).Tasks
+	if p := got[0].Parts[0]; p.SDK != store.SDKAntigravity || p.Model != taskq.AgyNormalRun.Model {
+		t.Fatalf("filed from antigravity = %+v", p.Part)
+	}
+	if p := got[1].Parts[0]; p.SDK != "" || p.Model != taskq.HardRun.Model {
+		t.Fatalf("filed from claude = %+v", p.Part)
+	}
+	agy := store.SDKAntigravity
+	call(t, s, appRepo, paneTaskReq{Action: "edit", ID: 2, SDK: &agy})
+	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.SDK != store.SDKAntigravity || p.Model != taskq.AgyHardRun.Model || p.Effort != taskq.AgyHardRun.Effort {
+		t.Fatalf("after tool edit sdk = %+v", p.Part)
+	}
+	// Switching SDK + retrying a failed part in one PATCH saves the new SDK.
+	tk, _ := s.tasks.Task(2)
+	tk.Status = taskq.NeedsYou
+	s.tasks.SaveTask(*tk)
+	ps, _ := s.tasks.Parts()
+	for _, p := range ps {
+		if p.TaskID == 2 {
+			p.Status = taskq.Failed
+			p.SDK, p.Model, p.Effort = "", taskq.HardRun.Model, taskq.HardRun.Effort
+			s.tasks.SavePart(p)
+			rec := do(t, s, "PATCH", fmt.Sprintf("/v1/tasks/2/parts/%d", p.ID), `{"sdk":"antigravity","retry":true}`)
+			if rec.Code != 200 {
+				t.Fatalf("patch sdk+retry = %d %s", rec.Code, rec.Body)
+			}
+		}
+	}
+	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.Status != taskq.Pending || p.SDK != store.SDKAntigravity || p.Model != taskq.AgyHardRun.Model {
+		t.Fatalf("after sdk+retry = %+v", p.Part)
+	}
+}

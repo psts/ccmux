@@ -248,6 +248,14 @@
         `<div class="md">${L().reportHtml(MD().parse(p.note), esc)}</div></details>`;
     }
 
+    function partSdkHtml(t, p) {
+      if (!t.editable && !p.retryable) return "";
+      const cur = p.sdk || "";
+      const opts = [["", "SDK: Default"], ["claude", "SDK: Claude"], ["antigravity", "SDK: Antigravity"]];
+      return `<select class="tq-sdk-pick" data-act="partsdk" aria-label="Builder SDK" title="Builder SDK for this part">` +
+        opts.map(([v, label]) => `<option value="${v}"${v === cur ? " selected" : ""}>${label}</option>`).join("") + `</select>`;
+    }
+
     function partHtml(t, p) {
       const plan = t.editable
         ? `<textarea class="tq-edit-plan" data-field="plan" data-key="p${p.id}" spellcheck="false">${esc(draft("p" + p.id, p.plan))}</textarea>`
@@ -255,12 +263,12 @@
       const where = p.branch ? ` · ${esc(p.busName)} on ${esc(p.branch)}` : "";
       const run = L().builtWith(p);
       const b = (act, label) => `<button type="button" data-act="${act}">${esc(label)}</button>`;
-      const buttons = (p.workspaceId || p.sessionId ? b("session", "Open session") : "") + (p.retryable ? b("retry", "Retry") : "") +
+      const buttons = partSdkHtml(t, p) + (p.workspaceId || p.sessionId ? b("session", "Open session") : "") + (p.retryable ? b("retry", "Retry") : "") +
         (p.sendBackable ? b("sendback", "Send back to worker") : "");
       return `<div class="tq-part" data-part="${p.id}"><div class="tq-part-head">` +
         `<span class="tq-repo-chip tq-part-${esc(p.status)}">${esc(p.repo)}</span>` +
         `<span class="tq-part-status">${esc(L().partWord(p.status))}</span>` +
-        (run ? `<span class="tq-meta" title="The model and effort this part's Claude starts with">${esc(run)}</span>` : "") +
+        (run ? `<span class="tq-meta" title="The SDK, model and effort this part starts with">${esc(run)}</span>` : "") +
         (p.note ? `<span class="tq-note">${esc(L().preview(p.note))}</span>` : "") +
         `<span class="tq-meta">${where}</span>${buttons ? `<span class="tq-actions">${buttons}</span>` : ""}</div>${reportHtml(p)}${plan}</div>`;
     }
@@ -278,8 +286,8 @@
 
     // --- acting ---
 
-    // The header's pickers, by their data-act; the rest act on a task.
-    const PICKERS = new Set(["repo", "slots", "priority"]);
+    // The pickers, by their data-act; the rest act on a task click.
+    const PICKERS = new Set(["repo", "slots", "priority", "partsdk"]);
 
     // wire hangs the handlers on the box once; every redraw reuses them.
     function wire(b) {
@@ -291,6 +299,10 @@
         const kind = e.target.dataset.act;
         if (kind === "repo") { q.repo = e.target.value; render(); }
         if (kind === "slots" || kind === "priority") setNumber(kind, Number(e.target.value));
+        if (kind === "partsdk") {
+          const el = e.target.closest(".tq-task"), part = e.target.closest("[data-part]");
+          if (el && part) send(`/${Number(el.dataset.id)}/parts/${Number(part.dataset.part)}`, "PATCH", { sdk: e.target.value });
+        }
       });
       // A report's <details> keeps its open state across redraws. toggle
       // does not bubble, so it is caught on the way down.

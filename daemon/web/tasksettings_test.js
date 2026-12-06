@@ -16,3 +16,14 @@ test("a cap the daemon did not send gets no picker", () => {
   assert.deepStrictEqual(T.capChoices(undefined), []);
   assert.deepStrictEqual(T.capChoices(null), []);
 });
+
+test("the Builder SDK picker offers Claude and Antigravity and hides unavailable ones", () => {
+  assert.deepStrictEqual(T.sdkChoices("claude", null).map((c) => [c.value, c.label, c.selected]), [
+    ["claude", "Claude", true], ["antigravity", "Antigravity", false],
+  ]);
+  assert.deepStrictEqual(T.sdkChoices("antigravity", [{ id: "claude", available: true }, { id: "antigravity", available: true }]).map((c) => [c.value, c.selected]), [
+    ["claude", false], ["antigravity", true],
+  ]);
+  assert.deepStrictEqual(T.sdkChoices("claude", [{ id: "claude", available: true }, { id: "antigravity", available: false }]).map((c) => c.value), ["claude"]);
+  assert.deepStrictEqual(T.sdkChoices(undefined, null), []);
+});

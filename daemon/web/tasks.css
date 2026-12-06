@@ -64,7 +64,7 @@
 .tasks .tq-repo-chip.tq-part-ready { border-color: var(--tq-done); color: var(--tq-done); }
 .tasks .tq-repo-chip.tq-part-needs_you, .tasks .tq-repo-chip.tq-part-failed { border-color: var(--tq-needs); color: var(--tq-needs); }
 .tasks .tq-actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.tasks .tq-actions button {
+.tasks .tq-actions button, .tasks .tq-sdk-pick {
   background: var(--bg); border: 1px solid var(--line); color: var(--fg);
   font-size: 12px; padding: 3px 10px; border-radius: 4px; cursor: pointer;
 }
