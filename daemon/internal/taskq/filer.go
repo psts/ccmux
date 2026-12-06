@@ -39,8 +39,13 @@ var builderFiler = regexp.MustCompile(`-task-\d+$`)
 
 func landedMsgID(id int64) string { return fmt.Sprintf("task-landed-%d", id) }
 
-func drainMsgID(window string, top int64, filer string) string {
-	return fmt.Sprintf("queue-drained-%s-%d-%s", window, top, filer)
+type filerTarget struct{ name, pane string }
+
+func drainMsgID(window string, top int64, f filerTarget) string {
+	if f.pane != "" {
+		return fmt.Sprintf("queue-drained-%s-%d-%s-%s", window, top, f.name, f.pane)
+	}
+	return fmt.Sprintf("queue-drained-%s-%d-%s", window, top, f.name)
 }
 
 // openIn counts the open tasks in window.
@@ -93,21 +98,21 @@ func (r *Runner) told(id int64) {
 		if t.ID != id || t.Status != Done {
 			continue
 		}
-		r.tellFiler(t.WindowID, t.FiledBy, id, landedMsgID(id), landedText(t, PartsOf(parts, id), openIn(tasks, t.WindowID)), true)
+		r.tellFiler(t.WindowID, filerTarget{name: t.FiledBy, pane: t.FilerPane}, id, landedMsgID(id), landedText(t, PartsOf(parts, id), openIn(tasks, t.WindowID)), true)
 		r.checkDrain(t.WindowID, &t)
 	}
 }
 
 // tellFiler sends one message to a task's filer and logs what went wrong.
-// FiledBy is the filing session's workspace name, which the host turns
-// into the repo's main session on the bus.
-func (r *Runner) tellFiler(window, filer string, id int64, msgID, text string, quiet bool) {
-	if filer == "" || builderFiler.MatchString(filer) {
-		log.Printf("tasks: telling filer of #%d: %q is no session to tell; skipped", id, filer)
+// filer.pane reaches the filing session directly when still open; otherwise
+// filer.name (the workspace name) reaches the repo's main session on the bus.
+func (r *Runner) tellFiler(window string, filer filerTarget, id int64, msgID, text string, quiet bool) {
+	if filer.name == "" || builderFiler.MatchString(filer.name) {
+		log.Printf("tasks: telling filer of #%d: %q is no session to tell; skipped", id, filer.name)
 		return
 	}
-	if err := r.Host.TellFiler(window, filer, msgID, text, quiet); err != nil {
-		log.Printf("tasks: telling filer %q of #%d: %v", filer, id, err)
+	if err := r.Host.TellFiler(window, filer.name, filer.pane, msgID, text, quiet); err != nil {
+		log.Printf("tasks: telling filer %q of #%d: %v", filer.name, id, err)
 	}
 }
 
@@ -242,17 +247,23 @@ func landedSince(tasks []store.Task, window string, mark int64) ([]store.Task, i
 	return out, newest
 }
 
-// filersOf is who filed the tasks, sorted, once each.
-func filersOf(batch []store.Task) []string {
-	seen := map[string]bool{}
-	var out []string
+// filersOf is who filed the tasks, sorted, once per (workspace, filing pane).
+func filersOf(batch []store.Task) []filerTarget {
+	seen := map[filerTarget]bool{}
+	var out []filerTarget
 	for _, t := range batch {
-		if !seen[t.FiledBy] {
-			seen[t.FiledBy] = true
-			out = append(out, t.FiledBy)
+		f := filerTarget{name: t.FiledBy, pane: t.FilerPane}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
 		}
 	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].name != out[j].name {
+			return out[i].name < out[j].name
+		}
+		return out[i].pane < out[j].pane
+	})
 	return out
 }
 

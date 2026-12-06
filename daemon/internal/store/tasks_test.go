@@ -194,24 +194,24 @@ func TestParts_OnePerRepoAndSave(t *testing.T) {
 	}
 }
 
-// A task keeps the window it was filed in, and a save never moves it: only
-// filing sets the window.
+// A task keeps the window and filing pane it was filed in, and a save never
+// moves them: only filing sets them.
 func TestTasks_KeepTheirWindow(t *testing.T) {
 	st := taskStore(t)
-	id, err := addTask(st, Task{Title: "one", Status: "waiting", WindowID: "win-a"})
+	id, err := addTask(st, Task{Title: "one", Status: "waiting", WindowID: "win-a", FilerPane: "pane-agy"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.Task(id)
-	if got == nil || got.WindowID != "win-a" {
-		t.Fatalf("filed = %+v, want window win-a", got)
+	if got == nil || got.WindowID != "win-a" || got.FilerPane != "pane-agy" {
+		t.Fatalf("filed = %+v, want window win-a and filerPane pane-agy", got)
 	}
-	got.WindowID, got.Title = "win-b", "renamed"
+	got.WindowID, got.FilerPane, got.Title = "win-b", "pane-other", "renamed"
 	if _, err := st.SaveTask(*got); err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := st.Task(id); again.WindowID != "win-a" || again.Title != "renamed" {
-		t.Fatalf("after a save = %+v, want renamed and still in win-a", again)
+	if again, _ := st.Task(id); again.WindowID != "win-a" || again.FilerPane != "pane-agy" || again.Title != "renamed" {
+		t.Fatalf("after a save = %+v, want renamed and still in win-a with pane-agy", again)
 	}
 }
 

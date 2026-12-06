@@ -54,12 +54,26 @@ func (s *Service) NotifyPane(paneID, text string) error {
 	return s.NotifyPaneAs(paneID, "", text)
 }
 
+// ErrNoPeerOnPane reports that no present session is registered on the
+// addressed pane: callers like taskHost.TellFiler use it to fall back to the
+// repo's main session when a filing thread has closed.
+var ErrNoPeerOnPane = errors.New("no Claude is on the bus in that pane")
+
 // NotifyPaneAs is NotifyPane for a message that has a fixed id (msgID, ""
 // for none): the task runner handing a worker back its failed merge, from
 // its outbox, which says a notice again when it was cut off before it could
 // write down that it was said. A message whose id is in the log already is
 // not stored or pushed a second time, and that is no error: it was heard.
 func (s *Service) NotifyPaneAs(paneID, msgID, text string) error {
+	return s.NotifyPaneNotice(paneID, msgID, text, false)
+}
+
+// NotifyPaneNotice sends text from the bus to the present session on paneID
+// under fixed id msgID. With quiet=true it stores a quiet notice in that
+// session's mailbox without waking it; with quiet=false it delivers and wakes
+// an asleep runner session. Returns ErrNoPeerOnPane when no present peer is on
+// paneID (after checking msgID dedupe so a redelivery never falls back).
+func (s *Service) NotifyPaneNotice(paneID, msgID, text string, quiet bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	said, err := s.st.HasPeerMsg(msgID)
@@ -72,9 +86,17 @@ func (s *Service) NotifyPaneAs(paneID, msgID, text string) error {
 		}
 		ev := systemEvent(p, s.groupOfLocked(p), text)
 		ev.MsgID = msgID
+		if quiet {
+			ev.Quiet, ev.SentAt = true, s.Now().UnixMilli()
+			if _, err := s.st.AppendPeerEvent(ev); err != nil {
+				return err
+			}
+			s.fanToListenersLocked(ev)
+			return nil
+		}
 		return s.deliverLocked(ev)
 	}
-	return errors.New("no Claude is on the bus in that pane")
+	return ErrNoPeerOnPane
 }
 
 // NotifyNamed sends text, from the bus itself, to whoever name reaches in

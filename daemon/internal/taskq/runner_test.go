@@ -155,11 +155,11 @@ type fakeHost struct {
 
 // filerSaid is one message the bus took for a task's filer.
 type filerSaid struct {
-	window, filer, msgID, text string
-	quiet                      bool
+	window, filer, filerPane, msgID, text string
+	quiet                                 bool
 }
 
-func (h *fakeHost) TellFiler(windowID, filer, msgID, text string, quiet bool) error {
+func (h *fakeHost) TellFiler(windowID, filer, filerPane, msgID, text string, quiet bool) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.filerTry++
@@ -171,7 +171,7 @@ func (h *fakeHost) TellFiler(windowID, filer, msgID, text string, quiet bool) er
 			return nil
 		}
 	}
-	h.filed = append(h.filed, filerSaid{windowID, filer, msgID, text, quiet})
+	h.filed = append(h.filed, filerSaid{windowID, filer, filerPane, msgID, text, quiet})
 	return nil
 }
 

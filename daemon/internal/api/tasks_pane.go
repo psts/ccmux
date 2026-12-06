@@ -197,6 +197,20 @@ func (s *Server) filingSDK(paneID string) (string, error) {
 	return store.SDKAntigravity, nil
 }
 
+// filerPaneOf is the pane id stamped on a newly filed task so merged and
+// queue-drained notices return to the session that filed it. Planners return
+// "" because a planner ends once its to-do line empties, so its tasks report
+// back to the repo's main session.
+func (s *Server) filerPaneOf(paneID string) string {
+	if paneID == "" {
+		return ""
+	}
+	if info, ok := s.mgr.RunnerPane(paneID); ok && info.Planner {
+		return ""
+	}
+	return paneID
+}
+
 // checkPartSDK validates an explicit part SDK ("" is valid: follow Settings).
 func (s *Server) checkPartSDK(sdk string) (string, int, error) {
 	sdk = strings.TrimSpace(sdk)
@@ -281,7 +295,7 @@ func (s *Server) fileTask(who taskFiler, req paneTaskReq) (string, int, error) {
 		parts[i].Status, parts[i].FiledBy, parts[i].CreatedAt, parts[i].UpdatedAt = taskq.Pending, who.session, now, now
 	}
 	id, err := s.tasks.AddTaskWithParts(
-		store.Task{Title: strings.TrimSpace(req.Title), Status: taskq.Waiting, AfterIDs: after, Look: deref(req.Look), FiledBy: who.session, WindowID: who.window, CreatedAt: now, UpdatedAt: now},
+		store.Task{Title: strings.TrimSpace(req.Title), Status: taskq.Waiting, AfterIDs: after, Look: deref(req.Look), FiledBy: who.session, FilerPane: s.filerPaneOf(who.pane), WindowID: who.window, CreatedAt: now, UpdatedAt: now},
 		parts)
 	if err != nil {
 		return "", http.StatusInternalServerError, err

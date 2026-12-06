@@ -1,6 +1,9 @@
 package peers
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 // A window notice reaches every session in that window from the bus
 // itself, never the session it is about, and nobody in another window.
@@ -100,12 +103,28 @@ func TestNotifyPaneAs_TheSameIDIsHeardOnce(t *testing.T) {
 	if evs, _ := svc.Poll(worker.PeerID); len(evs) != 3 {
 		t.Fatalf("another id and two notices with none are three more messages: %v", evs)
 	}
-	// A notice nobody is there to hear is an error the first time; said
+	// A notice nobody is there to hear is ErrNoPeerOnPane the first time; said
 	// again after it was heard, it is no error even with the worker gone.
-	if err := svc.NotifyPaneAs("p-nobody", "some-id", "hello"); err == nil {
-		t.Fatal("a notice to a pane with no session was reported delivered")
+	if err := svc.NotifyPaneAs("p-nobody", "some-id", "hello"); !errors.Is(err, ErrNoPeerOnPane) {
+		t.Fatalf("a notice to a pane with no session = %v, want ErrNoPeerOnPane", err)
 	}
 	if err := svc.NotifyPaneAs("p-nobody", id, "the merge failed"); err != nil {
 		t.Fatalf("a notice that was heard is said again to nobody: %v", err)
+	}
+}
+
+func TestNotifyPaneNotice_QuietStoresOnceAndNeverWakes(t *testing.T) {
+	svc, _ := newTestService(t)
+	thread := registerPane(svc, "p-thread", "/r/app")
+	for i := 0; i < 2; i++ {
+		if err := svc.NotifyPaneNotice("p-thread", "task-landed-9", "Task #9 merged", true); err != nil {
+			t.Fatalf("quiet %d: %v", i, err)
+		}
+	}
+	if pending, err := svc.st.PendingNotices(thread.PeerID); err != nil || len(pending) != 1 || pending[0].Text != "Task #9 merged" {
+		t.Fatalf("pending quiet notices = %+v %v, want one", pending, err)
+	}
+	if err := svc.NotifyPaneNotice("p-absent", "task-landed-10", "Task #10 merged", true); !errors.Is(err, ErrNoPeerOnPane) {
+		t.Fatalf("quiet to absent pane = %v, want ErrNoPeerOnPane", err)
 	}
 }

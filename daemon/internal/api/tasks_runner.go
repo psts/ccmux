@@ -43,15 +43,21 @@ func (h taskHost) TellWorker(paneID, msgID, text string) error {
 	return nil
 }
 
-// TellFiler sends a task's filer text over the bus: the main session of
-// the repo of the workspace called filer in windowID, by its plain name in
-// the window's group (peers.NotifyNamed). A task a repo's planner filed
-// (planner.go) carries the repo's workspace too, so this reaches the
-// repo's main session, not the planner: wanted, since the planner ends
-// when its cache is cold and the main session is the repo's lead.
-func (h taskHost) TellFiler(windowID, filer, msgID, text string, quiet bool) error {
+// TellFiler sends a task's filer text over the bus. When filerPane is set and
+// that session is still on the bus (for example a thread or Antigravity
+// session that filed the task), it goes directly there. Otherwise (a planner's
+// task, an older task without filerPane, or a filing thread that has ended),
+// it falls back to the repo's main session by its plain folder name
+// (peers.NotifyNamed).
+func (h taskHost) TellFiler(windowID, filer, filerPane, msgID, text string, quiet bool) error {
 	if h.peers == nil {
 		return errors.New("this daemon runs no peers bus")
+	}
+	if filerPane != "" {
+		err := h.peers.NotifyPaneNotice(filerPane, msgID, text, quiet)
+		if err == nil || !errors.Is(err, peers.ErrNoPeerOnPane) {
+			return err
+		}
 	}
 	group, repo, err := h.filerOnBus(windowID, filer)
 	if err != nil {

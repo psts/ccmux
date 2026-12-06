@@ -17,11 +17,12 @@ type Task struct {
 	// AfterIDs is "starts after": the tasks that must all be done and
 	// merged before this one starts. A change replaces the list, never
 	// edits it in place: tasks are copied by value all over.
-	AfterIDs []int64 `json:"afterIds,omitempty"`
-	Position int64   `json:"position"`
-	Note     string  `json:"note,omitempty"`
-	FiledBy  string  `json:"filedBy,omitempty"`
-	WindowID string  `json:"windowId,omitempty"` // the ccmux window it was filed in; its queue
+	AfterIDs  []int64 `json:"afterIds,omitempty"`
+	Position  int64   `json:"position"`
+	Note      string  `json:"note,omitempty"`
+	FiledBy   string  `json:"filedBy,omitempty"`
+	FilerPane string  `json:"filerPane,omitempty"`
+	WindowID  string  `json:"windowId,omitempty"` // the ccmux window it was filed in; its queue
 	// AutoFixes counts the times a failed merge went back to a worker on its
 	// own, without a person (taskq/sendback.go).
 	AutoFixes int `json:"autoFixes,omitempty"`
@@ -44,7 +45,7 @@ type Task struct {
 	FinishedAt int64 `json:"finishedAt,omitempty"`
 }
 
-const taskCols = "id,title,status,after_ids,position,note,filed_by,window_id,auto_fixes,fix_part,look,for_you_read,created_at,updated_at,started_at,finished_at"
+const taskCols = "id,title,status,after_ids,position,note,filed_by,filer_pane,window_id,auto_fixes,fix_part,look,for_you_read,created_at,updated_at,started_at,finished_at"
 
 // AddTaskWithParts files a task at the back of the queue together with all
 // its parts, in one step: a task left without parts could never start, and
@@ -58,7 +59,7 @@ func (s *SQLite) AddTaskWithParts(t Task, parts []Part) (int64, error) {
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	res, err := tx.Exec(addTaskSQL, t.Title, t.Status, idsText(t.AfterIDs), t.Note, t.FiledBy, t.WindowID, t.Look, t.CreatedAt, t.UpdatedAt)
+	res, err := tx.Exec(addTaskSQL, t.Title, t.Status, idsText(t.AfterIDs), t.Note, t.FiledBy, t.FilerPane, t.WindowID, t.Look, t.CreatedAt, t.UpdatedAt)
 	if err != nil {
 		return 0, err
 	}
@@ -75,8 +76,8 @@ func (s *SQLite) AddTaskWithParts(t Task, parts []Part) (int64, error) {
 }
 
 const addTaskSQL = `
-INSERT INTO tasks (title,status,after_ids,position,note,filed_by,window_id,look,created_at,updated_at)
-VALUES (?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM tasks),?,?,?,?,?,?)`
+INSERT INTO tasks (title,status,after_ids,position,note,filed_by,filer_pane,window_id,look,created_at,updated_at)
+VALUES (?,?,?,(SELECT COALESCE(MAX(position),0)+1 FROM tasks),?,?,?,?,?,?,?)`
 
 // Task returns one task, or nil when there is none with that id.
 func (s *SQLite) Task(id int64) (*Task, error) {
@@ -208,6 +209,19 @@ func migrateTaskLook(db *sql.DB) error {
 	return nil
 }
 
+// migrateTaskFilerPane adds the pane id of the session that filed a task, so
+// merged and queue-drained notices return to the filing session (for example
+// a thread or Antigravity session) rather than always the repo's main session.
+// Strict: every task read selects it. Tasks from before carry none and fall
+// back to the repo's main session.
+func migrateTaskFilerPane(db *sql.DB) error {
+	_, err := db.Exec(`ALTER TABLE tasks ADD COLUMN filer_pane TEXT DEFAULT ''`)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return fmt.Errorf("migrate tasks.filer_pane: %w", err)
+	}
+	return nil
+}
+
 // migrateTaskAfterIDs adds the list of tasks a task starts after, and
 // carries over the one task each could name before (after_id, which stays
 // where it is and is no longer read or written). Strict: every task read
@@ -271,7 +285,7 @@ func (s *SQLite) queryTasks(query string, args ...any) ([]Task, error) {
 	for rows.Next() {
 		var t Task
 		var after string
-		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &after, &t.Position, &t.Note, &t.FiledBy,
+		if err := rows.Scan(&t.ID, &t.Title, &t.Status, &after, &t.Position, &t.Note, &t.FiledBy, &t.FilerPane,
 			&t.WindowID, &t.AutoFixes, &t.FixPart, &t.Look, &t.ForYouRead, &t.CreatedAt, &t.UpdatedAt, &t.StartedAt, &t.FinishedAt); err != nil {
 			return nil, err
 		}

@@ -55,11 +55,13 @@ type Host interface {
 	// (notices.go).
 	TellWorker(paneID, msgID, text string) error
 	// TellFiler sends text to the session that filed a task in windowID:
-	// filer is its workspace's name (store.Task.FiledBy), which reaches the
-	// repo's main session on the bus. quiet is a notice that wakes nobody;
-	// otherwise the message wakes it. msgID is the message's fixed id: said
-	// again under it, it is heard once (filer.go).
-	TellFiler(windowID, filer, msgID, text string, quiet bool) error
+	// filerPane is that session's pane id when known (non-empty for threads,
+	// main and terminal sessions; empty for planners and older tasks). When
+	// filerPane is empty or that session has ended, filer (store.Task.FiledBy)
+	// reaches the repo's main session on the bus. quiet is a notice that wakes
+	// nobody; otherwise the message wakes it. msgID is the message's fixed id:
+	// said again under it, it is heard once (filer.go).
+	TellFiler(windowID, filer, filerPane, msgID, text string, quiet bool) error
 }
 
 // Runner starts waiting tasks while slots are free (a slot is a feature:

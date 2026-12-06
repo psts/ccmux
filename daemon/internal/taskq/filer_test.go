@@ -112,6 +112,28 @@ func TestFiler_EachFilerOfTheBatchIsWoken(t *testing.T) {
 	}
 }
 
+func TestFiler_DistinctFilingPanesInOneRepoEachGetTold(t *testing.T) {
+	g := twoBuilt(t, "app")
+	g.filedIn(1, "w1", "ccmux")
+	g.filedIn(2, "w1", "ccmux")
+	g.st.tasks[0].FilerPane = "pane-agy"
+	g.st.tasks[1].FilerPane = "pane-main"
+	g.tick()
+	g.tick()
+	quiet := g.said(true)
+	if len(quiet) != 2 || quiet[0].filerPane != "pane-agy" || quiet[1].filerPane != "pane-main" {
+		t.Fatalf("quiet notices = %+v, want pane-agy then pane-main", quiet)
+	}
+	var to []string
+	for _, w := range g.said(false) {
+		to = append(to, w.filerPane+"="+w.msgID)
+	}
+	want := "pane-agy=queue-drained-w1-2-ccmux-pane-agy,pane-main=queue-drained-w1-2-ccmux-pane-main"
+	if strings.Join(to, ",") != want {
+		t.Fatalf("woken = %q, want %q", strings.Join(to, ","), want)
+	}
+}
+
 func TestFiler_AnotherWindowsWaitingTaskDoesNotHoldThisDrain(t *testing.T) {
 	g := builtRig(t, "app")
 	g.filedIn(1, "w1", "ccmux")
