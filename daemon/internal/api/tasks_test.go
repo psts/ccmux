@@ -12,10 +12,12 @@ import (
 	"time"
 
 	"ccmux.dev/ccmuxd/internal/jobs"
+	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
+	"ccmux.dev/ccmuxd/internal/tmux"
 )
 
 func taskServer(t *testing.T) *Server {
@@ -1137,5 +1139,155 @@ func TestTasks_DeleteRefusesWhileTidyOpen(t *testing.T) {
 	}
 	if len(dropped) != 0 {
 		t.Fatalf("delete on done task force-dropped preserved worktrees: %v", dropped)
+	}
+}
+
+type failLookTaskStore struct {
+	taskStore
+	lookErr error
+}
+
+func (f failLookTaskStore) SetTaskLook(id int64, look bool) (bool, error) {
+	if f.lookErr != nil {
+		return false, f.lookErr
+	}
+	return f.taskStore.SetTaskLook(id, look)
+}
+
+// Off-lock worktree cleanup releases s.tasksMu for unrelated requests, blocks
+// concurrent mutations on the cleaning task with 409, re-checks waiters after
+// reacquiring s.tasksMu on DELETE, aborts DELETE with 409 if ClearTaskFolder
+// fails, and never leaks cleaningTasks when markLook fails after a cancel.
+func TestTasks_OffLockCleanupConcurrencyAndErrorPaths(t *testing.T) {
+	s := taskServer(t)
+	twoParts(t, s) // #1
+	twoParts(t, s) // #2 (unrelated task)
+	tk1, _ := s.tasks.Task(1)
+	tk1.Status = taskq.Running
+	s.tasks.SaveTask(*tk1)
+	parts, _ := s.tasks.Parts()
+	parts[0].Status, parts[0].Worktree, parts[0].Branch = taskq.Running, "/wt/app/task-1", "task/1-x"
+	s.tasks.SavePart(parts[0])
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	s.dropTaskWork = func(repo, wt, branch string) error {
+		close(started)
+		<-release
+		return nil
+	}
+	doneCancel := make(chan int, 1)
+	go func() {
+		doneCancel <- do(t, s, "PATCH", "/v1/tasks/1", `{"status":"cancelled"}`).Code
+	}()
+	<-started
+
+	// Unrelated task requests succeed while dropTaskWork runs (proves tasksMu is unlocked).
+	if rec := do(t, s, "PATCH", "/v1/tasks/2", `{"title":"renamed while #1 cleans"}`); rec.Code != 200 {
+		close(release)
+		t.Fatalf("unrelated PATCH blocked during cleanup: %d %s", rec.Code, rec.Body)
+	}
+	// Concurrent requeue, delete, and pane cancel on #1 all return 409 while cleaning.
+	if rec := do(t, s, "PATCH", "/v1/tasks/1", `{"status":"waiting"}`); rec.Code != 409 {
+		close(release)
+		t.Fatalf("concurrent requeue during cleanup = %d, want 409", rec.Code)
+	}
+	if rec := do(t, s, "DELETE", "/v1/tasks/1", ""); rec.Code != 409 {
+		close(release)
+		t.Fatalf("concurrent delete during cleanup = %d, want 409", rec.Code)
+	}
+	if _, status, _ := s.applyPaneTask(appRepo, paneTaskReq{Action: "cancel", ID: 1}); status != 409 {
+		close(release)
+		t.Fatalf("concurrent pane cancel during cleanup = %d, want 409", status)
+	}
+	close(release)
+	if code := <-doneCancel; code != 200 {
+		t.Fatalf("cancel finished with %d, want 200", code)
+	}
+
+	// DELETE re-checks waiters after off-lock worktree removal: if #2 starts
+	// waiting on #1 while #1's leftover worktree is being dropped, DELETE must
+	// refuse with 409 and preserve #1.
+	parts, _ = s.tasks.Parts()
+	parts[0].Worktree, parts[0].Branch = "/wt/app/task-1-leftover", "task/1-x"
+	s.tasks.SavePart(parts[0])
+	started2 := make(chan struct{})
+	release2 := make(chan struct{})
+	s.dropTaskWork = func(repo, wt, branch string) error {
+		close(started2)
+		<-release2
+		return nil
+	}
+	doneDel := make(chan int, 1)
+	go func() {
+		doneDel <- do(t, s, "DELETE", "/v1/tasks/1", "").Code
+	}()
+	<-started2
+	// Seed #2 as a waiter on #1 while #1's DELETE is off-lock to exercise post-unlock revalidation.
+	tkWait, _ := s.tasks.Task(2)
+	tkWait.AfterIDs = []int64{1}
+	s.tasks.SaveTask(*tkWait)
+	close(release2)
+	if code := <-doneDel; code != 409 {
+		t.Fatalf("DELETE after new waiter appeared = %d, want 409", code)
+	}
+	if still, _ := s.tasks.Task(1); still == nil {
+		t.Fatal("DELETE removed task #1 despite new waiter")
+	}
+
+	// ClearTaskFolder failure on DELETE returns 409 and preserves the task row.
+	tkWait.AfterIDs = nil
+	s.tasks.SaveTask(*tkWait)
+	st2, err := store.Open(filepath.Join(t.TempDir(), "clearfail.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st2.Close() })
+	mgr2 := manager.New(context.Background(), &tmux.Server{Socket: "unused"}, st2)
+	mgr2.EndRunnerSession = func(string) error { return errors.New("systemd stuck") }
+	s2 := &Server{mgr: mgr2}
+	s2.SetTasks(st2)
+	s2.dropTaskWork = func(repo, wt, branch string) error { return nil }
+	twoParts(t, s2)
+	tkC, _ := st2.Task(1)
+	tkC.Status = taskq.Cancelled
+	st2.SaveTask(*tkC)
+	ps2, _ := st2.Parts()
+	ps2[0].Worktree, ps2[0].Branch = "/wt/app/task-clearfail", "task/1-cf"
+	st2.SavePart(ps2[0])
+	if err := st2.AddRunnerSession(store.RunnerSession{
+		ID: "b-stuck", PaneID: "p-stuck", WorkspaceID: "w1", Name: "app-task-1",
+		Cwd: ps2[0].Worktree, Worktree: ps2[0].Worktree, Role: store.RoleBuilder, Wanted: store.SessionRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s2, "DELETE", "/v1/tasks/1", ""); rec.Code != 409 {
+		t.Fatalf("DELETE with failing ClearTaskFolder = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if still, _ := st2.Task(1); still == nil {
+		t.Fatal("DELETE removed task #1 despite ClearTaskFolder failure")
+	}
+
+	// Test markLook failure after cancel never leaks cleaningTasks[2].
+	origStore := s.tasks
+	tk2, _ := origStore.Task(2)
+	tk2.Status = taskq.Running
+	origStore.SaveTask(*tk2)
+	parts, _ = origStore.Parts()
+	for _, p := range parts {
+		if p.TaskID == 2 && p.RepoPath == "/p/app" {
+			p.Status, p.Worktree, p.Branch = taskq.Running, "/wt/app/task-2", "task/2-y"
+			origStore.SavePart(p)
+		}
+	}
+	s.dropTaskWork = func(repo, wt, branch string) error { return nil }
+	s.tasks = failLookTaskStore{taskStore: origStore, lookErr: errors.New("look db error")}
+	if rec := do(t, s, "PATCH", "/v1/tasks/2", `{"status":"cancelled","look":true}`); rec.Code != 500 {
+		t.Fatalf("cancel+failing look = %d, want 500", rec.Code)
+	}
+	s.tasks = origStore
+	// cleaningTasks[2] must have been cleared so DELETE succeeds instead of wedging at 409.
+	if rec := do(t, s, "DELETE", "/v1/tasks/2", ""); rec.Code != 204 {
+		t.Fatalf("DELETE after cancel+failing look = %d %s, want 204 (cleaningTasks leaked)", rec.Code, rec.Body)
 	}
 }

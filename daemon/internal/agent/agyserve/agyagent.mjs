@@ -478,14 +478,14 @@ export class AgyAgent {
   // Fail-closed: any unexpected error or missing write path refuses the call.
   async checkFence(name, input, tc = {}) {
     try {
-      const { name: mappedName, inputs, missingPath, cmdCwd } = fenceCandidates(name, input, tc);
-      if (missingPath && (this.loadoutDir || this.o.keepOut || this.o.keepOutFiles || this.o.writeRoot)) {
+      const { name: mappedName, inputs, missingPath, cmdCwds } = fenceCandidates(name, input, tc);
+      if (missingPath && mappedName !== "Read" && (this.loadoutDir || this.hasFence)) {
         const reason = "ccmux: write tool call is missing a target path, so it is refused.";
         this.log(`read only: ${mappedName} refused: ${reason}`);
         this.emit(this.transcript.note(reason, "warning"));
         return { decision: "deny", reason };
       }
-      const cwdDeny = commandCwdVerdict(mappedName, cmdCwd, inputs.map((i) => i.command || "").filter(Boolean), this.o.keepOut, this.cwd);
+      const cwdDeny = commandCwdVerdict(mappedName, cmdCwds, inputs.map((i) => i.command || "").filter(Boolean), this.o.keepOut, this.cwd);
       if (cwdDeny && cwdDeny.deny) {
         this.log(`read only: ${mappedName} refused: ${cwdDeny.deny}`);
         this.emit(this.transcript.note(cwdDeny.deny, "warning"));
@@ -535,7 +535,7 @@ export class AgyAgent {
     const card = permissionFromACP(askID(), this.sid, params);
 
     // Attached media files are always readable without a card.
-    if (mappedName === "Read" && this.o.socket && inputs.every((i) => inMedia(this.o.media, i.file_path, this.cwd))) {
+    if (mappedName === "Read" && this.o.socket && inputs.length > 0 && inputs.every((i) => inMedia(this.o.media, i.file_path, this.cwd))) {
       return card.resolveReply("once");
     }
 

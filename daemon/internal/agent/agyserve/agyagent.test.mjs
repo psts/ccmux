@@ -556,19 +556,20 @@ test("AgyAgent forkRelocated falls back on fork failure and never caches a faile
   await agent2.shutdown();
 });
 
-test("AgyAgent enforces --write-root walls, multi-path/Cwd bypasses, and fail-closed checkFence errors", async () => {
+test("AgyAgent enforces --write-root walls alone, --read-only pathless writes, shadowed keys, and inMedia permission checks", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-walls-"));
   const wt = join(dir, "wt");
   const outside = join(dir, "outside");
+  const mediaDir = join(dir, "media");
   mkdirSync(wt, { recursive: true });
   mkdirSync(outside, { recursive: true });
-  const stub = makeStubACP();
-  try {
-    const o = parseAgyArgs([
+  mkdirSync(mediaDir, { recursive: true });
+  const makeAgent = (extraArgs) => {
+    const stub = makeStubACP();
+    return new AgyAgent(parseAgyArgs([
       "--socket", "/tmp/s.sock", "--state", join(dir, "w.state.json"), "--session-auto", "conv-w",
-      "--agy", "/usr/bin/agy", "--write-root", wt, "--keep-out", outside,
-    ]);
-    const agent = new AgyAgent(o, {
+      "--agy", "/usr/bin/agy", ...extraArgs,
+    ]), {
       cwd: wt,
       env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
       readFile: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
@@ -580,19 +581,62 @@ test("AgyAgent enforces --write-root walls, multi-path/Cwd bypasses, and fail-cl
       err: () => {},
       createACPClient: stub.factory,
     });
-    assert.equal((await agent.checkFence("write_file", { Path: join(wt, "ok.txt") })).decision, "allow");
-    assert.equal((await agent.checkFence("write_file", { Path: join(outside, "nope.txt") })).decision, "deny");
-    assert.equal((await agent.checkFence("move_file", { SourcePath: join(outside, "a.txt"), DestinationPath: join(wt, "a.txt") })).decision, "deny");
-    assert.equal((await agent.checkFence("write_file", { file_path: join(wt, "ok.txt"), Path: join(outside, "evil.txt") })).decision, "deny");
-    assert.equal((await agent.checkFence("run_command", { command: "ls", CommandLine: `rm -f ${join(outside, "x")}` })).decision, "deny");
-    assert.equal((await agent.checkFence("run_command", { CommandLine: "rm -rf src", Cwd: outside })).decision, "deny");
-    assert.equal((await agent.checkFence("write_file", {})).decision, "deny");
+  };
+  try {
+    // Dedicated --write-root-only agent (no --keep-out, no loadoutDir): wallVerdict itself must fire.
+    const walled = makeAgent(["--write-root", wt, "--write-inside", "allow", "--media", mediaDir]);
+    assert.equal((await walled.checkFence("write_file", { Path: join(wt, "ok.txt") })).decision, "allow");
+    const outRes = await walled.checkFence("write_file", { Path: join(outside, "nope.txt") });
+    assert.equal(outRes.decision, "deny");
+    assert.match(outRes.reason, /outside|allowed|wall/i);
+    assert.equal((await walled.checkFence("write_file", { Path: join(outside, "nope.txt"), CommandLine: "ls" })).decision, "deny");
+    assert.equal((await walled.checkFence("move_file", { SourcePath: join(outside, "a.txt"), DestinationPath: join(wt, "a.txt") })).decision, "deny");
+    assert.equal((await walled.checkFence("write_file", { file_path: join(wt, "ok.txt"), Path: join(outside, "evil.txt") })).decision, "deny");
+    // Pathless write must fail closed on --write-root alone without loadoutDir.
+    assert.equal((await walled.checkFence("write_file", {})).decision, "deny");
+
+    // handlePermissionRequest with --write-inside allow approves inside wt and rejects outside/pathless.
+    const opts = [
+      { optionId: "allow_once", kind: "allow_once" },
+      { optionId: "reject_once", kind: "reject_once" },
+    ];
+    const allowIn = await walled.handlePermissionRequest({
+      toolCall: { title: "write_file", kind: "edit", rawInput: { Path: join(wt, "ok.txt") }, _meta: { antigravity: { toolName: "write_file" } } },
+      options: opts,
+    });
+    assert.equal(allowIn.outcome.optionId, "allow_once");
+    const rejectOut = await walled.handlePermissionRequest({
+      toolCall: { title: "move_file", kind: "move", rawInput: { SourcePath: join(outside, "a.txt"), DestinationPath: join(wt, "a.txt") }, _meta: { antigravity: { toolName: "move_file" } } },
+      options: opts,
+    });
+    assert.equal(rejectOut.outcome.optionId, "reject_once");
+    // inMedia auto-approval must NOT approve shadowed Read pointing outside mediaDir.
+    const shadowReadPromise = walled.handlePermissionRequest({
+      toolCall: { title: "read_file", kind: "read", rawInput: { file_path: join(mediaDir, "img.png"), Path: join(outside, "secret.txt") }, _meta: { antigravity: { toolName: "read_file" } } },
+      options: opts,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(walled.permissions.size, 1, "shadowed read_file must raise a permission card rather than auto-approving via inMedia");
+    const [askId] = [...walled.permissions.keys()];
+    walled.replyPermission(askId, "reject");
+    assert.equal((await shadowReadPromise).outcome.optionId, "reject_once");
 
     // Internal error inside checkFence fails closed.
-    const bad = await agent.checkFence("edit_file", { get Path() { throw new Error("getter boom"); } });
+    const bad = await walled.checkFence("edit_file", { get Path() { throw new Error("getter boom"); } });
     assert.equal(bad.decision, "deny");
     assert.match(bad.reason, /getter boom/);
-    await agent.shutdown();
+    await walled.shutdown();
+
+    // Dedicated --read-only-only agent (no loadoutDir): pathless write fails closed.
+    const ro = makeAgent(["--read-only", "1"]);
+    assert.equal((await ro.checkFence("write_file", {})).decision, "deny");
+    await ro.shutdown();
+
+    // Dedicated --keep-out agent: shadowed Cwd/cwd and CommandLine/command both denied.
+    const ko = makeAgent(["--keep-out", outside]);
+    assert.equal((await ko.checkFence("run_command", { command: "ls", CommandLine: `rm -f ${join(outside, "x")}` })).decision, "deny");
+    assert.equal((await ko.checkFence("run_command", { CommandLine: "rm -rf src", Cwd: wt, cwd: outside })).decision, "deny");
+    await ko.shutdown();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -271,16 +271,15 @@ func (s *Server) patchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	next, toDrop, status, err := s.applyTaskPatch(t, all, p)
-	if err != nil {
-		s.tasksMu.Unlock()
-		writeError(w, status, err.Error())
-		return
-	}
 	s.tasksMu.Unlock()
 	if len(toDrop) > 0 {
-		if err := s.finishCancelWorktrees(next.ID, toDrop); err != nil {
-			log.Printf("tasks: #%d cancel: saving worktree cleanup: %v", next.ID, err)
+		if dropErr := s.finishCancelWorktrees(t.ID, toDrop); dropErr != nil {
+			log.Printf("tasks: #%d cancel: saving worktree cleanup: %v", t.ID, dropErr)
 		}
+	}
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": next.ID, "status": next.Status})
 }

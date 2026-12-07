@@ -35,10 +35,15 @@ function fenceName(name, kind, raw) {
   if (wantsIsolatedWorkspace(lower, raw)) return "Agent";
   if (lower === "run_workflow") return "Bash";
   if (lower === "notebook_edit") return "NotebookEdit";
-  if (fenceRun.has(lower) || kind === "execute" || raw.CommandLine) return "Bash";
-  if (fenceEdit.has(lower) || kind === "edit") return "Edit";
-  if (fenceWrite.has(lower) || kind === "delete" || kind === "move") return "Write";
-  if (fenceRead.has(lower) || kind === "read") return "Read";
+  if (fenceRun.has(lower)) return "Bash";
+  if (fenceEdit.has(lower)) return "Edit";
+  if (fenceWrite.has(lower)) return "Write";
+  if (fenceRead.has(lower)) return "Read";
+  if (kind === "execute") return "Bash";
+  if (kind === "edit") return "Edit";
+  if (kind === "delete" || kind === "move") return "Write";
+  if (kind === "read") return "Read";
+  if (raw.CommandLine) return "Bash";
   return name;
 }
 
@@ -81,14 +86,14 @@ function extractCommands(raw) {
   return [...seen];
 }
 
-function extractCommandCwd(raw) {
-  if (!raw || typeof raw !== "object") return "";
-  const v = typeof raw.Cwd === "string" && raw.Cwd.trim()
-    ? raw.Cwd
-    : typeof raw.cwd === "string" && raw.cwd.trim()
-      ? raw.cwd
-      : "";
-  return v.trim();
+function extractCommandCwds(raw) {
+  const seen = new Set();
+  if (raw && typeof raw === "object") {
+    for (const key of ["Cwd", "cwd"]) {
+      if (typeof raw[key] === "string" && raw[key].trim()) seen.add(raw[key].trim());
+    }
+  }
+  return [...seen];
 }
 
 function pickFilePath(raw, tc) {
@@ -127,14 +132,19 @@ export function fenceCandidates(name, input, tc) {
   if (field) {
     const paths = extractPaths(raw, tc);
     const inputs = paths.map((p) => ({ ...mapped.input, [field]: p, file_path: p }));
-    return { name: mapped.name, inputs, missingPath: paths.length === 0, cmdCwd: "" };
+    return { name: mapped.name, inputs, missingPath: paths.length === 0, cmdCwds: [] };
+  }
+  if (mapped.name === "Read") {
+    const paths = extractPaths(raw, tc);
+    const inputs = paths.map((p) => ({ ...mapped.input, file_path: p }));
+    return { name: mapped.name, inputs, missingPath: paths.length === 0, cmdCwds: [] };
   }
   if (mapped.name === "Bash") {
     const cmds = extractCommands(mapped.input);
     const inputs = cmds.length ? cmds.map((c) => ({ ...mapped.input, command: c })) : [mapped.input];
-    return { name: mapped.name, inputs, missingPath: false, cmdCwd: extractCommandCwd(raw) };
+    return { name: mapped.name, inputs, missingPath: false, cmdCwds: extractCommandCwds(raw) };
   }
-  return { name: mapped.name, inputs: [mapped.input], missingPath: false, cmdCwd: "" };
+  return { name: mapped.name, inputs: [mapped.input], missingPath: false, cmdCwds: [] };
 }
 
 function inside(path, root) {
@@ -173,9 +183,10 @@ export function protectDirVerdict(name, input, dir, cwd, fs) {
     return null;
   }
   if (name === "Bash") {
-    const cmdCwd = extractCommandCwd(input);
-    if (cmdCwd && inside(resolveTarget(cmdCwd, cwd, fs), protectedRoot)) {
-      return { deny: "ccmux: this command runs inside the session's own configuration folder and cannot run." };
+    for (const cmdCwd of extractCommandCwds(input)) {
+      if (inside(resolveTarget(cmdCwd, cwd, fs), protectedRoot)) {
+        return { deny: "ccmux: this command runs inside the session's own configuration folder and cannot run." };
+      }
     }
     for (const line of extractCommands(input)) {
       if ((mentions(line, dir) || mentions(line, protectedRoot)) && !plainRead(line)) {
@@ -186,12 +197,14 @@ export function protectDirVerdict(name, input, dir, cwd, fs) {
   return null;
 }
 
-// commandCwdVerdict blocks shell commands whose separate Cwd argument points
-// into a --keep-out folder (unless every command string is a plain read).
-export function commandCwdVerdict(name, cmdCwd, cmds, keepOut, cwd, fs) {
-  if (name !== "Bash" || !cmdCwd || !keepOut) return null;
+// commandCwdVerdict blocks shell commands whose separate Cwd/cwd argument
+// points into a --keep-out folder (unless every command string is a plain read).
+export function commandCwdVerdict(name, cmdCwds, cmds, keepOut, cwd, fs) {
+  if (name !== "Bash" || !keepOut) return null;
+  const list = Array.isArray(cmdCwds) ? cmdCwds : cmdCwds ? [cmdCwds] : [];
+  if (!list.length) return null;
   const keepRoot = realish(resolve(keepOut), fs);
-  if (!inside(resolveTarget(cmdCwd, cwd, fs), keepRoot)) return null;
+  if (!list.some((c) => c && inside(resolveTarget(c, cwd, fs), keepRoot))) return null;
   if (cmds.length > 0 && cmds.every((line) => plainRead(line))) return null;
   return { deny: "ccmux: this command runs inside the repo's own folder and cannot run." };
 }

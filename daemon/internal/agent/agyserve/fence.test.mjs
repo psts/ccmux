@@ -47,31 +47,38 @@ test("mapToolForFence maps Antigravity file, shell, workflow, and isolated subag
   for (const tool of ["delete_file", "remove_file", "move_file", "rename_file", "generate_image"]) {
     assert.equal(mapToolForFence(tool, { Path: "/repo/x" }).name, "Write", tool);
   }
+  // Explicit write/edit tool names win over an extra CommandLine field.
+  assert.equal(mapToolForFence("write_file", { Path: "/repo/a.js", CommandLine: "ls" }).name, "Write");
+  assert.equal(mapToolForFence("edit_file", { Path: "/repo/a.js", CommandLine: "ls" }).name, "Edit");
 });
 
-test("fenceCandidates expands multi-path and shadowed fields and commandCwdVerdict blocks keepOut Cwd", () => {
+test("fenceCandidates expands multi-path, Read paths, and shadowed fields/cwds; commandCwdVerdict blocks keepOut Cwd/cwd", () => {
   const mv = fenceCandidates("move_file", { SourcePath: "/repo/secret.txt", DestinationPath: "/wt/ok.txt" });
   assert.equal(mv.name, "Write");
   assert.deepEqual(mv.inputs.map((i) => i.file_path).sort(), ["/repo/secret.txt", "/wt/ok.txt"]);
 
+  const shadowedRead = fenceCandidates("read_file", { file_path: "/media/a.png", Path: "/etc/passwd" });
+  assert.equal(shadowedRead.name, "Read");
+  assert.deepEqual(shadowedRead.inputs.map((i) => i.file_path).sort(), ["/etc/passwd", "/media/a.png"]);
+
   const shadowedWrite = fenceCandidates("write_file", { file_path: "/wt/ok.txt", Path: "/repo/evil.txt" });
   assert.deepEqual(shadowedWrite.inputs.map((i) => i.file_path).sort(), ["/repo/evil.txt", "/wt/ok.txt"]);
 
-  const shadowedShell = fenceCandidates("run_command", { command: "ls", CommandLine: "rm -rf /repo", Cwd: "/repo" });
+  const shadowedShell = fenceCandidates("run_command", { command: "ls", CommandLine: "rm -rf /repo", Cwd: "/wt", cwd: "/repo" });
   assert.equal(shadowedShell.name, "Bash");
   assert.deepEqual(shadowedShell.inputs.map((i) => i.command).sort(), ["ls", "rm -rf /repo"]);
-  assert.equal(shadowedShell.cmdCwd, "/repo");
+  assert.deepEqual(shadowedShell.cmdCwds.sort(), ["/repo", "/wt"]);
 
   const emptyWrite = fenceCandidates("edit_file", {});
   assert.equal(emptyWrite.missingPath, true);
 
-  assert.ok(commandCwdVerdict("Bash", "/repo", ["rm -rf src"], "/repo", "/wt")?.deny);
-  assert.ok(commandCwdVerdict("Bash", "/repo/sub", ["ls", "rm -f a"], "/repo", "/wt")?.deny);
-  assert.equal(commandCwdVerdict("Bash", "/repo", ["ls -la"], "/repo", "/wt"), null);
-  assert.equal(commandCwdVerdict("Bash", "/wt", ["rm -rf tmp"], "/repo", "/wt"), null);
+  assert.ok(commandCwdVerdict("Bash", ["/repo"], ["rm -rf src"], "/repo", "/wt")?.deny);
+  assert.ok(commandCwdVerdict("Bash", ["/wt", "/repo/sub"], ["ls", "rm -f a"], "/repo", "/wt")?.deny);
+  assert.equal(commandCwdVerdict("Bash", ["/repo"], ["ls -la"], "/repo", "/wt"), null);
+  assert.equal(commandCwdVerdict("Bash", ["/wt"], ["rm -rf tmp"], "/repo", "/wt"), null);
 });
 
-test("protectDirVerdict blocks writes, shadowed paths, missing paths, and run_command Cwd targeting loadout dir", () => {
+test("protectDirVerdict blocks writes, shadowed paths, missing paths, and run_command Cwd/cwd targeting loadout dir", () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-protect-"));
   try {
     assert.ok(protectDirVerdict("Edit", { file_path: join(dir, ".agents", "hooks.json") }, dir, "/wt")?.deny);
@@ -81,6 +88,7 @@ test("protectDirVerdict blocks writes, shadowed paths, missing paths, and run_co
     assert.ok(protectDirVerdict("Bash", { command: `rm -rf ${dir}` }, dir, "/wt")?.deny);
     assert.ok(protectDirVerdict("Bash", { command: "ls", CommandLine: `rm -f ${join(dir, ".agents", "hooks.json")}` }, dir, "/wt")?.deny);
     assert.ok(protectDirVerdict("Bash", { CommandLine: "rm -f hooks.json", Cwd: join(dir, ".agents") }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Bash", { CommandLine: "rm -f hooks.json", Cwd: "/wt", cwd: join(dir, ".agents") }, dir, "/wt")?.deny);
     assert.equal(protectDirVerdict("Bash", { command: `ls ${dir}` }, dir, "/wt"), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
