@@ -34,7 +34,7 @@ var agyServeShipped = []string{
 // claudeserve/ that agyserve imports via ../claudeserve/<name>.
 var agySharedClaudeFiles = []string{
 	"routes.mjs", "runnerstate.mjs", "runnerturns.mjs", "media.mjs", "loadout.mjs", "mcp.mjs",
-	"walls.mjs", "readonly.mjs", "readcommands.mjs", "shellmode.mjs", "rewind.mjs",
+	"walls.mjs", "readonly.mjs", "readcommands.mjs", "copyout.mjs", "shellmode.mjs", "rewind.mjs",
 	"richtranscript.mjs", "translate.mjs", "toolview.mjs", "sessionself.mjs",
 }
 

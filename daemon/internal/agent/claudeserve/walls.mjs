@@ -62,7 +62,7 @@ function claudeConfig(path) {
   return parts.includes(".claude") || parts[parts.length - 1] === ".mcp.json";
 }
 
-function inside(path, root) {
+export function inside(path, root) {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
 

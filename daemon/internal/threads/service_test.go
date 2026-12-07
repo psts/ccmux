@@ -96,6 +96,9 @@ func TestAMembersFirstChangeMovesItIntoItsWorktree(t *testing.T) {
 	if !strings.Contains(moved.Message, "was not run") || !strings.Contains(moved.Notice, "Go on with what you were about to change") {
 		t.Fatalf("the refused call says it was refused, the notice says to go on: %+v", moved)
 	}
+	if !strings.Contains(moved.Notice, "uv venv") || !strings.Contains(moved.Notice, "plain cp from "+got.Repo) {
+		t.Fatalf("the notice says the ignored files are missing and how to get them: %q", moved.Notice)
+	}
 	// Claude sent a second edit in the same message, before the restart:
 	// same answer, no second worktree, and one restart for both.
 	again, err := r.svc.FirstEdit(lead.ID)

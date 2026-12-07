@@ -65,8 +65,14 @@ test("a task's builder is kept out with its file tools only", () => {
   for (const command of ["cp /r/api/.env.local .", "cp /r/api/.env.local ./.env.local && ls", "cat /r/api/.env > .env", "ln -s /r/api/x y"]) {
     assert.equal(verdict("Bash", { command }, o, wt), null, command);
   }
-  // The full fence refuses the same copy, which is why a builder has the other one.
-  assert.match(verdict("Bash", { command: "cp /r/api/.env.local ." }, { keepOut: "/r/api" }, wt).deny, /names \/r\/api/);
+  // The full fence lets the plain copy in too (copyout.mjs), but no link
+  // and nothing else, and says what the worktree lacks.
+  assert.equal(verdict("Bash", { command: "cp /r/api/.env.local ." }, { keepOut: "/r/api" }, wt), null);
+  for (const command of ["ln -s /r/api/x y", "cat /r/api/.env > .env", "cp -l /r/api/x .", "/r/api/.venv/bin/python -c 1"]) {
+    const deny = verdict("Bash", { command }, { keepOut: "/r/api" }, wt).deny;
+    assert.match(deny, /names \/r\/api/, command);
+    assert.match(deny, /uv venv/, command);
+  }
   // Claude Code's own worktrees are off for it too, said without the read-only hint.
   const own = verdict("EnterWorktree", {}, o, wt).deny;
   assert.match(own, /made by ccmux, so/);

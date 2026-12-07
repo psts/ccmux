@@ -404,9 +404,9 @@ func runArgs(sess store.RunnerSession) []string {
 // once it works in its worktree. A session in no thread has neither.
 //
 // A task's builder is kept out with its file tools only: its brief tells it
-// to copy the env files it needs from the repo's own folder, and the full
-// fence refuses any shell command that names that folder and is not a plain
-// read ("cp <repo>/.env.local ." among them).
+// to copy the env files it needs from the repo's own folder. The full fence
+// refuses any shell command that names that folder, but for a plain read or
+// a plain cp out of it (agent/claudeserve/copyout.mjs).
 func fenceArgs(sess store.RunnerSession) []string {
 	inWorktree := sess.Worktree != "" && sess.Cwd == sess.Worktree && sess.Repo != ""
 	switch {

@@ -135,7 +135,7 @@ func movedText(sess store.RunnerSession, trunk string) Moved {
 			sess.Repo, sess.Worktree, sess.Branch, from),
 		Notice: fmt.Sprintf("[ccmux] You now work in your own git worktree: %s, on branch %s%s. The call that brought you here was not run. "+
 			"Every file you read in %s has its copy here under the same relative path: change the copies here, never that folder. "+
-			"Commit on this branch; do not push, merge or switch branches. Go on with what you were about to change.",
-			sess.Worktree, sess.Branch, from, sess.Repo),
+			"%s Commit on this branch; do not push, merge or switch branches. Go on with what you were about to change.",
+			sess.Worktree, sess.Branch, from, sess.Repo, ignoredFiles(sess.Repo)),
 	}
 }

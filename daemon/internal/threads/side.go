@@ -301,7 +301,7 @@ func sideMoved(sess store.RunnerSession) Moved {
 			sess.Repo, sess.Worktree),
 		Notice: fmt.Sprintf("[ccmux] You now work in a scratch copy of the repo: %s. The call that brought you here was not run. "+
 			"Run your checks here (tests, builds, reads of live systems). Nothing here is ever merged, and the copy is deleted when you end: "+
-			"if a real change is needed, do not make it, say exactly what it is in your answer, and the main session files it as a task.",
-			sess.Worktree),
+			"if a real change is needed, do not make it, say exactly what it is in your answer, and the main session files it as a task. %s",
+			sess.Worktree, ignoredFiles(sess.Repo)),
 	}
 }

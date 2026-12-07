@@ -390,8 +390,8 @@ test("--keep-out and --keep-out-files block repo edits while allowing worktree e
       // Editing inside worktree is allowed.
       assert.deepEqual(await runHookScript(hookScript, { name: "edit_file", args: { Path: join(wt, "a.go") } }), { decision: "allow" }, flag);
 
-      // Shell command naming repo is denied for --keep-out, allowed for --keep-out-files.
-      const cpCmd = await runHookScript(hookScript, { name: "run_command", args: { CommandLine: `cp ${join(repo, ".env")} .` } });
+      // A shell command that changes the repo is denied for --keep-out, allowed for --keep-out-files.
+      const cpCmd = await runHookScript(hookScript, { name: "run_command", args: { CommandLine: `touch ${join(repo, ".env")}` } });
       assert.equal(cpCmd.decision, shellBlocked ? "deny" : "allow", flag);
 
       // Tampering with the session's own hook config dir is always denied.

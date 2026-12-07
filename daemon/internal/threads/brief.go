@@ -71,8 +71,19 @@ func where(sess store.RunnerSession) string {
 			"Your first change (a file edit, or a command that does more than read) moves you into your own git worktree on the thread's branch: "+
 			"that one call is refused, the session restarts in the worktree, and you make the change there.", sess.Repo)
 	}
-	return fmt.Sprintf("You work in your own git worktree, %s, on branch %s. Never change %s, the repo's own folder: every file there has its copy here.",
-		sess.Worktree, sess.Branch, sess.Repo)
+	return fmt.Sprintf("You work in your own git worktree, %s, on branch %s. Never change %s, the repo's own folder: every file git tracks there has its copy here. ",
+		sess.Worktree, sess.Branch, sess.Repo) + ignoredFiles(sess.Repo)
+}
+
+// ignoredFiles is what a member in a worktree reads about the files git
+// ignores: they are not there, and how it gets what it needs of them. Its
+// fence lets a plain cp out of the repo's folder through
+// (agent/claudeserve/copyout.mjs) and nothing else that names it.
+func ignoredFiles(repo string) string {
+	return fmt.Sprintf("Your worktree has none of the files git ignores (.venv, node_modules, data, .env and the like). "+
+		"Make its own tool folders here, never a copy or link of the repo's: for Python uv venv, then uv pip install the repo's requirements "+
+		"(a copied .venv still runs, and installs into, the repo's own); for JS the repo's own install. "+
+		"Copy in the data and env files you need with a plain cp from %s; every other command that names that folder is refused unless it only reads.", repo)
 }
 
 // workRules are what every member keeps to once it changes things.

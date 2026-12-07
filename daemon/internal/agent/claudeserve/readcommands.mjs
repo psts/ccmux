@@ -195,7 +195,7 @@ function sed(args) {
 // of its letters ("-rn"), a letter that takes a value, glued on or the next
 // word ("-k2", "-t :"), or one of its long flags ("--key=2", "--key 2").
 // Anything else, a long flag cut short among them, is a no.
-function onlyFlags(args, spec) {
+export function onlyFlags(args, spec) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") return true;
@@ -284,7 +284,7 @@ const rules = {
 const harmlessVar = /^(LC_[A-Z]+|LANG|LANGUAGE|TZ|NO_COLOR|TERM|COLUMNS|LINES)=/;
 
 // reads says whether one command (its words) only reads.
-function reads(words) {
+export function reads(words) {
   let i = 0;
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) {
     if (!harmlessVar.test(words[i])) return false;

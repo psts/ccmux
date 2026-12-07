@@ -16,17 +16,20 @@
 // A queued task's builder (store/builders.go in the daemon) starts in its
 // worktree and runs with --keep-out-files <the repo's own folder>: the same
 // fence for the file-writing tools, and none for shell commands. Its brief
-// tells it to copy the env files it needs out of that folder, and the full
+// tells it to copy the env files it needs out of that folder. The full
 // fence refuses every command that names the folder and is not a plain
-// read, "cp <repo>/.env.local ." among them.
+// read, but for a plain cp into somewhere outside it (copyout.mjs): a
+// worktree has none of the repo's ignored files, and its data and env files
+// have no other way in.
 //
 // All are judged in a PreToolUse hook, which runs before every permission
 // rule and mode, so no saved "always" and no permission mode steps over
 // them. Not covered: MCP tools, which the session's own servers bring.
 // Pure but for the path lookups it shares with the walls.
-import { isAbsolute, relative, resolve, sep } from "node:path";
-import { WRITE_TOOLS, realish } from "./walls.mjs";
+import { isAbsolute, relative, resolve } from "node:path";
+import { WRITE_TOOLS, inside, realish } from "./walls.mjs";
 import { plainRead } from "./readcommands.mjs";
+import { copiesIn } from "./copyout.mjs";
 
 // SHELL_TOOLS run a command line, named by this input field.
 const SHELL_TOOLS = { Bash: "command", Monitor: "command", PowerShell: "command" };
@@ -46,10 +49,6 @@ function makesOwnWorktree(name, input) {
   return OWN_WORKTREE.has(name) || ((name === "Agent" || name === "Task") && !!input && input.isolation === "worktree");
 }
 
-function inside(path, root) {
-  return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
-}
-
 // keptOut judges a call of a member in its worktree against dir, the folder
 // it must not write in: null when the call stays out of it. Shell commands
 // are judged only when shellToo is set (--keep-out, not --keep-out-files).
@@ -65,8 +64,9 @@ function keptOut(name, input, dir, shellToo, cwd, fs) {
   }
   const shell = shellToo && SHELL_TOOLS[name];
   const line = shell && input ? input[shell] : "";
-  if (typeof line !== "string" || !mentions(line, dir) || plainRead(line)) return null;
-  return { deny: `ccmux: this command names ${dir}, the repo's own folder, which this session does not change. Run it in your worktree (${cwd}) instead; reading there is fine.` };
+  if (typeof line !== "string" || !mentions(line, dir) || plainRead(line) || copiesIn(line, out, cwd, fs)) return null;
+  return { deny: `ccmux: this command names ${dir}, the repo's own folder, which this session does not change. Run it in your worktree (${cwd}) instead; reading there is fine, and so is a plain cp from there into your worktree. ` +
+    "Your worktree has none of the repo's ignored files (.venv, node_modules, data, .env): make its own tool folders there (Python: uv venv, then uv pip install the repo's requirements; JS: the repo's own install), never a copy or link of the repo's, and cp in the data and env files you need." };
 }
 
 // mentions reports whether a command line names dir or something in it.
