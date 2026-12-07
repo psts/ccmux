@@ -8,6 +8,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -253,7 +254,8 @@ type taskPatch struct {
 
 // patchTask: PATCH /v1/tasks/{id} with any of {title, status, afterIds,
 // look, read}. A cancelled task queued again has its unbuilt parts set to start
-// again.
+// again. When cancelling, worktrees are removed off tasksMu after saving
+// Cancelled so large removals never stall the runner or other tasks.
 func (s *Server) patchTask(w http.ResponseWriter, r *http.Request) {
 	if !s.tasksReady(w) {
 		return
@@ -263,41 +265,51 @@ func (s *Server) patchTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.tasksMu.Lock()
-	defer s.tasksMu.Unlock()
 	t, all, ok := s.taskOf(w, r)
 	if !ok {
+		s.tasksMu.Unlock()
 		return
 	}
-	next, status, err := s.applyTaskPatch(t, all, p)
+	next, toDrop, status, err := s.applyTaskPatch(t, all, p)
 	if err != nil {
+		s.tasksMu.Unlock()
 		writeError(w, status, err.Error())
 		return
+	}
+	s.tasksMu.Unlock()
+	if len(toDrop) > 0 {
+		if err := s.finishCancelWorktrees(next.ID, toDrop); err != nil {
+			log.Printf("tasks: #%d cancel: saving worktree cleanup: %v", next.ID, err)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": next.ID, "status": next.Status})
 }
 
-// applyTaskPatch makes p's changes to t: the edit first, which the rules
-// may refuse, and then nothing has changed; then the mark. A patch that
-// only marks saves nothing else, so reading a finished task's work does
-// not make it look changed.
-func (s *Server) applyTaskPatch(t store.Task, all []store.Task, p taskPatch) (store.Task, int, error) {
+// applyTaskPatch makes p's changes to t under s.tasksMu: the edit first,
+// which the rules may refuse, and then nothing has changed; then the mark.
+// Returns any cancelled parts whose worktrees should be dropped off tasksMu.
+func (s *Server) applyTaskPatch(t store.Task, all []store.Task, p taskPatch) (store.Task, []store.Part, int, error) {
+	if s.cleaningTasks[t.ID] {
+		return t, nil, http.StatusConflict, errors.New("still removing this task's worktrees; try again in a moment")
+	}
 	next := t
+	var toDrop []store.Part
 	if p.Edit != (taskq.Edit{}) {
 		var err error
 		if next, err = s.taskRules().Apply(t, all, p.Edit); err != nil {
-			return t, http.StatusConflict, err
+			return t, nil, http.StatusConflict, err
 		}
-		if err := s.saveTaskChange(t, next); err != nil {
-			return t, http.StatusInternalServerError, err
+		if toDrop, err = s.saveTaskChange(t, next); err != nil {
+			return t, nil, http.StatusInternalServerError, err
 		}
 	}
 	if err := s.markLook(t.ID, p.Look); err != nil {
-		return t, http.StatusInternalServerError, err
+		return t, toDrop, http.StatusInternalServerError, err
 	}
 	if err := s.markRead(t.ID, p.Read); err != nil {
-		return t, http.StatusInternalServerError, err
+		return t, toDrop, http.StatusInternalServerError, err
 	}
-	return next, 0, nil
+	return next, toDrop, 0, nil
 }
 
 // markRead records whether a person has read task id's For-you lines, and
@@ -329,38 +341,41 @@ func (s *Server) markLook(id int64, look *bool) error {
 // merge and tidy-up jobs so worktree removal never races an active job.
 func (s *Server) SetTaskLocksDir(dir string) { s.taskLocksDir = dir }
 
-// saveTaskChange saves an edited task with what its status change means
-// for its parts: a cancel closes every one of its workers and deletes its
-// worktrees, branches and briefs (clearing those fields so a later requeue
-// starts fresh); a merge marked by hand closes idle workers while leaving
-// worktrees for the person; a cancelled task queued again gets its unbuilt
-// parts set to start again.
-func (s *Server) saveTaskChange(was, next store.Task) error {
+// saveTaskChange saves an edited task under s.tasksMu with what its status
+// change means for its parts. When cancelling a task whose parts have
+// worktrees, it marks taskID in cleaningTasks and returns those parts for the
+// caller to remove off tasksMu via finishCancelWorktrees.
+func (s *Server) saveTaskChange(was, next store.Task) ([]store.Part, error) {
 	parts, err := s.tasks.Parts()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	changed, err := s.partsForStatusChange(was.Status, &next, taskq.PartsOf(parts, next.ID))
+	mine := taskq.PartsOf(parts, next.ID)
+	changed, err := s.partsForStatusChange(was.Status, next.Status, mine)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, p := range changed {
-		p.UpdatedAt = s.taskNow()
-		if _, err := s.tasks.SavePart(p); err != nil {
-			return err
+	if err := s.saveParts(changed); err != nil {
+		return nil, err
+	}
+	if err := s.saveTask(next); err != nil {
+		return nil, err
+	}
+	if was.Status != taskq.Cancelled && next.Status == taskq.Cancelled {
+		if toDrop := partsWithWorktree(mine); len(toDrop) > 0 {
+			s.markCleaning(next.ID, true)
+			return toDrop, nil
 		}
 	}
-	return s.saveTask(next)
+	return nil, nil
 }
 
-func (s *Server) partsForStatusChange(was string, next *store.Task, mine []store.Part) ([]store.Part, error) {
-	if was == next.Status {
+func (s *Server) partsForStatusChange(was, next string, mine []store.Part) ([]store.Part, error) {
+	if was == next {
 		return nil, nil
 	}
-	switch next.Status {
-	case taskq.Cancelled:
-		return s.cancelParts(mine, next)
-	case taskq.Done:
+	switch next {
+	case taskq.Cancelled, taskq.Done:
 		return s.stopWorkers(mine)
 	case taskq.Waiting:
 		if was == taskq.Cancelled {
@@ -370,48 +385,97 @@ func (s *Server) partsForStatusChange(was string, next *store.Task, mine []store
 	return nil, nil
 }
 
-// cancelParts stops every part's worker and removes its worktree, branch,
-// brief and rebase mark. A removal failure is logged and noted on the task
-// without blocking the cancel; parts whose worktree was removed have their
-// worktree, branch and pane cleared (and a ready part resets to pending so a
-// later requeue rebuilds cleanly instead of pointing at a deleted branch).
-func (s *Server) cancelParts(parts []store.Part, next *store.Task) ([]store.Part, error) {
-	if _, err := s.stopWorkers(parts); err != nil {
-		return nil, err
-	}
-	var out []store.Part
-	var kept []string
+func (s *Server) saveParts(parts []store.Part) error {
 	for _, p := range parts {
-		updated, dirty, why := s.cancelOnePart(next.ID, p)
-		if why != "" {
-			kept = append(kept, why)
-		}
-		if dirty {
-			out = append(out, updated)
+		p.UpdatedAt = s.taskNow()
+		if _, err := s.tasks.SavePart(p); err != nil {
+			return err
 		}
 	}
-	next.Note = appendKeptNote(next.Note, kept)
-	return out, nil
+	return nil
 }
 
-func (s *Server) cancelOnePart(taskID int64, p store.Part) (store.Part, bool, string) {
-	dirty := false
-	if p.Status == taskq.Running || p.Status == taskq.NeedsYou {
-		p.Status, p.Note, p.PaneID = taskq.Pending, "stopped: the task was cancelled", ""
-		dirty = true
+// markCleaning sets or clears taskID in cleaningTasks. Caller holds s.tasksMu.
+func (s *Server) markCleaning(taskID int64, active bool) {
+	if active {
+		if s.cleaningTasks == nil {
+			s.cleaningTasks = map[int64]bool{}
+		}
+		s.cleaningTasks[taskID] = true
+		return
 	}
-	if p.Worktree == "" {
-		return p, dirty, ""
+	delete(s.cleaningTasks, taskID)
+}
+
+// finishCancelWorktrees removes toDrop off s.tasksMu, then briefly acquires
+// s.tasksMu to clear cleaningTasks and record cleaned/kept worktrees.
+func (s *Server) finishCancelWorktrees(taskID int64, toDrop []store.Part) error {
+	removed := map[int64]bool{}
+	var kept []string
+	defer func() {
+		s.tasksMu.Lock()
+		s.markCleaning(taskID, false)
+		s.tasksMu.Unlock()
+	}()
+	for _, p := range toDrop {
+		if err := s.removePartWorktree(p); err != nil {
+			log.Printf("tasks: #%d cancel: worktree %s stayed: %v", taskID, p.Worktree, err)
+			kept = append(kept, fmt.Sprintf("%s (%v)", filepath.Base(p.RepoPath), err))
+		} else {
+			removed[p.ID] = true
+		}
 	}
-	if err := s.removePartWorktree(p); err != nil {
-		log.Printf("tasks: #%d cancel: worktree %s stayed: %v", taskID, p.Worktree, err)
-		return p, dirty, fmt.Sprintf("%s (%v)", filepath.Base(p.RepoPath), err)
+	s.tasksMu.Lock()
+	defer s.tasksMu.Unlock()
+	return s.recordCancelledWorktrees(taskID, removed, kept)
+}
+
+func partsWithWorktree(parts []store.Part) []store.Part {
+	var out []store.Part
+	for _, p := range parts {
+		if p.Worktree != "" {
+			out = append(out, p)
+		}
 	}
-	p.Worktree, p.Branch, p.PaneID = "", "", ""
-	if p.Status == taskq.Ready {
-		p.Status = taskq.Pending
+	return out
+}
+
+func (s *Server) recordCancelledWorktrees(taskID int64, removed map[int64]bool, kept []string) error {
+	cur, err := s.tasks.Task(taskID)
+	if err != nil || cur == nil || cur.Status != taskq.Cancelled {
+		return err
 	}
-	return p, true, ""
+	if err := s.clearRemovedParts(taskID, removed); err != nil {
+		return err
+	}
+	if len(kept) > 0 {
+		cur.Note = appendKeptNote(cur.Note, kept)
+		return s.saveTask(*cur)
+	}
+	s.mgr.TasksChanged()
+	return nil
+}
+
+func (s *Server) clearRemovedParts(taskID int64, removed map[int64]bool) error {
+	if len(removed) == 0 {
+		return nil
+	}
+	parts, err := s.tasks.Parts()
+	if err != nil {
+		return err
+	}
+	var cleared []store.Part
+	for _, p := range taskq.PartsOf(parts, taskID) {
+		if !removed[p.ID] {
+			continue
+		}
+		p.Worktree, p.Branch, p.PaneID = "", "", ""
+		if p.Status == taskq.Ready {
+			p.Status = taskq.Pending
+		}
+		cleared = append(cleared, p)
+	}
+	return s.saveParts(cleared)
 }
 
 func appendKeptNote(note string, kept []string) string {
@@ -426,14 +490,18 @@ func appendKeptNote(note string, kept []string) string {
 }
 
 // removePartWorktree deletes one part's worktree, branch, brief and rebase
-// mark, taking the repo's job lock (bounded to 5s) when configured so it never
-// races an active merge or tidy-up job in the same repo.
+// mark, taking the repo's job lock (bounded to taskLockTimeout, default 5s)
+// when configured so it never races an active merge or tidy-up job.
 func (s *Server) removePartWorktree(p store.Part) error {
 	if p.Worktree == "" {
 		return nil
 	}
 	if s.taskLocksDir != "" && p.RepoPath != "" {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		timeout := s.taskLockTimeout
+		if timeout <= 0 {
+			timeout = 5 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		lock, err := jobs.LockRepos(ctx, s.taskLocksDir, []string{p.RepoPath}, nil)
 		if err != nil {
@@ -504,67 +572,111 @@ func (s *Server) moveTask(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"moved": found})
 }
 
-// deleteTask: DELETE /v1/tasks/{id}, for a done or cancelled task. Any
-// leftover worktrees, branches and briefs of its parts are removed first.
+// deleteTask: DELETE /v1/tasks/{id}, for a done or cancelled task. For a
+// cancelled task, any leftover worktrees, branches and briefs are removed off
+// tasksMu first; for a done task, worktrees preserved by tidy-up or hand-merge
+// are left untouched.
 func (s *Server) deleteTask(w http.ResponseWriter, r *http.Request) {
 	if !s.tasksReady(w) {
 		return
 	}
 	s.tasksMu.Lock()
-	defer s.tasksMu.Unlock()
 	t, all, ok := s.taskOf(w, r)
 	if !ok {
+		s.tasksMu.Unlock()
 		return
 	}
-	if !taskq.Removable(t.Status) {
-		writeError(w, http.StatusConflict, "cancel the task first; only a done or cancelled task can be removed")
-		return
-	}
-	if waiters := taskq.Waiters(all, t.ID); len(waiters) > 0 {
-		writeError(w, http.StatusConflict, fmt.Sprintf("task #%d still starts after this one; change or cancel it first", waiters[0]))
-		return
-	}
-	if status, msg := s.cleanBeforeDelete(t); msg != "" {
+	toDrop, status, msg := s.prepareDeleteLocked(t, all)
+	if msg != "" {
+		s.tasksMu.Unlock()
 		writeError(w, status, msg)
 		return
 	}
+	if len(toDrop) > 0 {
+		s.markCleaning(t.ID, true)
+		s.tasksMu.Unlock()
+		status, msg = s.dropCancelledWorktrees(t.ID, toDrop)
+		s.tasksMu.Lock()
+		s.markCleaning(t.ID, false)
+		if msg != "" {
+			s.tasksMu.Unlock()
+			writeError(w, status, msg)
+			return
+		}
+		cur, allNow, ok := s.taskOf(w, r)
+		if !ok {
+			s.tasksMu.Unlock()
+			return
+		}
+		if status, msg := s.checkDeletable(cur, allNow); msg != "" {
+			s.tasksMu.Unlock()
+			writeError(w, status, msg)
+			return
+		}
+	}
 	if _, err := s.tasks.DeleteTask(t.ID); err != nil {
+		s.tasksMu.Unlock()
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.mgr.TasksChanged()
 	s.settleTodos()
+	s.tasksMu.Unlock()
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// cleanBeforeDelete refuses while a done task's tidy-up job is running, and
-// otherwise closes any stray worker and removes leftover worktrees before the
-// task row is deleted. Removal errors are logged so a broken path never traps
-// a task as undeletable.
-func (s *Server) cleanBeforeDelete(t store.Task) (int, string) {
-	if t.Status == taskq.Done && s.taskSettler != nil {
-		open, err := s.taskSettler.HasOpenTidy(t.ID)
-		if err != nil {
-			return http.StatusInternalServerError, "checking this task's tidy-up job: " + err.Error()
+func (s *Server) checkDeletable(t store.Task, all []store.Task) (int, string) {
+	if s.cleaningTasks[t.ID] {
+		return http.StatusConflict, "still removing this task's worktrees; try again in a moment"
+	}
+	if !taskq.Removable(t.Status) {
+		return http.StatusConflict, "cancel the task first; only a done or cancelled task can be removed"
+	}
+	if waiters := taskq.Waiters(all, t.ID); len(waiters) > 0 {
+		return http.StatusConflict, fmt.Sprintf("task #%d still starts after this one; change or cancel it first", waiters[0])
+	}
+	return 0, ""
+}
+
+// prepareDeleteLocked verifies t can be deleted, refuses while a done task's
+// tidy-up job is running (leaving done tasks' preserved worktrees untouched),
+// and returns any leftover worktrees of a cancelled task to drop off tasksMu.
+func (s *Server) prepareDeleteLocked(t store.Task, all []store.Task) ([]store.Part, int, string) {
+	if status, msg := s.checkDeletable(t, all); msg != "" {
+		return nil, status, msg
+	}
+	if t.Status == taskq.Done {
+		if s.taskSettler != nil {
+			open, err := s.taskSettler.HasOpenTidy(t.ID)
+			if err != nil {
+				return nil, http.StatusInternalServerError, "checking this task's tidy-up job: " + err.Error()
+			}
+			if open {
+				return nil, http.StatusConflict, "wait for this task's tidy-up to finish before removing it"
+			}
 		}
-		if open {
-			return http.StatusConflict, "wait for this task's tidy-up to finish before removing it"
-		}
+		return nil, 0, ""
 	}
 	parts, err := s.tasks.Parts()
 	if err != nil {
-		return http.StatusInternalServerError, err.Error()
+		return nil, http.StatusInternalServerError, err.Error()
 	}
-	for _, p := range taskq.PartsOf(parts, t.ID) {
-		if p.Worktree == "" {
-			continue
-		}
+	return partsWithWorktree(taskq.PartsOf(parts, t.ID)), 0, ""
+}
+
+// dropCancelledWorktrees closes any stray worker and removes leftover
+// worktrees of a cancelled task off s.tasksMu, refusing with 409 if a worker
+// cannot be closed or a repo lock is busy.
+func (s *Server) dropCancelledWorktrees(taskID int64, toDrop []store.Part) (int, string) {
+	for _, p := range toDrop {
 		if err := s.mgr.ClearTaskFolder(p.Worktree); err != nil {
-			log.Printf("tasks: #%d delete: closing worker in %s: %v", t.ID, p.Worktree, err)
-			continue
+			return http.StatusConflict, fmt.Sprintf("could not close the %s worker before deleting: %v", filepath.Base(p.RepoPath), err)
 		}
 		if err := s.removePartWorktree(p); err != nil {
-			log.Printf("tasks: #%d delete: worktree %s stayed: %v", t.ID, p.Worktree, err)
+			if errors.Is(err, context.DeadlineExceeded) {
+				return http.StatusConflict, fmt.Sprintf("%s is busy with another job; try deleting again once it finishes", filepath.Base(p.RepoPath))
+			}
+			log.Printf("tasks: #%d delete: worktree %s stayed: %v", taskID, p.Worktree, err)
 		}
 	}
 	return 0, ""

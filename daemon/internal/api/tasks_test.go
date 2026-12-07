@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/store"
@@ -1060,14 +1061,56 @@ func TestTasks_CancelAndDeleteRemoveWorktrees(t *testing.T) {
 	if rec := do(t, s, "DELETE", "/v1/tasks/2", ""); rec.Code != 204 {
 		t.Fatalf("delete = %d %s", rec.Code, rec.Body)
 	}
-	if len(dropped) != 1 || dropped[0] != "/p/app|/wt/app/task-2|task/2-y" {
-		t.Fatalf("dropped on delete = %v, want task-2 worktree", dropped)
+	// Task #3: real repo flock contention via SetTaskLocksDir. Cancel notes
+	// "repo busy" without blocking; DELETE returns 409 and preserves the row
+	// until the lock is released, then succeeds with 204 and drops the worktree.
+	locksDir := t.TempDir()
+	s.SetTaskLocksDir(locksDir)
+	s.taskLockTimeout = 60 * time.Millisecond
+	twoParts(t, s) // #3
+	tk3, _ := s.tasks.Task(3)
+	tk3.Status = taskq.Running
+	s.tasks.SaveTask(*tk3)
+	parts, _ = s.tasks.Parts()
+	for _, p := range parts {
+		if p.TaskID == 3 && p.RepoPath == "/p/app" {
+			p.Status, p.Worktree, p.Branch = taskq.Running, "/wt/app/task-3", "task/3-z"
+			s.tasks.SavePart(p)
+		}
+	}
+	held, err := jobs.LockRepos(context.Background(), locksDir, []string{"/p/app"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropped = nil
+	if rec := do(t, s, "PATCH", "/v1/tasks/3", `{"status":"cancelled"}`); rec.Code != 200 {
+		held.Release()
+		t.Fatalf("cancel while repo locked = %d %s", rec.Code, rec.Body)
+	}
+	if got3, _ := s.tasks.Task(3); !strings.Contains(got3.Note, "repo busy") {
+		held.Release()
+		t.Fatalf("cancel while locked note = %q, want repo busy", got3.Note)
+	}
+	if rec := do(t, s, "DELETE", "/v1/tasks/3", ""); rec.Code != 409 {
+		held.Release()
+		t.Fatalf("delete while repo locked = %d %s, want 409", rec.Code, rec.Body)
+	}
+	if got3, _ := s.tasks.Task(3); got3 == nil {
+		held.Release()
+		t.Fatal("delete while repo locked removed the task row")
+	}
+	held.Release()
+	if rec := do(t, s, "DELETE", "/v1/tasks/3", ""); rec.Code != 204 {
+		t.Fatalf("delete after lock release = %d %s", rec.Code, rec.Body)
+	}
+	if len(dropped) != 1 || dropped[0] != "/p/app|/wt/app/task-3|task/3-z" {
+		t.Fatalf("dropped after lock release = %v", dropped)
 	}
 }
 
 // Deleting a done task while its tidy-up job is still running is refused (409)
-// so we never race task-tidy; once tidy-up is done, delete succeeds and cleans
-// any remaining worktree.
+// so we never race task-tidy; once tidy-up is done, delete succeeds without
+// force-removing worktrees that tidy-up or hand-merge intentionally preserved.
 func TestTasks_DeleteRefusesWhileTidyOpen(t *testing.T) {
 	s := taskServer(t)
 	var dropped []string
@@ -1088,14 +1131,11 @@ func TestTasks_DeleteRefusesWhileTidyOpen(t *testing.T) {
 	if rec := do(t, s, "DELETE", "/v1/tasks/1", ""); rec.Code != 409 {
 		t.Fatalf("delete with open tidy = %d %s, want 409", rec.Code, rec.Body)
 	}
-	if len(dropped) != 0 {
-		t.Fatalf("dropped while tidy open = %v, want none", dropped)
-	}
 	delete(jobsStub.open, "task-tidy:1")
 	if rec := do(t, s, "DELETE", "/v1/tasks/1", ""); rec.Code != 204 {
 		t.Fatalf("delete after tidy = %d %s, want 204", rec.Code, rec.Body)
 	}
-	if len(dropped) != 1 || dropped[0] != "/wt/app/task-1" {
-		t.Fatalf("dropped after tidy = %v", dropped)
+	if len(dropped) != 0 {
+		t.Fatalf("delete on done task force-dropped preserved worktrees: %v", dropped)
 	}
 }

@@ -137,19 +137,20 @@ func (s *Server) paneTasks(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	s.tasksMu.Lock()
-	defer s.tasksMu.Unlock()
 	message, status, err := s.applyPaneTask(who, req)
 	if err != nil {
 		writeError(w, status, err.Error())
 		return
 	}
+	s.tasksMu.Lock()
 	shows, status, err := s.toolShowsFor(who, req)
 	if err != nil {
+		s.tasksMu.Unlock()
 		writeError(w, status, err.Error())
 		return
 	}
 	tasks, parts, err := s.board()
+	s.tasksMu.Unlock()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -247,22 +248,38 @@ func (s *Server) applyPaneTask(who taskFiler, req paneTaskReq) (string, int, err
 	if req.Draft != nil {
 		return "", http.StatusBadRequest, errors.New("drafts are gone: file the whole feature in one call, this repo's part as plan and every other repo's in parts (restart this session for the current tasks tool)")
 	}
+	s.tasksMu.Lock()
+	msg, toDrop, status, err := s.applyPaneTaskLocked(who, req)
+	s.tasksMu.Unlock()
+	if err == nil && len(toDrop) > 0 {
+		if dropErr := s.finishCancelWorktrees(req.ID, toDrop); dropErr != nil {
+			log.Printf("tasks: #%d cancel: saving worktree cleanup: %v", req.ID, dropErr)
+		}
+	}
+	return msg, status, err
+}
+
+func (s *Server) applyPaneTaskLocked(who taskFiler, req paneTaskReq) (string, []store.Part, int, error) {
 	switch req.Action {
 	case "file":
-		return s.fileTask(who, req)
+		msg, status, err := s.fileTask(who, req)
+		return msg, nil, status, err
 	case "add_part":
-		return s.addPart(who, req)
+		msg, status, err := s.addPart(who, req)
+		return msg, nil, status, err
 	case "list":
-		return "", 0, nil
+		return "", nil, 0, nil
 	case "edit":
-		return s.editPaneTask(who, req)
+		msg, status, err := s.editPaneTask(who, req)
+		return msg, nil, status, err
 	case "cancel":
 		cancel := taskq.Cancelled
 		return s.changeMemberTask(who, req.ID, taskq.Edit{Status: &cancel}, "Cancelled")
 	case "report":
-		return s.reportPart(who, req)
+		msg, status, err := s.reportPart(who, req)
+		return msg, nil, status, err
 	}
-	return "", http.StatusBadRequest, errors.New("action must be one of file, add_part, list, edit, cancel, report")
+	return "", nil, http.StatusBadRequest, errors.New("action must be one of file, add_part, list, edit, cancel, report")
 }
 
 // fileTask files a whole feature at once from the session it was planned
@@ -446,7 +463,7 @@ func (s *Server) editPaneTask(who taskFiler, req paneTaskReq) (string, int, erro
 			return "", http.StatusInternalServerError, err
 		}
 	}
-	if err := s.saveTaskChange(t, next); err != nil {
+	if _, err := s.saveTaskChange(t, next); err != nil {
 		return "", http.StatusInternalServerError, err
 	}
 	if err := s.markLook(t.ID, req.Look); err != nil {
@@ -545,19 +562,23 @@ func (s *Server) partNamed(t store.Task, name string) (store.Part, int, error) {
 
 // changeMemberTask applies e to a task the caller's repo has a part in.
 // Any other task is a 404, never a change to work the session does not know.
-func (s *Server) changeMemberTask(who taskFiler, id int64, e taskq.Edit, verb string) (string, int, error) {
+func (s *Server) changeMemberTask(who taskFiler, id int64, e taskq.Edit, verb string) (string, []store.Part, int, error) {
 	t, all, status, err := s.memberTask(who, id)
 	if err != nil {
-		return "", status, err
+		return "", nil, status, err
+	}
+	if s.cleaningTasks[t.ID] {
+		return "", nil, http.StatusConflict, errors.New("still removing this task's worktrees; try again in a moment")
 	}
 	next, err := s.taskRules().Apply(t, all, e)
 	if err != nil {
-		return "", http.StatusConflict, err
+		return "", nil, http.StatusConflict, err
 	}
-	if err := s.saveTaskChange(t, next); err != nil {
-		return "", http.StatusInternalServerError, err
+	toDrop, err := s.saveTaskChange(t, next)
+	if err != nil {
+		return "", nil, http.StatusInternalServerError, err
 	}
-	return fmt.Sprintf("%s task #%d (%s).", verb, id, next.Status), 0, nil
+	return fmt.Sprintf("%s task #%d (%s).", verb, id, next.Status), toDrop, 0, nil
 }
 
 // memberTask loads task id with its window's queue, if the caller's repo

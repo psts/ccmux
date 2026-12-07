@@ -42,9 +42,57 @@ function fenceName(name, kind, raw) {
   return name;
 }
 
+const PATH_FIELDS = [
+  "file_path",
+  "notebook_path",
+  "TargetFile",
+  "Path",
+  "AbsolutePath",
+  "path",
+  "DestinationPath",
+  "SourcePath",
+  "OutputPath",
+  "ImageName",
+];
+
+function extractPaths(raw, tc) {
+  const seen = new Set();
+  const add = (v) => {
+    if (typeof v === "string" && v.trim()) seen.add(v);
+  };
+  if (raw && typeof raw === "object") {
+    for (const key of PATH_FIELDS) add(raw[key]);
+  }
+  if (Array.isArray(tc?.locations)) {
+    for (const loc of tc.locations) add(loc && loc.path);
+  }
+  return [...seen];
+}
+
+function extractCommands(raw) {
+  const seen = new Set();
+  const add = (v) => {
+    if (typeof v === "string" && v.trim()) seen.add(v);
+  };
+  if (raw && typeof raw === "object") {
+    add(raw.CommandLine);
+    add(raw.command);
+  }
+  return [...seen];
+}
+
+function extractCommandCwd(raw) {
+  if (!raw || typeof raw !== "object") return "";
+  const v = typeof raw.Cwd === "string" && raw.Cwd.trim()
+    ? raw.Cwd
+    : typeof raw.cwd === "string" && raw.cwd.trim()
+      ? raw.cwd
+      : "";
+  return v.trim();
+}
+
 function pickFilePath(raw, tc) {
-  const locPath = Array.isArray(tc?.locations) && tc.locations[0] && tc.locations[0].path;
-  return raw.file_path || raw.TargetFile || raw.Path || raw.AbsolutePath || raw.path || raw.DestinationPath || raw.SourcePath || raw.OutputPath || raw.ImageName || locPath || "";
+  return extractPaths(raw, tc)[0] || "";
 }
 
 // mapToolForFence maps Antigravity tool names and arguments onto the Claude
@@ -68,6 +116,27 @@ export function mapToolForFence(name, input, tc) {
   return { name: mappedName, input: raw };
 }
 
+// fenceCandidates expands a mapped tool call into every (name, input) pair
+// that must pass the fence: every path field on write tools (including both
+// SourcePath and DestinationPath on move/rename and any shadowed keys) and
+// every command field on shell tools (both CommandLine and command).
+export function fenceCandidates(name, input, tc) {
+  const mapped = mapToolForFence(name, input, tc);
+  const raw = input && typeof input === "object" ? input : {};
+  const field = WRITE_TOOLS[mapped.name];
+  if (field) {
+    const paths = extractPaths(raw, tc);
+    const inputs = paths.map((p) => ({ ...mapped.input, [field]: p, file_path: p }));
+    return { name: mapped.name, inputs, missingPath: paths.length === 0, cmdCwd: "" };
+  }
+  if (mapped.name === "Bash") {
+    const cmds = extractCommands(mapped.input);
+    const inputs = cmds.length ? cmds.map((c) => ({ ...mapped.input, command: c })) : [mapped.input];
+    return { name: mapped.name, inputs, missingPath: false, cmdCwd: extractCommandCwd(raw) };
+  }
+  return { name: mapped.name, inputs: [mapped.input], missingPath: false, cmdCwd: "" };
+}
+
 function inside(path, root) {
   return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
 }
@@ -80,6 +149,10 @@ function mentions(line, dir) {
   return false;
 }
 
+function resolveTarget(rawPath, cwd, fs) {
+  return realish(isAbsolute(rawPath) ? resolve(rawPath) : resolve(cwd, rawPath), fs);
+}
+
 // protectDirVerdict refuses writes or mutating commands targeting dir (the
 // session's materialized .agy-loadout directory) so a fenced session cannot
 // edit or delete its own .agents/hooks.json.
@@ -88,21 +161,39 @@ export function protectDirVerdict(name, input, dir, cwd, fs) {
   const protectedRoot = realish(resolve(dir), fs);
   const field = WRITE_TOOLS[name];
   if (field) {
-    const raw = input && input[field];
-    if (typeof raw !== "string" || !raw) return null;
-    const target = realish(isAbsolute(raw) ? resolve(raw) : resolve(cwd, raw), fs);
-    if (inside(target, protectedRoot)) {
-      return { deny: "ccmux: this folder holds the session's own configuration and cannot be changed." };
+    const paths = extractPaths(input);
+    if (!paths.length) {
+      return { deny: "ccmux: write tool call is missing a target path, so it is refused." };
+    }
+    for (const raw of paths) {
+      if (inside(resolveTarget(raw, cwd, fs), protectedRoot)) {
+        return { deny: "ccmux: this folder holds the session's own configuration and cannot be changed." };
+      }
     }
     return null;
   }
   if (name === "Bash") {
-    const line = input && typeof input.command === "string" ? input.command : "";
-    if (line && (mentions(line, dir) || mentions(line, protectedRoot)) && !plainRead(line)) {
-      return { deny: "ccmux: this command names the session's own configuration folder and cannot run." };
+    const cmdCwd = extractCommandCwd(input);
+    if (cmdCwd && inside(resolveTarget(cmdCwd, cwd, fs), protectedRoot)) {
+      return { deny: "ccmux: this command runs inside the session's own configuration folder and cannot run." };
+    }
+    for (const line of extractCommands(input)) {
+      if ((mentions(line, dir) || mentions(line, protectedRoot)) && !plainRead(line)) {
+        return { deny: "ccmux: this command names the session's own configuration folder and cannot run." };
+      }
     }
   }
   return null;
+}
+
+// commandCwdVerdict blocks shell commands whose separate Cwd argument points
+// into a --keep-out folder (unless every command string is a plain read).
+export function commandCwdVerdict(name, cmdCwd, cmds, keepOut, cwd, fs) {
+  if (name !== "Bash" || !cmdCwd || !keepOut) return null;
+  const keepRoot = realish(resolve(keepOut), fs);
+  if (!inside(resolveTarget(cmdCwd, cwd, fs), keepRoot)) return null;
+  if (cmds.length > 0 && cmds.every((line) => plainRead(line))) return null;
+  return { deny: "ccmux: this command runs inside the repo's own folder and cannot run." };
 }
 
 // fenceHookScript builds the fail-closed PreToolUse hook script. Antigravity
@@ -117,19 +208,23 @@ function deny(reason) {
 }
 try {
   const raw = readFileSync(0, "utf8");
-  const res = await fetch(URL, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer " + TOKEN },
-    body: raw || "{}",
-  });
-  if (!res.ok) {
-    deny("ccmux: fence check failed (HTTP " + res.status + "), so this tool call is refused.");
+  if (!raw || !raw.trim()) {
+    deny("ccmux: fence check received an empty hook payload, so this tool call is refused.");
   } else {
-    const data = await res.json();
-    if (data && (data.decision === "allow" || data.decision === "deny")) {
-      process.stdout.write(JSON.stringify(data) + "\\n");
+    const res = await fetch(URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + TOKEN },
+      body: raw,
+    });
+    if (!res.ok) {
+      deny("ccmux: fence check failed (HTTP " + res.status + "), so this tool call is refused.");
     } else {
-      deny("ccmux: fence check returned an invalid decision, so this tool call is refused.");
+      const data = await res.json();
+      if (data && (data.decision === "allow" || data.decision === "deny")) {
+        process.stdout.write(JSON.stringify(data) + "\\n");
+      } else {
+        deny("ccmux: fence check returned an invalid decision, so this tool call is refused.");
+      }
     }
   }
 } catch (err) {
@@ -174,11 +269,34 @@ function readBody(req) {
   });
 }
 
+function parseHookPayload(raw) {
+  if (!raw || !raw.trim()) {
+    return { deny: "ccmux: fence check received an empty hook payload, so this tool call is refused." };
+  }
+  const payload = JSON.parse(raw);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    return { deny: "ccmux: fence check received a non-object hook payload, so this tool call is refused." };
+  }
+  const tc = payload.toolCall;
+  if (!tc || typeof tc !== "object" || Array.isArray(tc)) {
+    return { deny: "ccmux: fence check received an unrecognized hook payload (missing toolCall), so this tool call is refused." };
+  }
+  const name = typeof tc.name === "string" ? tc.name.trim() : "";
+  if (!name) {
+    return { deny: "ccmux: fence check received a hook payload without toolCall.name, so this tool call is refused." };
+  }
+  if (tc.args !== undefined && (tc.args === null || typeof tc.args !== "object" || Array.isArray(tc.args))) {
+    return { deny: "ccmux: fence check received invalid toolCall.args, so this tool call is refused." };
+  }
+  return { name, args: tc.args || {}, payload };
+}
+
 // FenceServer listens on an ephemeral loopback port (127.0.0.1:0) with a
 // per-process Bearer token and delegates PreToolUse hook checks to onCheck.
 export class FenceServer {
-  constructor(onCheck) {
+  constructor(onCheck, opts = {}) {
     this.onCheck = onCheck;
+    this.log = typeof opts.log === "function" ? opts.log : () => {};
     this.token = randomBytes(24).toString("hex");
     this.server = null;
     this.url = "";
@@ -189,9 +307,12 @@ export class FenceServer {
     const srv = createServer((req, res) => {
       this.handle(req, res).catch((err) => {
         const msg = err && err.message ? err.message : String(err);
+        this.log(`! fence server error: ${msg}`);
         if (!res.headersSent) {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({ decision: "deny", reason: `ccmux: fence check error (${msg}), so this tool call is refused.` }));
+        } else {
+          res.destroy();
         }
       });
     });
@@ -220,9 +341,14 @@ export class FenceServer {
       return;
     }
     const raw = await readBody(req);
-    const payload = raw ? JSON.parse(raw) : {};
-    const tc = payload && typeof payload.toolCall === "object" && payload.toolCall ? payload.toolCall : {};
-    const result = await this.onCheck(tc.name || "", tc.args || {}, payload);
+    const parsed = parseHookPayload(raw);
+    if (parsed.deny) {
+      this.log(`! fence: ${parsed.deny}`);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ decision: "deny", reason: parsed.deny }));
+      return;
+    }
+    const result = await this.onCheck(parsed.name, parsed.args, parsed.payload);
     res.writeHead(200, { "content-type": "application/json" });
     res.end(JSON.stringify(result));
   }

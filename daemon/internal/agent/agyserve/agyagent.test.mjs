@@ -416,12 +416,28 @@ test("AgyAgent forks the ACP session onto the new cwd when relocated into a work
     acpCwds: { "conv-reloc": "/repo" },
   });
   const stub = makeStubACP();
+  stub.acp.initialize = async () => {
+    stub.acp.calls.push(["initialize"]);
+    return {
+      protocolVersion: 1,
+      agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
+      agentCapabilities: { sessionCapabilities: { fork: {}, resume: {} } },
+    };
+  };
+  let onUpdate = null;
+  const origFactory = stub.factory;
+  stub.factory = (o) => { onUpdate = o.onUpdate; return origFactory(o); };
   stub.acp.forkSession = async (params) => {
     stub.acp.calls.push(["forkSession", params]);
     return { sessionId: "acp-forked" };
   };
   stub.acp.loadSession = async (params) => {
     stub.acp.calls.push(["loadSession", params]);
+    onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "prior turn" } } });
+    onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "prior reply" } } });
+    // Historical subagent from an earlier turn must NOT stay stuck in info.tasks after replay.
+    onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "tool_call", toolCallId: "old-sub", title: "Researcher", rawInput: { Role: "Researcher" }, _meta: { antigravity: { toolName: "invoke_subagent" } }, status: "in_progress" } });
+    onUpdate({ sessionId: params.sessionId, update: { sessionUpdate: "tool_call_update", toolCallId: "old-sub", status: "completed" } });
     return { sessionId: params.sessionId, configOptions: [] };
   };
 
@@ -446,12 +462,140 @@ test("AgyAgent forks the ACP session onto the new cwd when relocated into a work
   assert.equal(agent.acpSessionId, "acp-forked");
   assert.equal(agent.state.acpSessionFor("conv-reloc"), "acp-forked");
   assert.equal(agent.state.acpCwdFor("conv-reloc"), "/wt");
+  assert.deepEqual(agent.info.tasks || [], []);
+  assert.deepEqual(agent.tasks.list(), []);
+  const cache = JSON.parse(files[`${statePath}.transcript.json`]);
+  assert.equal(cache.acpSessionId, "acp-forked");
+  assert.equal(cache.turns.length, 2);
   const forkCall = stub.acp.calls.find((c) => c[0] === "forkSession");
   assert.equal(forkCall[1].sessionId, "acp-old");
   assert.equal(forkCall[1].cwd, "/wt");
   const loadCall = stub.acp.calls.find((c) => c[0] === "loadSession");
   assert.equal(loadCall[1].sessionId, "acp-forked");
   await agent.shutdown();
+});
+
+test("AgyAgent forkRelocated falls back on fork failure and never caches a failed loadSession replay", async () => {
+  const files = {};
+  const statePath = "/tmp/reloc-err.state.json";
+  files[statePath] = JSON.stringify({
+    open: [], delivered: [], note: "",
+    acpSessions: { "conv-reloc-err": "acp-old" },
+    acpCwds: { "conv-reloc-err": "/repo" },
+  });
+  const stub = makeStubACP();
+  stub.acp.initialize = async () => ({
+    protocolVersion: 1,
+    agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
+    agentCapabilities: { sessionCapabilities: { fork: {}, resume: {} } },
+  });
+  stub.acp.forkSession = async () => { throw new Error("fork unsupported"); };
+  stub.acp.loadSession = async (params) => {
+    stub.acp.calls.push(["loadSession", params]);
+    return { sessionId: params.sessionId, configOptions: [] };
+  };
+  const agent = new AgyAgent(parseAgyArgs([
+    "--socket", "/tmp/s.sock", "--state", statePath, "--session-auto", "conv-reloc-err", "--agy", "/usr/bin/agy",
+  ]), {
+    cwd: "/wt",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p] !== undefined) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+  await agent.preload();
+  assert.equal(agent.acpSessionId, "acp-old");
+  assert.ok(stub.acp.calls.some((c) => c[0] === "loadSession" && c[1].sessionId === "acp-old"));
+  await agent.shutdown();
+
+  // When forkSession succeeds but loadSession throws mid-replay, transcript is reset and not persisted.
+  const files2 = {};
+  const statePath2 = "/tmp/reloc-loadfail.state.json";
+  files2[statePath2] = JSON.stringify({
+    open: [], delivered: [], note: "",
+    acpSessions: { "conv-loadfail": "acp-old" },
+    acpCwds: { "conv-loadfail": "/repo" },
+  });
+  const stub2 = makeStubACP();
+  let onUpdate2 = null;
+  const origFactory2 = stub2.factory;
+  stub2.factory = (o) => { onUpdate2 = o.onUpdate; return origFactory2(o); };
+  stub2.acp.initialize = async () => ({
+    protocolVersion: 1,
+    agentInfo: { name: "Antigravity ACP Server", version: "1.5.25" },
+    agentCapabilities: { sessionCapabilities: { fork: {} } },
+  });
+  stub2.acp.forkSession = async () => ({ sessionId: "acp-forked-2" });
+  stub2.acp.loadSession = async (params) => {
+    onUpdate2({ sessionId: params.sessionId, update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "partial" } } });
+    throw new Error("replay interrupted");
+  };
+  const agent2 = new AgyAgent(parseAgyArgs([
+    "--socket", "/tmp/s.sock", "--state", statePath2, "--session-auto", "conv-loadfail", "--agy", "/usr/bin/agy",
+  ]), {
+    cwd: "/wt",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files2[p] !== undefined) return files2[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files2[p] = t; },
+    rename: (a, b) => { files2[b] = files2[a]; delete files2[a]; },
+    exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: () => {},
+    err: () => {},
+    createACPClient: stub2.factory,
+  });
+  await agent2.preload();
+  assert.equal(agent2.acpSessionId, "acp-forked-2");
+  assert.equal(files2[`${statePath2}.transcript.json`], undefined);
+  assert.equal(agent2.transcript.turns.length, 0);
+  await agent2.shutdown();
+});
+
+test("AgyAgent enforces --write-root walls, multi-path/Cwd bypasses, and fail-closed checkFence errors", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-walls-"));
+  const wt = join(dir, "wt");
+  const outside = join(dir, "outside");
+  mkdirSync(wt, { recursive: true });
+  mkdirSync(outside, { recursive: true });
+  const stub = makeStubACP();
+  try {
+    const o = parseAgyArgs([
+      "--socket", "/tmp/s.sock", "--state", join(dir, "w.state.json"), "--session-auto", "conv-w",
+      "--agy", "/usr/bin/agy", "--write-root", wt, "--keep-out", outside,
+    ]);
+    const agent = new AgyAgent(o, {
+      cwd: wt,
+      env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+      readFile: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: () => {},
+      rename: () => {},
+      exit: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      out: () => {},
+      err: () => {},
+      createACPClient: stub.factory,
+    });
+    assert.equal((await agent.checkFence("write_file", { Path: join(wt, "ok.txt") })).decision, "allow");
+    assert.equal((await agent.checkFence("write_file", { Path: join(outside, "nope.txt") })).decision, "deny");
+    assert.equal((await agent.checkFence("move_file", { SourcePath: join(outside, "a.txt"), DestinationPath: join(wt, "a.txt") })).decision, "deny");
+    assert.equal((await agent.checkFence("write_file", { file_path: join(wt, "ok.txt"), Path: join(outside, "evil.txt") })).decision, "deny");
+    assert.equal((await agent.checkFence("run_command", { command: "ls", CommandLine: `rm -f ${join(outside, "x")}` })).decision, "deny");
+    assert.equal((await agent.checkFence("run_command", { CommandLine: "rm -rf src", Cwd: outside })).decision, "deny");
+    assert.equal((await agent.checkFence("write_file", {})).decision, "deny");
+
+    // Internal error inside checkFence fails closed.
+    const bad = await agent.checkFence("edit_file", { get Path() { throw new Error("getter boom"); } });
+    assert.equal(bad.decision, "deny");
+    assert.match(bad.reason, /getter boom/);
+    await agent.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 function makeResumeAgent(files, stub, statePath = "/tmp/res.state.json", conv = "conv-res") {

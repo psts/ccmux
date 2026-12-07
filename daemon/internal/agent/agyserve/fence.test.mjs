@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   FenceServer,
+  commandCwdVerdict,
+  fenceCandidates,
   mapToolForFence,
   protectDirVerdict,
   writeFenceHook,
@@ -40,21 +42,52 @@ test("mapToolForFence maps Antigravity file, shell, workflow, and isolated subag
   assert.equal(mapToolForFence("swarm", { action: "add", workspace: "share" }).name, "Agent");
   assert.equal(mapToolForFence("swarm", { action: "add", workspace: "inherit" }).name, "swarm");
   assert.equal(mapToolForFence("read_file", { Path: "/repo/a.js" }).name, "Read");
+  assert.equal(mapToolForFence("notebook_edit", { notebook_path: "/repo/nb.ipynb" }).name, "NotebookEdit");
+  assert.equal(mapToolForFence("notebook_edit", { Path: "/repo/nb.ipynb" }).input.notebook_path, "/repo/nb.ipynb");
+  for (const tool of ["delete_file", "remove_file", "move_file", "rename_file", "generate_image"]) {
+    assert.equal(mapToolForFence(tool, { Path: "/repo/x" }).name, "Write", tool);
+  }
 });
 
-test("protectDirVerdict blocks writes and mutating commands targeting the session loadout dir", () => {
+test("fenceCandidates expands multi-path and shadowed fields and commandCwdVerdict blocks keepOut Cwd", () => {
+  const mv = fenceCandidates("move_file", { SourcePath: "/repo/secret.txt", DestinationPath: "/wt/ok.txt" });
+  assert.equal(mv.name, "Write");
+  assert.deepEqual(mv.inputs.map((i) => i.file_path).sort(), ["/repo/secret.txt", "/wt/ok.txt"]);
+
+  const shadowedWrite = fenceCandidates("write_file", { file_path: "/wt/ok.txt", Path: "/repo/evil.txt" });
+  assert.deepEqual(shadowedWrite.inputs.map((i) => i.file_path).sort(), ["/repo/evil.txt", "/wt/ok.txt"]);
+
+  const shadowedShell = fenceCandidates("run_command", { command: "ls", CommandLine: "rm -rf /repo", Cwd: "/repo" });
+  assert.equal(shadowedShell.name, "Bash");
+  assert.deepEqual(shadowedShell.inputs.map((i) => i.command).sort(), ["ls", "rm -rf /repo"]);
+  assert.equal(shadowedShell.cmdCwd, "/repo");
+
+  const emptyWrite = fenceCandidates("edit_file", {});
+  assert.equal(emptyWrite.missingPath, true);
+
+  assert.ok(commandCwdVerdict("Bash", "/repo", ["rm -rf src"], "/repo", "/wt")?.deny);
+  assert.ok(commandCwdVerdict("Bash", "/repo/sub", ["ls", "rm -f a"], "/repo", "/wt")?.deny);
+  assert.equal(commandCwdVerdict("Bash", "/repo", ["ls -la"], "/repo", "/wt"), null);
+  assert.equal(commandCwdVerdict("Bash", "/wt", ["rm -rf tmp"], "/repo", "/wt"), null);
+});
+
+test("protectDirVerdict blocks writes, shadowed paths, missing paths, and run_command Cwd targeting loadout dir", () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-protect-"));
   try {
     assert.ok(protectDirVerdict("Edit", { file_path: join(dir, ".agents", "hooks.json") }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Write", { SourcePath: join(dir, ".agents", "hooks.json"), DestinationPath: "/wt/x" }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Write", {}, dir, "/wt")?.deny);
     assert.equal(protectDirVerdict("Edit", { file_path: "/wt/app.js" }, dir, "/wt"), null);
     assert.ok(protectDirVerdict("Bash", { command: `rm -rf ${dir}` }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Bash", { command: "ls", CommandLine: `rm -f ${join(dir, ".agents", "hooks.json")}` }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Bash", { CommandLine: "rm -f hooks.json", Cwd: join(dir, ".agents") }, dir, "/wt")?.deny);
     assert.equal(protectDirVerdict("Bash", { command: `ls ${dir}` }, dir, "/wt"), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-function runHook(script, payload) {
+function runHookRaw(script, rawStdin) {
   return new Promise((resolve, reject) => {
     const proc = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"] });
     let out = "", err = "";
@@ -67,18 +100,26 @@ function runHook(script, payload) {
       if (code !== 0) reject(new Error(`hook exited ${code}: ${err}`));
       else resolve(JSON.parse(out));
     });
-    proc.stdin.end(JSON.stringify(payload));
+    proc.stdin.end(rawStdin);
   });
 }
 
-test("FenceServer + materialized PreToolUse hook allow, deny, and fail closed when unreachable", async () => {
+function runHook(script, payload) {
+  return runHookRaw(script, JSON.stringify(payload));
+}
+
+test("FenceServer + materialized PreToolUse hook fail closed on empty, malformed, throwing, non-2xx, and invalid-decision paths", async () => {
   const dir = mkdtempSync(join(tmpdir(), "agy-hook-test-"));
   const seen = [];
+  const logs = [];
+  let mode = "normal";
   const srv = new FenceServer(async (name, args) => {
     seen.push({ name, args });
+    if (mode === "throw") throw new Error("boom in check");
+    if (mode === "invalid") return { bogus: true };
     if (name === "edit_file") return { decision: "deny", reason: "blocked by test" };
     return { decision: "allow" };
-  });
+  }, { log: (m) => logs.push(m) });
   try {
     await srv.start();
     writeFenceHook(dir, { url: srv.url, token: srv.token, nodeBin: process.execPath }, realFS);
@@ -86,22 +127,56 @@ test("FenceServer + materialized PreToolUse hook allow, deny, and fail closed wh
     assert.equal(hooksJson["ccmux-fence"].PreToolUse[0].matcher, "*");
     const hookScript = join(dir, ".agents", "ccmux-fence-hook.mjs");
 
-    // Allowed tool call passes through with decision "allow".
-    const okOut = await runHook(hookScript, { toolCall: { name: "read_file", args: { Path: "/repo/a.txt" } } });
-    assert.deepEqual(okOut, { decision: "allow" });
-
-    // Denied tool call returns decision "deny" with exact reason.
-    const denyOut = await runHook(hookScript, { toolCall: { name: "edit_file", args: { Path: "/repo/a.txt" } } });
-    assert.deepEqual(denyOut, { decision: "deny", reason: "blocked by test" });
+    // Allowed and denied tool calls pass through cleanly.
+    assert.deepEqual(await runHook(hookScript, { toolCall: { name: "read_file", args: { Path: "/repo/a.txt" } } }), { decision: "allow" });
+    assert.deepEqual(await runHook(hookScript, { toolCall: { name: "edit_file", args: { Path: "/repo/a.txt" } } }), { decision: "deny", reason: "blocked by test" });
     assert.equal(seen.length, 2);
 
-    // Wrong token is rejected with 403 by the server.
+    // Empty stdin fails closed in the hook script without hitting onCheck.
+    const emptyHook = await runHookRaw(hookScript, "");
+    assert.equal(emptyHook.decision, "deny");
+    assert.match(emptyHook.reason, /empty hook payload/);
+    assert.equal(seen.length, 2);
+
+    // Malformed JSON and missing/invalid toolCall fields fail closed in FenceServer.
+    const badJson = await runHookRaw(hookScript, "{not-json");
+    assert.equal(badJson.decision, "deny");
+    const missingTool = await runHook(hookScript, { other: 1 });
+    assert.equal(missingTool.decision, "deny");
+    const badArgs = await runHook(hookScript, { toolCall: { name: "read_file", args: ["not-an-object"] } });
+    assert.equal(badArgs.decision, "deny");
+    assert.equal(seen.length, 2);
+
+    // Throwing onCheck fails closed and logs.
+    mode = "throw";
+    const thrown = await runHook(hookScript, { toolCall: { name: "read_file", args: {} } });
+    assert.equal(thrown.decision, "deny");
+    assert.match(thrown.reason, /boom in check/);
+    assert.ok(logs.some((l) => l.includes("boom in check")));
+
+    // Invalid decision JSON from server fails closed in the hook script.
+    mode = "invalid";
+    const badDec = await runHook(hookScript, { toolCall: { name: "read_file", args: {} } });
+    assert.equal(badDec.decision, "deny");
+    assert.match(badDec.reason, /invalid decision/);
+    mode = "normal";
+
+    // Wrong token is rejected with 403 by the server, and a hook pointed at a bad token fails closed.
     const badAuth = await fetch(srv.url, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: "Bearer wrong" },
       body: "{}",
     });
     assert.equal(badAuth.status, 403);
+    const badDir = mkdtempSync(join(tmpdir(), "agy-hook-403-"));
+    try {
+      writeFenceHook(badDir, { url: srv.url, token: "wrong", nodeBin: process.execPath }, realFS);
+      const denied403 = await runHook(join(badDir, ".agents", "ccmux-fence-hook.mjs"), { toolCall: { name: "read_file", args: {} } });
+      assert.equal(denied403.decision, "deny");
+      assert.match(denied403.reason, /HTTP 403/);
+    } finally {
+      rmSync(badDir, { recursive: true, force: true });
+    }
 
     // When the server is closed, the hook script MUST fail closed (exit 0 + decision "deny").
     await srv.close();

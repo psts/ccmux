@@ -77,9 +77,13 @@ type Server struct {
 	taskSettler *taskq.Runner
 	// taskLocksDir is the per-repo flock folder shared with merge and tidy-up
 	// jobs so cancelling or deleting a task never removes a worktree while a
-	// job is running in that repo. dropTaskWork defaults to taskq.DropTaskWork.
-	taskLocksDir string
-	dropTaskWork func(repo, worktree, branch string) error
+	// job is running in that repo. dropTaskWork defaults to taskq.DropTaskWork
+	// and taskLockTimeout defaults to 5s. cleaningTasks guards a task while
+	// its worktrees are being removed off tasksMu.
+	taskLocksDir    string
+	taskLockTimeout time.Duration
+	dropTaskWork    func(repo, worktree, branch string) error
+	cleaningTasks   map[int64]bool
 	// todos is every repo's to-do list (todos.go); nil answers 503 on its
 	// routes. todoKeys names the list a folder's items go on.
 	todos    *todos.Book
