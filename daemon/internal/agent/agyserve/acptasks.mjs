@@ -10,8 +10,10 @@
 // - run_command with WaitMsBeforeAsync: in_progress until the command ends,
 //   then completed, even after the agent said it would not wait.
 // - session/prompt does not return while either still runs: the turn stays
-//   open until all of it is done. So nothing outlives the turn, and the
-//   turn's end clears the list.
+//   open until all of it is done. So nothing outlives a turn that returned,
+//   and its end clears the list. A turn ccmux hands over to the next
+//   message (acphandover.mjs) is the one exception: its commands run on and
+//   stay listed, and agy ends them under their old ids in a later turn.
 // None of them can be stopped one by one from here (stoppable: false).
 //
 // Stop, and a second prompt, while a command holds the turn open (seen live
@@ -23,13 +25,18 @@
 //   its tool_call_update said failed) and session/prompt returned
 //   stopReason "cancelled" in the same moment. The next session/prompt ran
 //   normally. So Stop frees runOneTurn and the queued prompt runs next.
-// - Seen once: a second session/prompt sent while the first was open
-//   (ccmux never does this: it queues) ended the first at once with stopReason "end_turn",
-//   and the second ran and answered; the command was not ended then (its
-//   failed update came only when a cancel of that second turn killed it).
+// - A second session/prompt sent while the first was open ended the first
+//   at once with stopReason "end_turn", and the second ran and answered; the
+//   command was not ended then (its failed update came only when a cancel of
+//   that second turn killed it). Since task #312 ccmux does this on purpose
+//   for a turn that only waits on commands: acphandover.mjs has what was
+//   seen and when.
 
 // QUIET_MS is how long the agent must have said and started nothing before
-// a prompt queued behind a running command is said to wait on it.
+// a prompt queued behind a running command is said to wait on it. A turn
+// that only waits on commands is handed over sooner than that
+// (acphandover.mjs), so this is said where it cannot be: a sub-agent out,
+// another tool call open, or an agy that did not end a turn handed over.
 export const QUIET_MS = 30000;
 
 // queuedBehind is what a prompt queued behind the open turn waits on: the

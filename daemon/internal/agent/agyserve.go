@@ -23,11 +23,11 @@ import (
 // its shared protocol modules from claudeserve/ so relative imports match the
 // source tree identically and no npm install is needed.
 
-//go:embed agyserve/serve.mjs agyserve/agyargs.mjs agyserve/acpclient.mjs agyserve/acptranslate.mjs agyserve/acpquestion.mjs agyserve/acptasks.mjs agyserve/loadoutbridge.mjs agyserve/fence.mjs agyserve/agyagent.mjs
+//go:embed agyserve/serve.mjs agyserve/agyargs.mjs agyserve/acpclient.mjs agyserve/acptranslate.mjs agyserve/acpquestion.mjs agyserve/acptasks.mjs agyserve/acphandover.mjs agyserve/loadoutbridge.mjs agyserve/fence.mjs agyserve/agyagent.mjs
 var agyServeFiles embed.FS
 
 var agyServeShipped = []string{
-	"serve.mjs", "agyargs.mjs", "acpclient.mjs", "acptranslate.mjs", "acpquestion.mjs", "acptasks.mjs", "loadoutbridge.mjs", "fence.mjs", "agyagent.mjs",
+	"serve.mjs", "agyargs.mjs", "acpclient.mjs", "acptranslate.mjs", "acpquestion.mjs", "acptasks.mjs", "acphandover.mjs", "loadoutbridge.mjs", "fence.mjs", "agyagent.mjs",
 }
 
 // agySharedClaudeFiles are the SDK-free runner plumbing modules from

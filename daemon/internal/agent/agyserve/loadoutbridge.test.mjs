@@ -113,7 +113,8 @@ test("every Antigravity session is told never to hold a turn open on a long comm
     assert.ok(text.includes(LONG_COMMAND_RULE), `the rule is there with brief ${JSON.stringify(brief)}`);
     assert.ok(text.endsWith(STANDING_RULES), "last, after the brief");
   }
-  assert.match(LONG_COMMAND_RULE, /cannot read new messages/);
+  assert.match(LONG_COMMAND_RULE, /ccmux ends the turn to bring you the message, and the commands keep running/);
+  assert.doesNotMatch(LONG_COMMAND_RULE, /cannot read new messages/, "no longer so (acphandover.mjs)");
   assert.match(LONG_COMMAND_RULE, /no timer/);
   assert.match(LONG_COMMAND_RULE, /timeout 60 ssh/);
   assert.equal(buildSystemPromptAppend({ fs: none }), STANDING_RULES, "with nothing else at all");

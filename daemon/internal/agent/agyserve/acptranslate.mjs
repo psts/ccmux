@@ -3,6 +3,7 @@
 // wire shapes that ccmux's thread page renders (threadstream.js, threadview.js).
 import { diffCap } from "../claudeserve/toolview.mjs";
 import { splitHeld } from "../claudeserve/shellmode.mjs";
+import { stripHandoverNote } from "./acphandover.mjs";
 
 const lineSplit = (text) => (text === "" ? [] : String(text).replace(/\n$/, "").split("\n"));
 const marked = (mark, text) => lineSplit(text).map((l) => mark + l);
@@ -346,7 +347,8 @@ export class ACPTranscript {
   // applyUserChunk handles replayed user messages during ACP session/load.
   applyUserChunk(content) {
     this.activeAssistant = null;
-    const text = content?.type === "text" ? String(content.text || "") : "";
+    // ccmux's own note on top of a prompt (acphandover.mjs) is not the person's.
+    const text = content?.type === "text" ? stripHandoverNote(content.text) : "";
     if (!text && content?.type !== "image") return [];
     if (!this.activeUser) {
       if (text) {

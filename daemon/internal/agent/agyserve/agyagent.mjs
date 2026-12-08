@@ -26,6 +26,7 @@ import {
   toolNameOf,
 } from "./acptranslate.mjs";
 import { LiveTasks, QUIET_MS, queuedBehind, saysSomething } from "./acptasks.mjs";
+import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote, turnResult } from "./acphandover.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
@@ -103,6 +104,16 @@ export class AgyAgent {
     this.inTurn = false; // a session/prompt is open
     this.quietSince = 0; // when the agent last said or started something
     this.queuedTimer = null;
+    // Handing a turn that only waits on commands over to the next queued
+    // prompt (acphandover.mjs).
+    this.calls = new OpenCalls();
+    this.handoverMs = deps.handoverMs ?? HANDOVER_QUIET_MS;
+    this.handoverReplyMs = deps.handoverReplyMs ?? HANDOVER_REPLY_MS;
+    this.handOver = null; // ends the wait on the open session/prompt; set while one is open
+    this.spoke = false; // the agent has said or started something in the open turn
+    this.handedOver = false; // the next prompt follows a turn that was handed over
+    this.handoverOff = false; // agy did not end a turn handed over: queue again
+    this.handoverTimer = null;
   }
 
   log(line) {
@@ -462,6 +473,7 @@ export class AgyAgent {
     const { events, infoPatch, context } = this.transcript.applyUpdate(update);
     if (events && events.length) this.emit(events);
     if (infoPatch) this.learn(infoPatch);
+    if (!this.replaying) this.calls.observe(update, toolNameOf);
     if (!this.replaying && this.tasks.observe(update, toolNameOf)) this.learn({ tasks: this.tasks.list() });
     this.noteWork(update);
     if (context) {
@@ -603,8 +615,91 @@ export class AgyAgent {
   // noteWork keeps when the agent last did something of its own, and looks
   // again at what a queued prompt waits on.
   noteWork(update) {
-    if (saysSomething(update)) this.quietSince = this.now();
-    if (this.promptQueue.length || this.info.queuedBehind) this.checkQueued();
+    if (saysSomething(update)) {
+      this.quietSince = this.now();
+      this.spoke = true;
+    }
+    if (!this.promptQueue.length && !this.info.queuedBehind) return;
+    this.checkQueued();
+    this.checkHandover();
+  }
+
+  // checkHandover ends the wait on the open turn when it only waits on
+  // commands and a prompt is queued behind it, so that prompt is sent now
+  // (acphandover.mjs says when, and what agy does then). It looks again
+  // when the agent's quiet would make it so.
+  checkHandover() {
+    if (this.handoverTimer) clearTimeout(this.handoverTimer);
+    this.handoverTimer = null;
+    if (!this.handOver || !this.promptQueue.length || this.stopping) return;
+    const { go, wait } = handover({
+      calls: this.calls.names(),
+      tasks: this.tasks.list(),
+      cards: this.permissions.size + this.questions.size,
+      spoke: this.spoke,
+      interrupting: this.interrupting,
+      off: this.handoverOff,
+      quietSince: this.quietSince,
+      now: this.now(),
+      quietMs: this.handoverMs,
+    });
+    if (go) return this.handOver();
+    if (wait < 0) return;
+    this.handoverTimer = setTimeout(() => this.checkHandover(), wait);
+    if (this.handoverTimer.unref) this.handoverTimer.unref();
+  }
+
+  // replyOrHandover waits for the open session/prompt to return, or for
+  // checkHandover to hand the turn over. The turn's books are then closed
+  // before the next prompt is written, not when agy's reply to this one is
+  // read: that reply and the next turn's first words can arrive together.
+  replyOrHandover(reply) {
+    return new Promise((resolve, reject) => {
+      this.handOver = () => {
+        this.handOver = null;
+        this.log(`⚙ a message came in while the turn only waited on ${this.calls.names().length} command(s): ending the turn, they keep running`);
+        this.watchHandedOver(reply);
+        resolve({ handedOver: true });
+      };
+      reply.then(resolve, reject);
+      this.checkHandover();
+    }).finally(() => {
+      this.handOver = null;
+    });
+  }
+
+  // watchHandedOver checks that agy ends the turn that was handed over, as
+  // it did live (stopReason "end_turn" the moment the next prompt is sent).
+  // If it does not, this session queues behind commands again.
+  watchHandedOver(reply) {
+    let returned = false;
+    const failed = (why) => {
+      if (this.stopping || this.handoverOff) return;
+      this.handoverOff = true;
+      this.log(`! agy did not end the turn ccmux handed over (${why}); messages queue behind commands again`);
+    };
+    reply.then(
+      (res) => {
+        returned = true;
+        if (res?.stopReason !== "end_turn") failed(`it returned ${res?.stopReason || "no stop reason"}`);
+      },
+      (err) => {
+        returned = true;
+        failed(err && err.message ? err.message : String(err));
+      },
+    );
+    const timer = setTimeout(() => {
+      if (!returned) failed(`no reply after ${this.handoverReplyMs} ms`);
+    }, this.handoverReplyMs);
+    if (timer.unref) timer.unref();
+  }
+
+  // withNotes puts what ccmux has to tell the agent on top of a prompt: that
+  // its last turn was ended to bring it this message, and what still runs.
+  withNotes(blocks) {
+    if (!this.handedOver) return blocks;
+    this.handedOver = false;
+    return [{ type: "text", text: handoverNote(this.tasks.list(), this.now()) }, ...blocks];
   }
 
   // checkQueued says in session.info what a prompt queued behind the open
@@ -630,6 +725,7 @@ export class AgyAgent {
   // endTasks clears the background work: a turn of agy's does not end
   // while any of it still runs (acptasks.mjs).
   endTasks() {
+    this.calls.clear();
     if (this.tasks.clear()) this.learn({ tasks: [] });
   }
 
@@ -726,6 +822,7 @@ export class AgyAgent {
     this.promptQueue.push({ uuid, blocks });
     this.setBusy(true);
     this.checkQueued();
+    this.checkHandover();
     this.drainQueue();
     return true;
   }
@@ -772,62 +869,64 @@ export class AgyAgent {
       if (this.state.markDelivered([item.uuid])) this.persist();
       this.queued.delete(item.uuid);
       this.openTurn(true);
-      const res = await this.acp.prompt(this.acpSessionId, item.blocks);
+      const res = await this.replyOrHandover(this.acp.prompt(this.acpSessionId, this.withNotes(item.blocks)));
       this.openTurn(false);
       if (this.stopping) return;
-      this.transcript.endAssistantTurn();
-      this.endTasks();
-      if (this.turns) this.turns.completed(item.uuid);
-      const usage = res?.usage || {};
-      this.result = {
-        ...(this.result || {}),
-        costUSD: 0,
-        durationMs: Date.now() - started,
-        turns: ((this.result && this.result.turns) || 0) + 1,
-        usage: {
-          input: Number(usage.inputTokens || usage.input_tokens) || 0,
-          output: Number(usage.outputTokens || usage.output_tokens) || 0,
-          cacheRead: Number(usage.cachedReadTokens || usage.cache_read_tokens) || 0,
-          cacheWrite: Number(usage.cachedWriteTokens || usage.cache_write_tokens) || 0,
-        },
-        endedAt: Date.now(),
-        cacheTtlMs: 0,
-      };
-      this.state.keepResult(this.sid, this.result);
-      this.persist();
-      this.persistTranscript();
-      this.interrupting = false;
-      this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
-      this.setBusy(this.promptQueue.length > 0);
+      this.turnEnded(item, started, res);
     } catch (err) {
       this.openTurn(false);
       if (this.stopping) return;
-      const text = err && err.message ? err.message : String(err);
-      const cancelled = this.interrupting;
-      this.interrupting = false;
-      this.endTasks();
-      if (this.turns) {
-        this.turns.completed(item.uuid);
-        this.persist();
-      }
-      if (!cancelled) {
-        this.log("! " + text);
-        const mid = this.transcript.currentAssistant();
-        this.emit(mid ? this.transcript.finishTurn(text) : this.transcript.errorTurn(text));
-        this.broadcast({ type: "session.error", properties: { sessionID: this.sid, error: text } });
-      } else {
-        this.transcript.endAssistantTurn();
-      }
-      this.persistTranscript();
-      this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
-      this.setBusy(this.promptQueue.length > 0);
+      this.turnFailed(item, err);
     }
+  }
+
+  // turnEnded closes a turn's books: it returned, or it was handed over to
+  // the next queued prompt (res.handedOver). A turn handed over still has
+  // its commands running, so they stay in the tray and keep holding a
+  // restart; agy ends them under their old ids in a later turn. And the
+  // session is not idle then: the page is not told it is.
+  turnEnded(item, started, res) {
+    const over = !!(res && res.handedOver);
+    this.transcript.endAssistantTurn();
+    if (over) this.handedOver = true;
+    else this.endTasks();
+    if (this.turns) this.turns.completed(item.uuid);
+    this.result = turnResult(this.result, started, Date.now(), res);
+    this.state.keepResult(this.sid, this.result);
+    this.persist();
+    this.persistTranscript();
+    this.interrupting = false;
+    if (!over) this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
+    this.setBusy(this.promptQueue.length > 0);
+  }
+
+  turnFailed(item, err) {
+    const text = err && err.message ? err.message : String(err);
+    const cancelled = this.interrupting;
+    this.interrupting = false;
+    this.endTasks();
+    if (this.turns) {
+      this.turns.completed(item.uuid);
+      this.persist();
+    }
+    if (!cancelled) {
+      this.log("! " + text);
+      const mid = this.transcript.currentAssistant();
+      this.emit(mid ? this.transcript.finishTurn(text) : this.transcript.errorTurn(text));
+      this.broadcast({ type: "session.error", properties: { sessionID: this.sid, error: text } });
+    } else {
+      this.transcript.endAssistantTurn();
+    }
+    this.persistTranscript();
+    this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
+    this.setBusy(this.promptQueue.length > 0);
   }
 
   // openTurn marks a session/prompt open or ended; either way what a queued
   // prompt waits on is said anew (none, until the agent has been quiet).
   openTurn(open) {
     this.inTurn = open;
+    this.spoke = false;
     if (open) this.quietSince = this.now();
     this.checkQueued();
   }
@@ -920,6 +1019,8 @@ export class AgyAgent {
     this.stopping = true;
     if (this.queuedTimer) clearTimeout(this.queuedTimer);
     this.queuedTimer = null;
+    if (this.handoverTimer) clearTimeout(this.handoverTimer);
+    this.handoverTimer = null;
     const wasBusy = this.busy;
     this.log("⚙ ending the Antigravity session");
     this.persistTranscript();

@@ -1,0 +1,229 @@
+// A message that arrives while an Antigravity turn only waits on commands
+// (acphandover.mjs), through AgyAgent with a fake agy that does what the
+// real one did live: a new session/prompt ends the open one with "end_turn".
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { AgyAgent } from "./agyagent.mjs";
+import { parseAgyArgs } from "./agyargs.mjs";
+
+const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
+const text = (t) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } });
+const command = (id, status, line = "ssh gpu poll.sh") => ({
+  sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: id, name: "run_command", kind: "execute", status,
+  rawInput: { CommandLine: line, WaitMsBeforeAsync: 2000, toolSummary: "Poll the training run" },
+});
+
+// fakeAgy plays one script per session/prompt. Each script gets say (a
+// session/update) and end (the prompt returns); a prompt left open is ended
+// by the next one, as agy does, unless endsOldTurn is false.
+function fakeAgy(scripts, { endsOldTurn = true } = {}) {
+  const sent = [];
+  let opts = null;
+  let open = null;
+  let cancel = null;
+  const acp = {
+    sent,
+    async initialize() { return { protocolVersion: 1, agentInfo: { version: "1.5.25" } }; },
+    async newSession() { return { sessionId: "acp-1" }; },
+    async setConfigOption() { return {}; },
+    async setMode() { return {}; },
+    prompt(sid, blocks) {
+      if (open && endsOldTurn) open({ stopReason: "end_turn" });
+      sent.push(blocks);
+      const say = (update) => opts.onUpdate({ sessionId: sid, update });
+      return new Promise((resolve) => {
+        open = resolve;
+        const end = (stopReason = "end_turn") => { if (open === resolve) open = null; resolve({ stopReason, usage: { inputTokens: 7 } }); };
+        cancel = () => { say(command("c1", "failed")); end("cancelled"); };
+        scripts[sent.length - 1]({ say, end });
+      });
+    },
+    async cancel() { cancel(); },
+    async closeSession() {},
+    close() {},
+  };
+  return { acp, factory: (o) => { opts = o; return acp; }, ask: (method, params) => opts.onRequest(method, params) };
+}
+
+function agentOn(agy, deps = {}) {
+  const files = {};
+  const logs = [];
+  const events = [];
+  const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-h"]);
+  const agent = new AgyAgent(o, {
+    cwd: "/tmp/repo", env: {},
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: (s) => logs.push(s), err: () => {},
+    createACPClient: agy.factory, handoverMs: 30, handoverReplyMs: 30, quietMs: 100000, ...deps,
+  });
+  agent.clients.add({ write: (line) => events.push(JSON.parse(line.slice(line.indexOf("data: ") + 6))), end: () => {} });
+  return { agent, logs, events };
+}
+
+const texts = (blocks) => blocks.map((b) => b.text);
+const tasksOf = (agent) => agent.snapshot().info.tasks.map((t) => t.description);
+
+test("a message sent while the turn only waits on a command ends that turn, and the command keeps running", async () => {
+  const turn = [];
+  const agy = fakeAgy([
+    ({ say }) => { say(command("c1", "in_progress")); say(text("started")); }, // held open by the command
+    (t) => { turn[2] = t; t.say(text("Still running.")); }, // held open by it too
+    (t) => { turn[3] = t; t.say(text("Five")); },
+  ]);
+  const { agent, logs, events } = agentOn(agy);
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  agent.prompt("Status?", "inbox-2");
+  assert.equal(agy.acp.sent.length, 1, "the agent spoke just now: the message waits");
+  await tick(80);
+
+  assert.equal(agy.acp.sent.length, 2, "after the quiet it is sent, though the first prompt never returned by itself");
+  assert.match(agy.acp.sent[1][0].text, /^\[ccmux: this message came in while you were waiting on a command/);
+  assert.match(agy.acp.sent[1][0].text, /- Poll the training run \(running for under a minute\)/);
+  assert.deepEqual(texts(agy.acp.sent[1]).slice(1), ["Status?"]);
+  assert.deepEqual(tasksOf(agent), ["Poll the training run"], "the command is still in the tray, and still holds a restart");
+  assert.equal(agent.snapshot().busy, true);
+  assert.deepEqual(agent.state.open.map((p) => p.id), ["inbox-2"], "the first turn is closed: a restart resends nothing of it");
+  assert.deepEqual(agent.delivered(["inbox-1", "inbox-2"]), ["inbox-1", "inbox-2"]);
+  assert.equal(agent.snapshot().result.turns, 1);
+
+  assert.equal(events.filter((e) => e.type === "session.idle").length, 0, "the session is not idle, and the page is not told so");
+
+  agent.prompt("2+3?", "inbox-3");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 3, "and a third message the same way");
+  assert.match(agy.acp.sent[2][0].text, /^\[ccmux: this message came in/);
+  turn[3].say(command("c1", "completed")); // agy tells the agent itself, in the turn that is open
+  turn[3].say(text(" The poll ended."));
+  turn[3].end();
+  await tick();
+
+  assert.deepEqual(tasksOf(agent), []);
+  assert.equal(agent.snapshot().busy, false);
+  assert.deepEqual(agent.state.open, []);
+  assert.equal(agent.snapshot().result.turns, 3);
+  assert.deepEqual(agent.snapshot().result.usage.input, 7, "the last turn's own counts");
+  const msgs = agent.snapshot().messages;
+  assert.deepEqual(msgs.map((m) => m.info.role), ["user", "assistant", "user", "assistant", "user", "assistant"]);
+  assert.deepEqual(msgs.filter((m) => m.info.role === "user").map((m) => m.parts[0].text), ["train it", "Status?", "2+3?"], "the note is the agent's to read, not the person's words");
+  assert.equal(msgs[1].parts.find((p) => p.type === "tool").state.status, "completed");
+  assert.equal(msgs[5].parts.map((p) => p.text).join(""), "Five The poll ended.");
+  assert.ok(!msgs.some((m) => m.info.error), "no turn shows an error");
+  assert.equal(events.filter((e) => e.type === "session.error").length, 0);
+  assert.equal(events.filter((e) => e.type === "session.idle").length, 1, "idle is said once, when the last turn returned");
+  assert.equal(agent.handoverOff, false);
+  assert.ok(!logs.some((l) => l.startsWith("!")), logs.join(""));
+  await agent.shutdown();
+});
+
+test("a turn with other work open keeps the queue, and is handed over once only the command is left", async () => {
+  let first = null;
+  const agy = fakeAgy([
+    (t) => {
+      first = t;
+      t.say(command("c1", "in_progress"));
+      t.say({ sessionUpdate: "tool_call", toolCallId: "c2", name: "read_file", kind: "read", status: "in_progress", rawInput: { Path: "/tmp/x" } });
+    },
+    ({ say, end }) => { say(command("c1", "completed")); say(text("Done.")); end(); },
+  ]);
+  const { agent } = agentOn(agy, { quietMs: 20 });
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  agent.prompt("Status?", "inbox-2");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 1, "a file read is open: the agent is at work");
+  assert.deepEqual(agent.snapshot().info.queuedBehind?.description, "Poll the training run", "and the page still says what the message waits on");
+  first.say({ sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed" });
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 2, "only the command is left: handed over");
+  assert.equal(agent.snapshot().info.queuedBehind, null);
+  assert.equal(agent.snapshot().busy, false);
+  assert.deepEqual(agent.snapshot().info.tasks, []);
+  await agent.shutdown();
+});
+
+test("a card that waits on the person keeps the queue", async () => {
+  const agy = fakeAgy([({ say }) => { say(command("c1", "in_progress")); }, ({ end }) => end()]);
+  const { agent } = agentOn(agy);
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  const answer = agy.ask("session/request_permission", {
+    toolCall: { toolCallId: "c9", kind: "execute", title: "rm -rf /tmp/x", rawInput: { CommandLine: "rm -rf /tmp/x" } },
+    options: [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  await tick();
+  agent.prompt("Status?", "inbox-2");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 1);
+  agent.replyPermission(agent.pendingPermissions()[0].id, "once");
+  await answer;
+  await agent.shutdown();
+});
+
+test("Stop on a turn that was handed to ends it and its commands, with no error", async () => {
+  const agy = fakeAgy([
+    ({ say }) => { say(command("c1", "in_progress")); say(text("started")); },
+    ({ say }) => { say(text("Still running.")); },
+  ]);
+  const { agent, events } = agentOn(agy);
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  agent.prompt("Status?", "inbox-2");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 2);
+  await agent.interrupt(); // seen live: cancel kills the session's commands, whichever turn started them
+  await tick();
+  assert.deepEqual(agent.snapshot().info.tasks, []);
+  assert.equal(agent.snapshot().busy, false);
+  assert.deepEqual(agent.state.open, []);
+  assert.equal(events.filter((e) => e.type === "session.error").length, 0);
+  await agent.shutdown();
+});
+
+test("an agy that does not end the turn handed over sends the session back to queueing, and its log says so", async () => {
+  const turn = [];
+  const agy = fakeAgy([
+    ({ say }) => { say(command("c1", "in_progress")); say(text("started")); },
+    (t) => { turn[2] = t; t.say(text("Still running.")); },
+    ({ end }) => end(),
+  ], { endsOldTurn: false });
+  const { agent, logs } = agentOn(agy);
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  agent.prompt("Status?", "inbox-2");
+  await tick(120);
+  assert.equal(agy.acp.sent.length, 2);
+  assert.equal(agent.handoverOff, true);
+  assert.equal(logs.filter((l) => l.includes("did not end the turn ccmux handed over (no reply after 30 ms)")).length, 1, logs.join(""));
+  agent.prompt("2+3?", "inbox-3");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 2, "the third message waits for the turn to end, as before");
+  turn[2].say(command("c1", "completed"));
+  turn[2].end();
+  await tick();
+  assert.equal(agy.acp.sent.length, 3);
+  assert.equal(agent.snapshot().busy, false);
+  await agent.shutdown();
+});
+
+test("two messages waiting: the second is not sent before the agent has begun to answer the first", async () => {
+  const turn = [];
+  const agy = fakeAgy([
+    ({ say }) => { say(command("c1", "in_progress")); say(text("started")); },
+    (t) => { turn[2] = t; }, // agy is slow to answer (seen live: up to 20 s)
+    (t) => { turn[3] = t; t.say(command("c1", "completed")); t.say(text("Five")); t.end(); },
+  ]);
+  const { agent } = agentOn(agy);
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  agent.prompt("Status?", "inbox-2");
+  agent.prompt("2+3?", "inbox-3");
+  await tick(120);
+  assert.equal(agy.acp.sent.length, 2, "the first of them is sent; the other waits for its answer to begin");
+  turn[2].say(text("Still running."));
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 3);
+  assert.equal(agent.snapshot().busy, false);
+  await agent.shutdown();
+});

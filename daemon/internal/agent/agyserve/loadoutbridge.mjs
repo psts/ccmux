@@ -198,13 +198,15 @@ export function materializeLoadoutDir(outDir, pluginDirs, fs, log = () => {}) {
 }
 
 // LONG_COMMAND_RULE is said to every Antigravity session, brief or not.
-// agy keeps a turn open until every command it started has ended, and ccmux
-// queues the person's next message behind that turn (acptasks.mjs), so a
-// command that polls for hours leaves the person unanswered for hours (seen
-// live 2026-12-08). agy has no timer either: "I'll check back" never happens.
+// agy keeps a turn open until every command it started has ended. A message
+// that arrives then ends the turn and the commands keep running
+// (acphandover.mjs), but only once the agent is quiet and nothing but
+// commands is open; before task #312 it waited for hours behind a command
+// that polled (seen live 2026-12-08). agy has no timer either: "I'll check
+// back" never happens.
 export const LONG_COMMAND_RULE = `## Long commands (ccmux)
 
-- Never run a command that waits or polls for more than a couple of minutes (training runs, deploys, watch loops, \`sleep\` loops). While a command runs you cannot read new messages: the person's messages wait until it ends.
+- Never run a command that waits or polls for more than a couple of minutes (training runs, deploys, watch loops, \`sleep\` loops). A command holds your turn open. When the person writes while you only wait on commands, ccmux ends the turn to bring you the message, and the commands keep running in the background; you are told when they end.
 - Start long work fully detached (\`setsid\` or \`nohup\` with its output in a log file, or on the remote machine), say how to check on it, and end your turn. Check it when the person asks or sends the next message.
 - You have no timer. Never promise to "check back in N minutes"; say what the person can ask you instead.
 - Give every ssh or network command a timeout (\`timeout 60 ssh ...\`, \`-o ConnectTimeout=10\`, \`-o ServerAliveInterval=15 -o ServerAliveCountMax=3\`).`;
