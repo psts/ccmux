@@ -132,14 +132,29 @@ export function handoverNote(tasks, now) {
   ].join("\n");
 }
 
-// stripHandoverNote takes the note off a prompt's text again: when agy
-// replays a conversation (session/load) the note comes back as the person's
-// words, and it was never theirs.
-export function stripHandoverNote(text) {
-  const s = String(text || "");
-  if (!s.startsWith(NOTE_START)) return s;
-  const end = s.indexOf(NOTE_END);
-  return end < 0 ? s : s.slice(end + NOTE_END.length).replace(/^\n+/, "");
+const STOP_START = "[ccmux: the person stopped your command ";
+const STOP_END = "Do not start it again unless they ask.]";
+
+// stoppedNote tells the agent, on top of its next prompt, that a command of
+// its own was stopped by the person (acpcommands.mjs): agy only says it was
+// "terminated by signal or canceled", which reads like a fault to retry.
+export function stoppedNote(description) {
+  return `${STOP_START}"${description}" (Stop on its row in the tray). ${STOP_END}`;
+}
+
+const NOTES = [[NOTE_START, NOTE_END], [STOP_START, STOP_END]];
+
+// stripNotes takes ccmux's notes off a prompt's text again: when agy
+// replays a conversation (session/load) they come back as the person's
+// words, and they were never theirs.
+export function stripNotes(text) {
+  let s = String(text || "");
+  for (;;) {
+    const note = NOTES.find(([start]) => s.startsWith(start));
+    const end = note ? s.indexOf(note[1]) : -1;
+    if (end < 0) return s;
+    s = s.slice(end + note[1].length).replace(/^\n+/, "");
+  }
 }
 
 // usageOf is a session/prompt reply's token counts as session.result keeps

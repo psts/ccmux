@@ -14,7 +14,9 @@
 //   and its end clears the list. A turn ccmux hands over to the next
 //   message (acphandover.mjs) is the one exception: its commands run on and
 //   stay listed, and agy ends them under their old ids in a later turn.
-// None of them can be stopped one by one from here (stoppable: false).
+// ACP cannot stop one of them. A command is stopped all the same, by ending
+// its processes (acpcommands.mjs, where /proc says which they are); a
+// sub-agent cannot (stoppable: false).
 //
 // Stop, and a second prompt, while a command holds the turn open (seen live
 // on agy 1.5.25, 2026-12-08, a scratch \`agy acp\` driven by acpclient.mjs,
@@ -58,7 +60,7 @@ export const saysSomething = (update) =>
   !!update && ["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(update.sessionUpdate);
 
 // taskOf is a tool call as a task, or null when it is not background work.
-function taskOf(name, input, callID, now) {
+function taskOf(name, input, callID, now, stoppable) {
   if (name === "invoke_subagent") {
     const agent = input.TypeName && input.TypeName !== "self" ? String(input.TypeName) : "";
     const words = input.Role || input.Description || firstLine(input.Prompt) || "sub-agent";
@@ -66,19 +68,34 @@ function taskOf(name, input, callID, now) {
   }
   if (name === "run_command" && input.WaitMsBeforeAsync !== undefined) {
     const words = input.toolSummary || firstLine(input.CommandLine || input.command) || "command";
-    return { id: "agy-" + callID, type: "local_bash", description: String(words), agent: "", since: now, stoppable: false };
+    return { id: "agy-" + callID, type: "local_bash", description: String(words), agent: "", since: now, stoppable: stoppable && !!lineOf(input) };
   }
   return null;
 }
 
 const firstLine = (s) => String(s || "").split("\n")[0].slice(0, 120);
+const lineOf = (input) => String(input.CommandLine || input.command || "");
 const ended = new Set(["completed", "failed", "error", "cancelled"]);
 
 export class LiveTasks {
-  constructor(now = () => Date.now()) {
+  // stoppable: this host can end one command by itself (acpcommands.mjs).
+  constructor(now = () => Date.now(), { stoppable = false } = {}) {
     this.now = now;
+    this.stoppable = stoppable;
     this.byCall = new Map();
     this.names = new Map(); // a call's name: a tool_call_update may leave it out
+    this.lines = new Map(); // a command's whole line, by its call
+  }
+
+  // commandOf is what finds a running command's process: its whole line,
+  // and which of the running commands with that same line it is, oldest
+  // first. null for a task that is not a running command.
+  commandOf(id) {
+    const callID = [...this.byCall.keys()].find((c) => this.byCall.get(c).id === id);
+    const line = callID === undefined ? "" : this.lines.get(callID) || "";
+    if (!line) return null;
+    const alike = [...this.byCall.keys()].filter((c) => this.lines.get(c) === line);
+    return { line, index: alike.indexOf(callID), count: alike.length };
   }
 
   list() {
@@ -94,16 +111,20 @@ export class LiveTasks {
     const name = this.names.get(callID) || nameOf(update);
     const failed = update.status === "failed" || update.status === "error";
     if (name === "invoke_subagent" && !failed) return this.add(name, update, callID); // completed means sent off
-    if (ended.has(update.status)) return this.byCall.delete(callID);
+    if (ended.has(update.status)) {
+      this.lines.delete(callID);
+      return this.byCall.delete(callID);
+    }
     return this.add(name, update, callID);
   }
 
   add(name, update, callID) {
     if (this.byCall.has(callID)) return false;
     const input = update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {};
-    const task = taskOf(name, input, callID, this.now());
+    const task = taskOf(name, input, callID, this.now(), this.stoppable);
     if (!task) return false;
     this.byCall.set(callID, task);
+    if (task.type === "local_bash") this.lines.set(callID, lineOf(input));
     return true;
   }
 
@@ -112,6 +133,7 @@ export class LiveTasks {
     const had = this.byCall.size > 0;
     this.byCall.clear();
     this.names.clear();
+    this.lines.clear();
     return had;
   }
 }

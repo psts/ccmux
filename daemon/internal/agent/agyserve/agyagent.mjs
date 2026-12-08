@@ -26,7 +26,8 @@ import {
   toolNameOf,
 } from "./acptranslate.mjs";
 import { LiveTasks, QUIET_MS, queuedBehind, saysSomething } from "./acptasks.mjs";
-import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote, turnResult } from "./acphandover.mjs";
+import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote, stoppedNote, turnResult } from "./acphandover.mjs";
+import { findCommand, procFS } from "./acpcommands.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
@@ -70,7 +71,7 @@ export class AgyAgent {
     this.media = o.socket && o.media ? new MediaStore(o.media, deps.mediaFS, (w) => this.log("! " + w)) : null;
     this.transcript = new ACPTranscript(this.sid, undefined, this.media);
     this.now = deps.now || (() => Date.now());
-    this.tasks = new LiveTasks(this.now);
+    this.tasks = new LiveTasks(this.now, { stoppable: (deps.platform || process.platform) === "linux" });
     this.info = { runtime: "antigravity" };
     this.result = o.socket ? this.state.resultFor(this.sid) : null;
     this.suggestion = "";
@@ -114,6 +115,7 @@ export class AgyAgent {
     this.handedOver = false; // the next prompt follows a turn that was handed over
     this.handoverOff = false; // agy did not end a turn handed over: queue again
     this.handoverTimer = null;
+    this.agentNotes = []; // what ccmux tells the agent on top of its next prompt
   }
 
   log(line) {
@@ -694,12 +696,14 @@ export class AgyAgent {
     if (timer.unref) timer.unref();
   }
 
-  // withNotes puts what ccmux has to tell the agent on top of a prompt: that
-  // its last turn was ended to bring it this message, and what still runs.
+  // withNotes puts what ccmux has to tell the agent on top of a prompt: a
+  // command the person stopped, and that its last turn was ended to bring
+  // it this message, with what still runs.
   withNotes(blocks) {
-    if (!this.handedOver) return blocks;
+    const notes = this.agentNotes.splice(0);
+    if (this.handedOver) notes.push(handoverNote(this.tasks.list(), this.now()));
     this.handedOver = false;
-    return [{ type: "text", text: handoverNote(this.tasks.list(), this.now()) }, ...blocks];
+    return notes.length ? [{ type: "text", text: notes.join("\n") }, ...blocks] : blocks;
   }
 
   // checkQueued says in session.info what a prompt queued behind the open
@@ -969,8 +973,21 @@ export class AgyAgent {
     this.learn({ effort: level });
   }
 
-  async stopTask() {
-    throw refusal("stopping individual background tasks is not supported on Antigravity sessions");
+  // stopTask ends one running command (acpcommands.mjs). agy then says the
+  // command failed, which takes it out of the tray; the agent is told with
+  // its next prompt that the person stopped it. A sub-agent has no process
+  // of its own to end.
+  async stopTask(id) {
+    const task = this.tasks.list().find((t) => t.id === String(id));
+    if (!task) throw refusal("that task is not running any more");
+    const command = this.tasks.commandOf(task.id);
+    if (!command || !task.stoppable) throw refusal("only a command can be stopped by itself on an Antigravity session; Stop ends the whole turn");
+    const agyPid = this.acp && typeof this.acp.pid === "function" ? this.acp.pid() : 0;
+    const found = findCommand({ agyPid, ...command, fs: this.sdk.procFS || procFS() });
+    if (found.refuse) throw refusal(found.refuse);
+    (this.sdk.kill || process.kill)(-found.pid, "SIGTERM");
+    this.log(`⚙ stopped the command "${task.description}" (process group ${found.pid})`);
+    this.agentNotes.push(stoppedNote(task.description));
   }
 
   rewind() {

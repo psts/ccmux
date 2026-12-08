@@ -10,7 +10,7 @@ const tick = (ms = 15) => new Promise((r) => setTimeout(r, ms));
 const text = (t) => ({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: t } });
 const command = (id, status, line = "ssh gpu poll.sh") => ({
   sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update", toolCallId: id, name: "run_command", kind: "execute", status,
-  rawInput: { CommandLine: line, WaitMsBeforeAsync: 2000, toolSummary: "Poll the training run" },
+  rawInput: { CommandLine: line, WaitMsBeforeAsync: 2000, toolSummary: line === "ssh gpu poll.sh" ? "Poll the training run" : line },
 });
 
 // fakeAgy plays one script per session/prompt. Each script gets say (a
@@ -39,6 +39,7 @@ function fakeAgy(scripts, { endsOldTurn = true } = {}) {
       });
     },
     async cancel() { cancel(); },
+    pid: () => 500,
     async closeSession() {},
     close() {},
   };
@@ -51,7 +52,7 @@ function agentOn(agy, deps = {}) {
   const events = [];
   const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-h"]);
   const agent = new AgyAgent(o, {
-    cwd: "/tmp/repo", env: {},
+    cwd: "/tmp/repo", env: {}, platform: "linux",
     readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
     writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
     exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: (s) => logs.push(s), err: () => {},
@@ -225,5 +226,56 @@ test("two messages waiting: the second is not sent before the agent has begun to
   await tick(80);
   assert.equal(agy.acp.sent.length, 3);
   assert.equal(agent.snapshot().busy, false);
+  await agent.shutdown();
+});
+
+test("Stop on a command's row ends that command's process group only, and the agent is told with its next message", async () => {
+  let first = null;
+  const agy = fakeAgy([
+    (t) => {
+      first = t;
+      t.say(command("c1", "in_progress"));
+      t.say(command("c2", "in_progress", "npm test"));
+      t.say({ sessionUpdate: "tool_call", toolCallId: "c3", name: "invoke_subagent", status: "in_progress", rawInput: { Role: "Lister" } });
+    },
+    ({ end }) => end(),
+  ]);
+  const killed = [];
+  const procs = { 600: "ssh gpu poll.sh", 610: "npm test" };
+  const procFS = {
+    pids: () => Object.keys(procs).map(Number),
+    stat: (pid) => `${pid} (bash) S 500 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${pid} 0 0`,
+    cmdline: (pid) => ["bash", "-c", procs[pid]].join("\0") + "\0",
+  };
+  const { agent, logs } = agentOn(agy, { procFS, kill: (pid, signal) => killed.push([pid, signal]) });
+  agent.prompt("train it", "inbox-1");
+  await tick();
+  const tasks = agent.snapshot().info.tasks;
+  assert.deepEqual(tasks.map((t) => [t.type, t.stoppable]), [["local_bash", true], ["local_bash", true], ["local_agent", false]]);
+
+  await assert.rejects(agent.stopTask(tasks[2].id), (err) => err.refused && /only a command can be stopped by itself/.test(err.message));
+  await assert.rejects(agent.stopTask("agy-nope"), (err) => err.refused && /not running any more/.test(err.message));
+  assert.deepEqual(killed, []);
+
+  await agent.stopTask(tasks[1].id);
+  assert.deepEqual(killed, [[-610, "SIGTERM"]], "the group of `npm test`, not of the poll");
+  assert.ok(logs.some((l) => l.includes('stopped the command "npm test" (process group 610)')), logs.join(""));
+  delete procs[610];
+  await assert.rejects(agent.stopTask(tasks[1].id), (err) => err.refused && /process is gone/.test(err.message), "a second click stops nothing else");
+  assert.deepEqual(killed.length, 1);
+
+  first.say(command("c2", "failed", "npm test")); // agy: "Command was terminated by signal or canceled"
+  first.say(command("c1", "completed"));
+  first.say({ sessionUpdate: "tool_call_update", toolCallId: "c3", status: "failed" });
+  first.end();
+  await tick();
+  assert.deepEqual(agent.snapshot().info.tasks, []);
+  agent.prompt("what happened?", "inbox-2");
+  await tick();
+  assert.match(agy.acp.sent[1][0].text, /^\[ccmux: the person stopped your command "npm test" \(Stop on its row in the tray\)\. Do not start it again unless they ask\.\]$/);
+  assert.deepEqual(texts(agy.acp.sent[1]).slice(1), ["what happened?"]);
+  agent.prompt("and now?", "inbox-3");
+  await tick();
+  assert.deepEqual(texts(agy.acp.sent[2]), ["and now?"], "said once");
   await agent.shutdown();
 });

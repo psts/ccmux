@@ -49,6 +49,11 @@ export class ACPClient {
     });
   }
 
+  // pid is the agy process, or 0 while none runs.
+  pid() {
+    return this.proc && this.proc.pid ? this.proc.pid : 0;
+  }
+
   failAll(err) {
     for (const [, p] of this.pending) {
       if (p.timer) clearTimeout(p.timer);

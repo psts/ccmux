@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { OpenCalls, handover, handoverNote, stripHandoverNote, turnResult, usageOf, HANDOVER_QUIET_MS } from "./acphandover.mjs";
+import { OpenCalls, handover, handoverNote, stoppedNote, stripNotes, turnResult, usageOf, HANDOVER_QUIET_MS } from "./acphandover.mjs";
 import { ACPTranscript, toolNameOf } from "./acptranslate.mjs";
 
 const cmd = { id: "agy-c1", type: "local_bash", description: "Poll the training run", since: 1000 };
@@ -69,11 +69,16 @@ test("the note on top of the next prompt says why the turn ended and what still 
 
 test("the note is taken off again when agy replays the prompt as the person's words", () => {
   const note = handoverNote([{ ...cmd, description: "echo ] [ccmux: x]" }], 2000);
-  assert.equal(stripHandoverNote(note + "\nStatus?"), "Status?");
-  assert.equal(stripHandoverNote(note), "");
-  assert.equal(stripHandoverNote("Status?"), "Status?");
-  assert.equal(stripHandoverNote("[ccmux: 1 image attached to this message could not be read]"), "[ccmux: 1 image attached to this message could not be read]");
-  assert.equal(stripHandoverNote(undefined), "");
+  assert.equal(stripNotes(note + "\nStatus?"), "Status?");
+  assert.equal(stripNotes(note), "");
+  assert.equal(stripNotes("Status?"), "Status?");
+  assert.equal(stripNotes("[ccmux: 1 image attached to this message could not be read]"), "[ccmux: 1 image attached to this message could not be read]");
+  assert.equal(stripNotes(undefined), "");
+  const stopped = stoppedNote('echo "] [ccmux: x"');
+  assert.match(stopped, /^\[ccmux: the person stopped your command "echo .*" \(Stop on its row in the tray\)\. Do not start it again unless they ask\.\]$/);
+  assert.equal(stripNotes(stopped + "\n" + note + "\nStatus?"), "Status?", "both notes, in the order they are sent");
+  assert.equal(stripNotes(stopped), "");
+  assert.equal(stripNotes("[ccmux: the person stopped your command and the note was cut"), "[ccmux: the person stopped your command and the note was cut", "half a note is left as it is");
   const t = new ACPTranscript("s1", () => 5);
   t.applyUpdate({ sessionUpdate: "user_message_chunk", content: { type: "text", text: note } });
   t.applyUpdate({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Status?" } });
