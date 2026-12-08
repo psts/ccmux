@@ -60,3 +60,13 @@ test("the page's efforts are the runner's and the daemon's (sessionself.mjs, api
   assert.deepEqual(L.EFFORTS.map((e) => e.value), runner);
   assert.deepEqual(runner, daemon, "the three lists must not drift apart");
 });
+
+test("a message queued behind a command says what it waits on and that Stop ends the turn", () => {
+  assert.equal(L.queuedLine(null, clock), "");
+  assert.equal(L.queuedLine({ description: "Poll the training run", since: Date.UTC(2026, 11, 8, 9, 57) }, clock),
+    "Waiting for a command that started 09:57. Your message is queued and is read when it ends. Stop ends the turn and the command.");
+  assert.equal(L.queuedLine({ description: "x" }, clock),
+    "Waiting for a command. Your message is queued and is read when it ends. Stop ends the turn and the command.", "no time kept, none said");
+  const t = [{ id: "agy-c1", type: "local_bash", description: "Poll", since: 1 }];
+  assert.notEqual(L.trayKey(t, false, "queued"), L.trayKey(t, false, ""), "the notice coming or going redraws the tray");
+});

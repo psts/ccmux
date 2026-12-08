@@ -197,9 +197,22 @@ export function materializeLoadoutDir(outDir, pluginDirs, fs, log = () => {}) {
   }
 }
 
+// LONG_COMMAND_RULE is said to every Antigravity session, brief or not.
+// agy keeps a turn open until every command it started has ended, and ccmux
+// queues the person's next message behind that turn (acptasks.mjs), so a
+// command that polls for hours leaves the person unanswered for hours (seen
+// live 2026-12-08). agy has no timer either: "I'll check back" never happens.
+export const LONG_COMMAND_RULE = `## Long commands (ccmux)
+
+- Never run a command that waits or polls for more than a couple of minutes (training runs, deploys, watch loops, \`sleep\` loops). While a command runs you cannot read new messages: the person's messages wait until it ends.
+- Start long work fully detached (\`setsid\` or \`nohup\` with its output in a log file, or on the remote machine), say how to check on it, and end your turn. Check it when the person asks or sends the next message.
+- You have no timer. Never promise to "check back in N minutes"; say what the person can ask you instead.
+- Give every ssh or network command a timeout (\`timeout 60 ssh ...\`, \`-o ConnectTimeout=10\`, \`-o ServerAliveInterval=15 -o ServerAliveCountMax=3\`).`;
+
 // buildSystemPromptAppend combines ccmux's session brief with CLAUDE.md and
 // the repo's shared MEMORY.md so Antigravity follows the same repo rules and
-// Claude-curated memory as Claude sessions.
+// Claude-curated memory as Claude sessions, and ends with ccmux's standing
+// rule on long commands.
 export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
   const parts = [];
   const agentsMd = cwd ? readIfPresent(fs, join(cwd, "AGENTS.md")).trim() : "";
@@ -226,5 +239,6 @@ export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
     if (mem) addSection("Project Memory (MEMORY.md)", mem);
   }
   if (brief && brief.trim()) parts.push(brief.trim());
+  parts.push(LONG_COMMAND_RULE);
   return parts.join("\n\n---\n\n");
 }

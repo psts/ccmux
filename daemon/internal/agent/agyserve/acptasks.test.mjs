@@ -29,3 +29,18 @@ test("a background command is listed while it runs; a plain one and other tools 
   assert.equal(t.observe(call("tool_call", "c5", "invoke_subagent", "failed", { Role: "x" }), toolNameOf), false, "a sub-agent that failed to start is no task");
   assert.equal(t.observe({ sessionUpdate: "agent_message_chunk" }, toolNameOf), false);
 });
+
+test("a queued prompt waits on the oldest running command once the agent has been quiet", async () => {
+  const { queuedBehind, saysSomething } = await import("./acptasks.mjs");
+  const cmd = (id, since, description) => ({ id, type: "local_bash", description, since });
+  const sub = { id: "s", type: "local_agent", description: "helper", since: 1 };
+  assert.deepEqual(queuedBehind([], 0, 100000, 30000), { behind: null, wait: -1 }, "nothing runs");
+  assert.deepEqual(queuedBehind([sub], 0, 100000, 30000), { behind: null, wait: -1 }, "a sub-agent is not a command");
+  assert.deepEqual(queuedBehind([cmd("a", 5, "train")], 90000, 100000, 30000), { behind: null, wait: 20000 }, "still talking: ask again later");
+  assert.deepEqual(queuedBehind([cmd("b", 9, "poll"), cmd("a", 5, "train"), sub], 60000, 100000, 30000),
+    { behind: { description: "train", since: 5 }, wait: -1 });
+  assert.equal(saysSomething({ sessionUpdate: "agent_message_chunk" }), true);
+  assert.equal(saysSomething({ sessionUpdate: "tool_call" }), true);
+  assert.equal(saysSomething({ sessionUpdate: "tool_call_update" }), false, "a command's own progress is not the agent at work");
+  assert.equal(saysSomething(null), false);
+});

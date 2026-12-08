@@ -783,3 +783,51 @@ test("AgyAgent calls session/load when initialize does not advertise resume capa
   assert.ok(stub2.acp.calls.some((c) => c[0] === "loadSession" && c[1].sessionId === "acp-sess-1"));
   await agent2.shutdown();
 });
+
+test("a prompt queued behind a quiet turn that only runs a command says so; Stop frees the queue", async () => {
+  const stub = makeStubACP();
+  let opts = null;
+  let cancelTurn = null;
+  const factory = stub.factory;
+  stub.factory = (o) => { opts = o; return factory(o); };
+  const answer = stub.acp.prompt;
+  let turns = 0;
+  stub.acp.prompt = (sid, blocks) => {
+    if (++turns > 1) return answer(sid, blocks);
+    return new Promise((r) => {
+      opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "c1", name: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: "ssh gpu poll.sh", WaitMsBeforeAsync: 2000, toolSummary: "Poll the training run" } } });
+      opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I'll check in in 1 hour." } } });
+      cancelTurn = () => {
+        opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed" } });
+        r({ stopReason: "cancelled" }); // seen live: cancel kills the command and the prompt returns
+      };
+    });
+  };
+  stub.acp.cancel = async () => cancelTurn();
+  let clock = 1000;
+  const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-qb"]);
+  const files = {};
+  const agent = new AgyAgent(o, {
+    cwd: "/tmp/repo", env: {},
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+    createACPClient: stub.factory, now: () => clock, quietMs: 40,
+  });
+  agent.prompt("train it", "inbox-1");
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(agent.snapshot().info.queuedBehind, undefined, "nothing queued, nothing said");
+  agent.prompt("Status?", "inbox-2");
+  assert.equal(agent.snapshot().info.queuedBehind, undefined, "the agent spoke just now: not yet");
+  clock += 40;
+  await new Promise((r) => setTimeout(r, 80));
+  const qb = agent.snapshot().info.queuedBehind;
+  assert.deepEqual(qb, { description: "Poll the training run", since: 1000 }, "after the quiet, the timer said it");
+  await agent.interrupt();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(agent.snapshot().info.queuedBehind, null, "the turn ended: nothing waits");
+  assert.equal(turns, 2, "the queued prompt ran after Stop");
+  assert.equal(agent.snapshot().busy, false);
+  assert.ok(agent.delivered(["inbox-2"]).length === 1);
+  await agent.shutdown();
+});

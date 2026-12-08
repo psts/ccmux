@@ -8,6 +8,9 @@
 // - a warning when the plan's usage limit is near or reached.
 // The runner says all three in what the session says of itself
 // (session.info: permissionMode, tasks, limit; claudeserve/sessionself.mjs).
+// An Antigravity session's runner also says when the person's message is
+// queued behind a turn that only waits on a command (info.queuedBehind,
+// agyserve/acptasks.mjs): the tray says so under the command.
 (() => {
   "use strict";
   const enc = encodeURIComponent;
@@ -67,7 +70,17 @@
 
   // trayKey is what the tray shows, as one string: whether it is open and
   // each task's id, words, kind, agent, start, and whether it can be stopped.
-  const trayKey = (tasks, open) => JSON.stringify([open, tasks.map((t) => [t.id, t.description, t.type, t.agent, t.since, t.stoppable !== false])]);
+  const trayKey = (tasks, open, queued = "") => JSON.stringify([open, queued, tasks.map((t) => [t.id, t.description, t.type, t.agent, t.since, t.stoppable !== false])]);
+
+  // queuedLine is what the tray says under the tasks when the person's
+  // message waits for a command to end (info.queuedBehind {description,
+  // since}), "" when it does not. Stop is the header's, which ends the turn;
+  // agy then stops the command too (seen live, acptasks.mjs).
+  function queuedLine(qb, clock) {
+    if (!qb) return "";
+    const at = qb.since ? ` that started ${clock(qb.since)}` : "";
+    return `Waiting for a command${at}. Your message is queued and is read when it ends. Stop ends the turn and the command.`;
+  }
 
   const limitNames = { five_hour: "5-hour", seven_day: "weekly", seven_day_opus: "weekly Opus", seven_day_sonnet: "weekly Sonnet", overage: "extra usage" };
 
@@ -101,7 +114,7 @@
       const slot = (!!sess && sess.state !== "done") || (!!d.draft && d.draft());
       drawEffort(sess, live, slot, info); // before drawMode, whose pill sync shows its label
       drawMode(live, slot, info.permissionMode || "");
-      drawTasks(live ? info.tasks || [] : []);
+      drawTasks(live ? info.tasks || [] : [], live ? queuedLine(info.queuedBehind, d.clock) : "");
       const warn = sess ? limitLine(info.limit, d.clock) : "";
       show("limit-bar", !!warn);
       $("limit-bar").textContent = warn;
@@ -182,18 +195,19 @@
     // request is on its way. In between, tick moves its minutes on.
     let trayOpen = false;
     let drawnKey = null;
-    function drawTasks(tasks) {
-      const key = trayKey(tasks, trayOpen);
+    function drawTasks(tasks, queued) {
+      const key = trayKey(tasks, trayOpen, queued);
       if (key === drawnKey) return tick();
       drawnKey = key;
       const bar = $("bgtasks-bar");
-      show("bgtasks-bar", tasks.length > 0);
+      show("bgtasks-bar", tasks.length > 0 || !!queued);
       bar.textContent = "";
+      if (queued) bar.appendChild(el("div", "bg-queued", queued));
       if (!tasks.length) return;
       const now = Date.now();
       if (tasks.length === 1) {
         bar.className = "bgtasks one";
-        bar.appendChild(taskRow(tasks[0], now, "bg-head"));
+        bar.insertBefore(taskRow(tasks[0], now, "bg-head"), bar.firstChild);
         return;
       }
       bar.className = "bgtasks" + (trayOpen ? " open" : "");
@@ -202,11 +216,11 @@
       head.setAttribute("aria-expanded", String(trayOpen));
       head.onclick = () => { trayOpen = !trayOpen; draw(); $("bgtasks-bar").querySelector(".bg-head").focus(); }; // the line was drawn anew: keep the keyboard on it
       head.append(el("span", "bg-dot"), el("b", "", `${tasks.length} running`), el("span", "bg-sep", " · "), el("span", "bg-what", trayLine(tasks)), el("span", "bg-chev", "⌃"));
-      bar.appendChild(head);
+      bar.insertBefore(head, bar.firstChild);
       if (!trayOpen) return;
       const list = el("div", "bg-list");
       for (const t of tasks) list.appendChild(taskRow(t, now, "bg-row"));
-      bar.appendChild(list);
+      bar.insertBefore(list, head.nextSibling);
     }
 
     // taskRow is one task: its kind, its words and agent, how long it has
@@ -262,7 +276,7 @@
     return { draw, tick };
   }
 
-  const api = { create, MODES, EFFORTS, effortOptions, taskParts, ranFor, trayLine, trayKey, limitLine };
+  const api = { create, MODES, EFFORTS, effortOptions, taskParts, ranFor, trayLine, trayKey, limitLine, queuedLine };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.ccmuxThreadLive = api;
 })();

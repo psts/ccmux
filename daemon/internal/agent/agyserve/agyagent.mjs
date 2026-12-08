@@ -25,7 +25,7 @@ import {
   splitModelSlug,
   toolNameOf,
 } from "./acptranslate.mjs";
-import { LiveTasks } from "./acptasks.mjs";
+import { LiveTasks, QUIET_MS, queuedBehind, saysSomething } from "./acptasks.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
@@ -68,7 +68,8 @@ export class AgyAgent {
     if (this.loadout) this.log("⚙ " + describeLoadout(this.loadout));
     this.media = o.socket && o.media ? new MediaStore(o.media, deps.mediaFS, (w) => this.log("! " + w)) : null;
     this.transcript = new ACPTranscript(this.sid, undefined, this.media);
-    this.tasks = new LiveTasks();
+    this.now = deps.now || (() => Date.now());
+    this.tasks = new LiveTasks(this.now);
     this.info = { runtime: "antigravity" };
     this.result = o.socket ? this.state.resultFor(this.sid) : null;
     this.suggestion = "";
@@ -98,6 +99,10 @@ export class AgyAgent {
     this.stopping = false;
     this.loadoutDir = "";
     this.fenceServer = null;
+    this.quietMs = deps.quietMs ?? QUIET_MS;
+    this.inTurn = false; // a session/prompt is open
+    this.quietSince = 0; // when the agent last said or started something
+    this.queuedTimer = null;
   }
 
   log(line) {
@@ -458,6 +463,7 @@ export class AgyAgent {
     if (events && events.length) this.emit(events);
     if (infoPatch) this.learn(infoPatch);
     if (!this.replaying && this.tasks.observe(update, toolNameOf)) this.learn({ tasks: this.tasks.list() });
+    this.noteWork(update);
     if (context) {
       this.result = { ...(this.result || {}), context };
       this.state.keepResult(this.sid, this.result);
@@ -594,6 +600,32 @@ export class AgyAgent {
     });
   }
 
+  // noteWork keeps when the agent last did something of its own, and looks
+  // again at what a queued prompt waits on.
+  noteWork(update) {
+    if (saysSomething(update)) this.quietSince = this.now();
+    if (this.promptQueue.length || this.info.queuedBehind) this.checkQueued();
+  }
+
+  // checkQueued says in session.info what a prompt queued behind the open
+  // turn waits on (queuedBehind: {description, since} of a command, or
+  // null; acptasks.mjs), and looks again when the agent's quiet would make
+  // it so. agy holds a turn open until its commands end, so without this
+  // the page only says "Working" for as long as the command runs.
+  checkQueued() {
+    if (this.queuedTimer) clearTimeout(this.queuedTimer);
+    this.queuedTimer = null;
+    const waiting = this.inTurn && this.promptQueue.length > 0 && !this.stopping;
+    const { behind, wait } = waiting
+      ? queuedBehind(this.tasks.list(), this.quietSince, this.now(), this.quietMs)
+      : { behind: null, wait: -1 };
+    if (wait >= 0) {
+      this.queuedTimer = setTimeout(() => this.checkQueued(), wait);
+      if (this.queuedTimer.unref) this.queuedTimer.unref();
+    }
+    if (behind || this.info.queuedBehind) this.learn({ queuedBehind: behind });
+  }
+
   // endTasks clears the background work: a turn of agy's does not end
   // while any of it still runs (acptasks.mjs).
   endTasks() {
@@ -692,6 +724,7 @@ export class AgyAgent {
     }
     this.promptQueue.push({ uuid, blocks });
     this.setBusy(true);
+    this.checkQueued();
     this.drainQueue();
     return true;
   }
@@ -737,7 +770,9 @@ export class AgyAgent {
       if (this.stopping) return;
       if (this.state.markDelivered([item.uuid])) this.persist();
       this.queued.delete(item.uuid);
+      this.openTurn(true);
       const res = await this.acp.prompt(this.acpSessionId, item.blocks);
+      this.openTurn(false);
       if (this.stopping) return;
       this.transcript.endAssistantTurn();
       this.endTasks();
@@ -764,6 +799,7 @@ export class AgyAgent {
       this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
       this.setBusy(this.promptQueue.length > 0);
     } catch (err) {
+      this.openTurn(false);
       if (this.stopping) return;
       const text = err && err.message ? err.message : String(err);
       const cancelled = this.interrupting;
@@ -785,6 +821,14 @@ export class AgyAgent {
       this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
       this.setBusy(this.promptQueue.length > 0);
     }
+  }
+
+  // openTurn marks a session/prompt open or ended; either way what a queued
+  // prompt waits on is said anew (none, until the agent has been quiet).
+  openTurn(open) {
+    this.inTurn = open;
+    if (open) this.quietSince = this.now();
+    this.checkQueued();
   }
 
   async interrupt() {
@@ -873,6 +917,8 @@ export class AgyAgent {
   async shutdown() {
     if (this.stopping) return;
     this.stopping = true;
+    if (this.queuedTimer) clearTimeout(this.queuedTimer);
+    this.queuedTimer = null;
     const wasBusy = this.busy;
     this.log("⚙ ending the Antigravity session");
     this.persistTranscript();

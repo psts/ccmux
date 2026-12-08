@@ -7,6 +7,7 @@ import {
   buildAcpMcpServers,
   materializeLoadoutDir,
   buildSystemPromptAppend,
+  LONG_COMMAND_RULE,
   claudeProjectSlug,
   commandToSkill,
 } from "./loadoutbridge.mjs";
@@ -101,4 +102,17 @@ test("buildSystemPromptAppend includes CLAUDE.md, MEMORY.md, and brief without d
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("every Antigravity session is told never to hold a turn open on a long command, brief or not", () => {
+  const none = { readFile: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; } };
+  for (const brief of ["", "Thread brief"]) {
+    const text = buildSystemPromptAppend({ brief, cwd: "/nowhere", home: "/nohome", fs: none });
+    assert.ok(text.includes(LONG_COMMAND_RULE), `the rule is there with brief ${JSON.stringify(brief)}`);
+    assert.ok(text.endsWith(LONG_COMMAND_RULE), "last, after the brief");
+  }
+  assert.match(LONG_COMMAND_RULE, /cannot read new messages/);
+  assert.match(LONG_COMMAND_RULE, /no timer/);
+  assert.match(LONG_COMMAND_RULE, /timeout 60 ssh/);
+  assert.equal(buildSystemPromptAppend({ fs: none }), LONG_COMMAND_RULE, "with nothing else at all");
 });

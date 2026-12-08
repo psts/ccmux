@@ -13,6 +13,42 @@
 //   open until all of it is done. So nothing outlives the turn, and the
 //   turn's end clears the list.
 // None of them can be stopped one by one from here (stoppable: false).
+//
+// Stop, and a second prompt, while a command holds the turn open (seen live
+// on agy 1.5.25, 2026-12-08, a scratch \`agy acp\` driven by acpclient.mjs,
+// the command \`sleep 601\` with WaitMsBeforeAsync):
+// - With nothing sent, session/prompt stayed open past 70 s, the command
+//   running.
+// - session/cancel (interrupt) killed the command at once (no sleep left,
+//   its tool_call_update said failed) and session/prompt returned
+//   stopReason "cancelled" in the same moment. The next session/prompt ran
+//   normally. So Stop frees runOneTurn and the queued prompt runs next.
+// - A second session/prompt sent while the first was open (ccmux never does
+//   this: it queues) ended the first at once with stopReason "end_turn",
+//   and the second ran and answered while the command went on running; a
+//   cancel of that second turn then killed the command.
+
+// QUIET_MS is how long the agent must have said and started nothing before
+// a prompt queued behind a running command is said to wait on it.
+export const QUIET_MS = 30000;
+
+// queuedBehind is what a prompt queued behind the open turn waits on: the
+// oldest command still running, once the agent has been quiet (no words, no
+// new tool call) for quietMs since quietSince. null while it still works or
+// no command runs. wait is how long until it would say so, or -1 for never.
+export function queuedBehind(tasks, quietSince, now, quietMs = QUIET_MS) {
+  const cmds = tasks.filter((t) => t.type === "local_bash");
+  if (!cmds.length) return { behind: null, wait: -1 };
+  const left = quietSince + quietMs - now;
+  if (left > 0) return { behind: null, wait: left };
+  const oldest = cmds.reduce((a, b) => ((b.since || 0) < (a.since || 0) ? b : a));
+  return { behind: { description: oldest.description, since: oldest.since }, wait: -1 };
+}
+
+// saysSomething is a session/update that shows the agent at work: its
+// words, its thinking, or a tool call it starts.
+export const saysSomething = (update) =>
+  !!update && ["agent_message_chunk", "agent_thought_chunk", "tool_call"].includes(update.sessionUpdate);
 
 // taskOf is a tool call as a task, or null when it is not background work.
 function taskOf(name, input, callID, now) {
