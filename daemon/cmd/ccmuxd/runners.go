@@ -44,9 +44,10 @@ type runnerWiring struct {
 	// (-job-unit-prefix); "" is the installed daemon's, and a scratch
 	// daemon that names none runs no jobs (jobs.go).
 	jobPrefix string
-	// refreshAfter is how long a session runs before an idle restart picks
-	// up what was installed since (-session-refresh-after; runner/refresh.go).
-	refreshAfter time.Duration
+	// refreshHour is the local hour from which each night a session that
+	// started before it is restarted at its first idle moment, to pick up
+	// what was installed since (-session-refresh-hour; runner/refresh.go).
+	refreshHour int
 }
 
 // wireRunners starts the session-runner supervisor (internal/runner): Claude
@@ -165,8 +166,10 @@ func runnerDoors(root, agy string, paths runner.Paths, sup *runner.Supervisor) a
 // runnerConfig is what every session's spec is built from.
 func runnerConfig(w runnerWiring, claude, agy string) runner.Config {
 	loadouts := wireLoadouts(w)
+	nightly, hour := nightlyRefresh(w.refreshHour)
 	return runner.Config{
-		Sidecar: w.agents.EnsureClaudeServe, Claude: claude, Env: runnerEnv, Peers: peersShim(w.shim), RefreshAfter: w.refreshAfter,
+		RefreshNightly: nightly, RefreshHour: hour,
+		Sidecar: w.agents.EnsureClaudeServe, Claude: claude, Env: runnerEnv, Peers: peersShim(w.shim),
 		AgySidecar: w.agents.EnsureAgyServe, Agy: agy, AgyRunnerCode: agent.AgyServeCodeHash(),
 		AgyRunsNow: func() string {
 			if agy == "" {
@@ -401,4 +404,19 @@ func cmdRunnerExec(args []string) error {
 		return errors.New("usage: ccmuxd runner-exec SPEC.json")
 	}
 	return runner.Exec(args[0])
+}
+
+// nightlyRefresh reads -session-refresh-hour: on at an hour 0-23, off
+// otherwise (-1 is "never"). -session-refresh-after, the 20 hours it
+// replaced, is still accepted and only said to be ignored.
+func nightlyRefresh(hour int) (bool, int) {
+	if flagGiven("session-refresh-after") {
+		log.Printf("runner: -session-refresh-after is no longer used; sessions restart nightly from -session-refresh-hour")
+	}
+	if hour < 0 || hour > 23 {
+		log.Printf("runner: nightly session restart off (-session-refresh-hour %d); updates still restart a session", hour)
+		return false, 0
+	}
+	log.Printf("runner: sessions restart nightly from %02d:00 at their first idle moment", hour)
+	return true, hour
 }

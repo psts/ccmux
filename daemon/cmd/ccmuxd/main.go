@@ -89,7 +89,8 @@ func runDaemon() {
 	memoryTidyHour := flag.Int("memory-tidy-hour", 3, "the local hour from which each night's tidy-up of every repo's Claude Code memory runs: a headless Claude reads the day's conversations and merges, fixes and adds notes, checked and backed up before they land (-1 never; a scratch daemon tidies only when this is given)")
 	memoryTidyModel := flag.String("memory-tidy-model", "sonnet", "the model the nightly memory tidy-up runs on")
 	sdkUpdateEvery := flag.Duration("sdk-update-every", 24*time.Hour, "how often the daemon tries the newest Claude Agent SDK on npm: installed into a folder of its own, tried with a real Haiku session, and only then used for new session starts (0 never; a scratch daemon tries only when this is given)")
-	refreshAfter := flag.Duration("session-refresh-after", 20*time.Hour, "how long a person's session runs before it is started again, on the same conversation, the first time it is idle with a cold cache, so it picks up Claude Code, plugins and skills installed since (0 never)")
+	refreshHour := flag.Int("session-refresh-hour", 0, "the local hour from which each night every person's session that started before it is started again, on the same conversation, at its first idle moment with a cold cache, so it picks up Claude Code, plugins and skills installed since (-1 never; an update to what a session runs restarts it either way)")
+	flag.Duration("session-refresh-after", 0, "no longer used: sessions restart nightly (-session-refresh-hour); accepted so an old unit line still starts")
 	jobPrefix := flag.String("job-unit-prefix", "", "name of the systemd user unit template jobs (a thread's merge, a queued task's merge and tidy-up) run under (<prefix>@.service; default "+jobs.DefaultPrefix+"); a second daemon on this host passes its own name, and a scratch daemon (CCMUXD_ROOT) that passes none runs no jobs")
 	peersShimPath := flag.String("peers-shim", "", "ccmux-peers binary session runners load as their bus shim (default: the one beside this binary, else on the PATH)")
 	proxyUnit := flag.String("llm-proxy-unit", "", "name of the systemd user unit the LLM proxy runs under (default "+llmProxyUnitDefault+"; a second daemon on this host passes its own name, and \""+llmProxyInProcess+"\" keeps the proxy inside the daemon, where a daemon restart cuts replies being streamed)")
@@ -228,7 +229,7 @@ func runDaemon() {
 	agentStore := agent.NewStore(*agentsDir)
 	agentStore.AskNPMForLatestSDK() // the lenses' "agents on X, latest Y"
 	apiSrv.SetAgents(agentStore, *agentsMax)
-	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshAfter: *refreshAfter})
+	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
 	go apiSrv.GrantSharedFolders()

@@ -12,12 +12,14 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 )
 
-// refreshRig is a rig whose sessions refresh after an hour, with each
-// unit's start time set by the test.
+// refreshRig is a rig whose sessions restart nightly from 11:00, an hour
+// before the rig's clock (12:00): a unit started two hours ago is due, one
+// started ten minutes ago is fresh until 11:00 tomorrow. Each unit's start
+// time is set by the test.
 func refreshRig(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
-	r.sup.cfg.RefreshAfter = time.Hour
+	r.sup.cfg.RefreshNightly, r.sup.cfg.RefreshHour = true, 11
 	r.units.since = map[string]time.Time{}
 	return r
 }
@@ -31,8 +33,8 @@ func (r *rig) age(id string, d time.Duration) {
 
 func (r *rig) restarts(id string) int { return r.units.count("restart " + r.paths.Unit(id)) }
 
-// A session that has run past the age, idle with a cold cache, is started
-// again once and says why; a young one is left alone.
+// A session started before the night's hour, idle with a cold cache, is
+// started again once and says why; one started after it is left alone.
 func TestAnOldIdleSessionIsStartedAgainOnce(t *testing.T) {
 	r := refreshRig(t)
 	old, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
@@ -111,7 +113,7 @@ func TestARefreshWaitsForWhatTheSessionIsDoing(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.reconcile()
-			r.age(sess.ID, 2*time.Hour)
+			r.age(sess.ID, 48*time.Hour)         // due, whatever the hour now
 			if fr := r.run[sess.ID]; fr != nil { // an agent does not start on this rig
 				fr.busy, fr.turnOpen, fr.snap = c.busy, c.turnOpen, c.snap
 			}
@@ -124,9 +126,9 @@ func TestARefreshWaitsForWhatTheSessionIsDoing(t *testing.T) {
 }
 
 // Off unless asked for.
-func TestNoRefreshWithoutAnAge(t *testing.T) {
+func TestNoNightlyRefreshWhenOff(t *testing.T) {
 	r := refreshRig(t)
-	r.sup.cfg.RefreshAfter = 0
+	r.sup.cfg.RefreshNightly = false
 	sess, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
 	r.reconcile()
 	r.age(sess.ID, 48*time.Hour)
@@ -237,12 +239,12 @@ func TestAYoungSessionIsNotAskedAgainUntilDue(t *testing.T) {
 	r.reconcile()
 	asked := r.units.sinceAsked
 	r.reconcile()
-	r.clock.jump(40 * time.Minute)
+	r.clock.jump(22*time.Hour + 50*time.Minute) // 10:50 tomorrow
 	r.reconcile()
 	if r.units.sinceAsked != asked {
 		t.Fatalf("asked %d more times before it was due", r.units.sinceAsked-asked)
 	}
-	r.clock.jump(15 * time.Minute)
+	r.clock.jump(15 * time.Minute) // past 11:00
 	r.reconcile()
 	if r.units.sinceAsked != asked+1 || r.restarts(sess.ID) != 1 {
 		t.Fatalf("once due it is asked and restarted: asked %d, restarts %d", r.units.sinceAsked-asked, r.restarts(sess.ID))
@@ -320,7 +322,7 @@ func staleRig(t *testing.T) (*rig, map[string]bool) {
 
 // A session whose skills or plugins changed is started again at its next
 // idle, cold moment, long before its age; once per change, so one that is
-// still out of date after its restart waits for its age.
+// still out of date after its restart waits for the night.
 func TestASessionWithChangedSkillsIsStartedAgainEarly(t *testing.T) {
 	r, stale := staleRig(t)
 	sess, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
@@ -373,7 +375,7 @@ func TestChangedSkillsWaitForAColdCache(t *testing.T) {
 // A session that started on another Claude Code or SDK than a start now
 // would run is started again at its next quiet moment, once per update.
 // One whose spec says nothing of it (written by an older daemon) waits
-// for its age.
+// for the night.
 func TestAnUpdatedClaudeOrSDKStartsASessionAgainEarly(t *testing.T) {
 	r := refreshRig(t)
 	now := RunsMark("/bin/claude", "/sc/serve.mjs", "") // what the rig's sessions start on
@@ -448,5 +450,92 @@ func TestNewRunnerCodeStartsASessionAgainEarly(t *testing.T) {
 	r.reconcile()
 	if r.restarts(sess.ID) != 1 {
 		t.Fatalf("not restarted for new runner code: %v", r.units.calls)
+	}
+}
+
+// The nightly rule on a real clock: due from the hour when its unit
+// started before it, however long it was busy since; not due when it
+// started after it, until the next night.
+func TestNightlyDue(t *testing.T) {
+	sthlm, err := time.LoadLocation("Europe/Stockholm")
+	if err != nil {
+		t.Skip("no zone data:", err)
+	}
+	at := func(d, h, m int) time.Time { return time.Date(2026, 12, d, h, m, 0, 0, sthlm) }
+	lead := store.RunnerSession{ID: "x", Wanted: store.SessionRunning, Kind: store.SessionLead}
+	for name, c := range map[string]struct {
+		started, now time.Time
+		due          bool
+	}{
+		"started yesterday 22:00, now 00:05":        {at(7, 22, 0), at(8, 0, 5), true},
+		"started 00:10, now 03:00":                  {at(8, 0, 10), at(8, 3, 0), false},
+		"started 23:59 the day before, now 14:00":   {at(7, 23, 59), at(8, 14, 0), true},
+		"started 00:10, now 23:59":                  {at(8, 0, 10), at(8, 23, 59), false},
+		"started 00:10, now the next night's 00:01": {at(8, 0, 10), at(9, 0, 1), true},
+		"started exactly at 00:00, now 00:05":       {at(8, 0, 0), at(8, 0, 5), false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := refreshRig(t)
+			r.sup.cfg.RefreshHour = 0
+			r.clock.at = c.now
+			r.units.since[r.paths.Unit("x")] = c.started
+			why := r.sup.refreshDue(lead, nil)
+			if (why != "") != c.due {
+				t.Fatalf("due %q, want due %v", why, c.due)
+			}
+			if c.due && why != "it was the nightly restart (00:00)" {
+				t.Fatalf("reason %q", why)
+			}
+		})
+	}
+}
+
+// With the nightly restart off (-session-refresh-hour -1) no age makes a
+// session due, but an update under it still does.
+func TestNightlyOffStillRestartsOnAnUpdate(t *testing.T) {
+	r := refreshRig(t)
+	r.sup.cfg.RefreshNightly = false
+	now := RunsMark("/bin/claude", "/sc/serve.mjs", "")
+	r.sup.cfg.RunsNow = func() string { return now }
+	sess, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
+	r.reconcile()
+	r.age(sess.ID, 72*time.Hour)
+	r.reconcile()
+	if r.restarts(sess.ID) != 0 {
+		t.Fatalf("restarted by age with the nightly restart off: %v", r.units.calls)
+	}
+	now = RunsMark("/bin/claude", "/sdk/0.3.331/serve.mjs", "")
+	r.reconcile()
+	if r.restarts(sess.ID) != 1 {
+		t.Fatalf("not restarted for a new SDK with the nightly restart off: %v", r.units.calls)
+	}
+}
+
+// Busy when the hour came, a session waits for its first idle moment,
+// however long that takes, and is then restarted once.
+func TestABusySessionRestartsOnceItIsIdle(t *testing.T) {
+	r := refreshRig(t)
+	sess, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
+	r.reconcile()
+	r.age(sess.ID, 2*time.Hour)
+	r.run[sess.ID].busy = true
+	for i := 0; i < 6; i++ { // busy into the next day
+		r.clock.jump(5 * time.Hour)
+		r.reconcile()
+	}
+	if r.restarts(sess.ID) != 0 {
+		t.Fatalf("restarted while busy: %v", r.units.calls)
+	}
+	r.run[sess.ID].busy = false
+	r.clock.jump(refreshRecheck)
+	r.reconcile()
+	if r.restarts(sess.ID) != 1 {
+		t.Fatalf("not restarted once idle: %v", r.units.calls)
+	}
+	r.age(sess.ID, time.Minute)
+	r.clock.jump(refreshRecheck)
+	r.reconcile()
+	if r.restarts(sess.ID) != 1 {
+		t.Fatalf("restarted twice for one night: %v", r.units.calls)
 	}
 }

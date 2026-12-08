@@ -14,13 +14,17 @@ import (
 
 // Refreshing a long-running session. A session reads Claude Code, the SDK,
 // the person's plugins, skills and CLAUDE.md, and its MCP servers when it
-// starts, and a repo's lead can run for days without one. So a session
-// that has run longer than Config.RefreshAfter is started again, on the
-// same conversation, the first time it is truly idle; so is one whose
-// skills or plugins (Config.StaleLoadouts), or Claude Code, the SDK or
-// the runner's own code (Config.RunsNow), changed since it started, once
-// per change, however young: no turn, no card, no message waiting, no background task, and its prompt cache already cold,
-// so the restart costs nothing a next message would not have paid anyway.
+// starts, and a repo's lead can run for days without one. So every night,
+// from Config.RefreshHour (local time), each session whose unit started
+// before that hour is started again, on the same conversation, the first
+// time it is truly idle, however long into the next day that takes; one
+// started after it is fresh until the next night. A session whose skills
+// or plugins (Config.StaleLoadouts), or Claude Code, the SDK or the
+// runner's own code (Config.RunsNow), changed since it started is started
+// again the same way at once, once per change, whether or not the nightly
+// restart is on. Truly idle: no turn, no card, no message waiting, no
+// background task, and its prompt cache already cold, so the restart
+// costs nothing a next message would not have paid anyway.
 //
 // What decides is outside the daemon's memory, since every deploy restarts
 // the daemon: the unit's own start time (systemd) and the last turn's end
@@ -57,15 +61,15 @@ type refresher struct {
 	waitUntil time.Time
 	told      bool                 // the waiting session's note says the refreshes stopped on it
 	next      map[string]time.Time // held: not asked again before this
-	aged      map[string]time.Time // young: not due by its age before this
+	aged      map[string]time.Time // fresh: not due by the nightly restart before this
 	// staleDone are the sessions restarted on a change (skills, plugins,
 	// Claude Code, the SDK) that have not been seen up to date since: still
 	// out of date after that restart, another would not help, so they wait
-	// for their age.
+	// for the night.
 	staleDone map[string]bool
 }
 
-// ageLater leaves id's age alone until at.
+// ageLater leaves id's nightly restart alone until at.
 func (r *refresher) ageLater(id string, at time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -121,10 +125,13 @@ func (r *refresher) notBefore(id string, now time.Time) bool {
 
 // refreshPass restarts at most one session that is due and idle.
 func (s *Supervisor) refreshPass(ctx context.Context, list []store.RunnerSession) {
-	if s.cfg.RefreshAfter <= 0 || s.refreshWaiting(ctx) {
+	if s.refreshWaiting(ctx) {
 		return
 	}
 	changed := s.changeCheck()
+	if !s.cfg.RefreshNightly && changed == nil {
+		return
+	}
 	for _, sess := range list {
 		why := s.refreshDue(sess, changed)
 		if why == "" {
@@ -177,7 +184,7 @@ func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns
 
 // startedOnOther says whether the session's spec marks another Claude
 // Code, SDK or runner code than runs. A spec that cannot be read, or marks nothing (an
-// older daemon wrote it), says no: its age refreshes it.
+// older daemon wrote it), says no: the nightly restart refreshes it.
 func (s *Supervisor) startedOnOther(id, runs string) bool {
 	sp, err := ReadSpec(s.paths.SpecFile(id))
 	return err == nil && sp.Runs != "" && sp.Runs != runs
@@ -224,9 +231,7 @@ func (s *Supervisor) refreshAnswered(ctx context.Context, id string) bool {
 
 // refreshDue is the cheap part: why a running person's session, not
 // asked about lately, should be started again ("" when it should not):
-// something changed under it (refreshChanged), or its unit has run
-// longer than RefreshAfter. One that is not old yet is not asked about
-// its age again until it will be.
+// something changed under it (refreshChanged), or the nightly restart.
 func (s *Supervisor) refreshDue(sess store.RunnerSession, changed func(store.RunnerSession) string) string {
 	if sess.Wanted != store.SessionRunning || sess.Kind == store.SessionAgent || sess.Role == store.RoleBuilder {
 		return ""
@@ -238,23 +243,30 @@ func (s *Supervisor) refreshDue(sess store.RunnerSession, changed func(store.Run
 	if why := s.refreshChanged(sess, changed); why != "" {
 		return why
 	}
-	if s.refresh.agedNotBefore(sess.ID, now) {
+	return s.nightlyDue(sess.ID, now)
+}
+
+// nightlyDue is why the session is due by the nightly restart: its unit
+// started before the latest RefreshHour that has passed. One started
+// after it is not asked about again before the next one.
+func (s *Supervisor) nightlyDue(id string, now time.Time) string {
+	if !s.cfg.RefreshNightly || s.refresh.agedNotBefore(id, now) {
 		return ""
 	}
-	since, err := s.units.Since(s.paths.Unit(sess.ID))
+	since, err := s.units.Since(s.paths.Unit(id))
 	if err != nil || since.IsZero() {
 		return "" // not running now: reconcile starts it, which starts its clock
 	}
-	if due := since.Add(s.cfg.RefreshAfter); now.Before(due) {
-		s.refresh.ageLater(sess.ID, due)
+	if !since.Before(lastRefreshAt(now, s.cfg.RefreshHour)) {
+		s.refresh.ageLater(id, nextRefreshAt(now, s.cfg.RefreshHour))
 		return ""
 	}
-	return fmt.Sprintf("it had run %s", s.cfg.RefreshAfter)
+	return fmt.Sprintf("it was the nightly restart (%02d:00)", s.cfg.RefreshHour)
 }
 
 // refreshChanged is why the session should start again on what changed
 // under it, "" when nothing did or a restart was already tried on it: one
-// still out of date after its restart waits for its age.
+// still out of date after its restart waits for the nightly restart.
 func (s *Supervisor) refreshChanged(sess store.RunnerSession, changed func(store.RunnerSession) string) string {
 	if changed == nil {
 		return ""

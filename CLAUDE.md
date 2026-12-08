@@ -780,10 +780,16 @@ own task worktrees are not these; the tidy-up removes those.
 
 ## Sessions stay current by themselves (Linux)
 
-- **A person's session restarts itself once it has run 20 hours**
-  (`-session-refresh-after`, `runner/refresh.go`), on the same conversation,
-  the first time nothing would be lost: no turn, no card, no message
-  waiting, no background task, and its prompt cache already cold. That is
+- **A person's session restarts itself every night** (task #315,
+  `-session-refresh-hour`, 0 by default, local time; -1 never;
+  `runner/refresh.go`, `runner/nightly.go`): from that hour, every session
+  whose unit started before it is due, and restarts on the same
+  conversation the first time nothing would be lost: no turn, no card, no
+  message waiting, no background task, and its prompt cache already cold.
+  Busy at the hour, it waits for that moment however long it takes (into
+  the next day too), then restarts once; one started after the hour is
+  fresh until the next night. The old `-session-refresh-after` is accepted
+  and ignored, so an old unit line still starts. That is
   how a lead picks up Claude Code (specs name the `~/.local/bin/claude`
   link, which Claude Code's updater moves), plugins, skills and the SDK.
   It goes sooner, on the same quiet, when its skills or plugins changed
@@ -791,8 +797,9 @@ own task worktrees are not these; the tidy-up removes those.
   on another Claude Code, SDK or runner code than a start now would run
   (its spec's `runs` mark against `Config.RunsNow`; the runner's code is
   `agent.ClaudeServeCodeHash`, since a deploy rewrites its files in
-  place), once per change. A spec from
-  before the mark existed waits for the 20 hours.
+  place), once per change, whether or not the nightly restart is on. A
+  spec from before the mark existed, or a session still out of date after
+  its restart, waits for the night.
   One session at a time; one that does not come back stops the rest and
   says so in its note. Role agents and task builders are left out.
 - **The SDK moves daily without a release** (`internal/sdkupdate`,

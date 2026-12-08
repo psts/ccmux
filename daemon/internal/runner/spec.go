@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
-	"time"
 
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -169,13 +168,16 @@ type Config struct {
 	// that must not start at all (the sandbox is on and this host cannot
 	// wall it). The runner's own folders are added to the answer here.
 	Walls func(store.RunnerSession) (*walls.Plan, error)
-	// RefreshAfter is how long a session runs before it is started again,
-	// once idle, onto what is installed now (refresh.go); 0 never.
-	RefreshAfter time.Duration
+	// RefreshNightly starts every person's session that started before
+	// the latest RefreshHour (0-23, local time) again at its first idle
+	// moment after it, onto what is installed now (refresh.go). Off, only
+	// what changed under a session (StaleLoadouts, RunsNow) restarts it.
+	RefreshNightly bool
+	RefreshHour    int
 	// StaleLoadouts is asked once per refresh pass for a check that says
 	// whether a session's skills and plugins changed since it started
 	// (loadout.Snapshot.Stale): such a session is refreshed at its next
-	// quiet moment, without waiting for RefreshAfter. Nil, or a nil answer
+	// quiet moment, without waiting for the night. Nil, or a nil answer
 	// (the choices could not be read), checks nothing.
 	StaleLoadouts func() func(store.RunnerSession) bool
 	// RunsNow is the RunsMark a session started now would have, asked once
