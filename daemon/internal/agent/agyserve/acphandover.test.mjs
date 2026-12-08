@@ -46,6 +46,12 @@ test("OpenCalls keeps the calls agy started and has not ended, by name", () => {
   assert.deepEqual(c.names(), ["run_command"], "a late word about an ended call opens nothing");
   c.observe(upd("c1", undefined, { name: "run_command" }), toolNameOf);
   assert.deepEqual(c.names(), ["run_command"], "a word about an open call keeps it open");
+  c.observe(upd("c1", "in_progress"), toolNameOf);
+  c.observe(upd("c1", undefined, { content: [{ type: "content", content: { type: "text", text: "50%" } }] }), toolNameOf);
+  assert.deepEqual(c.names(), ["run_command"], "an update with no name, kind or title leaves the call the command it is");
+  c.observe(upd("c1", "in_progress", { name: "run_command_v2" }), toolNameOf);
+  assert.deepEqual(c.names(), ["run_command_v2"], "a name agy does give is taken");
+  c.observe(upd("c1", "in_progress", { name: "run_command" }), toolNameOf);
   c.observe(upd("c4", "in_progress", { name: "write_file" }), toolNameOf);
   assert.deepEqual(c.names(), ["run_command", "write_file"], "an update can be the first word of a call");
   c.observe({ sessionUpdate: "agent_message_chunk" }, toolNameOf);
@@ -59,7 +65,7 @@ test("the note on top of the next prompt says why the turn ended and what still 
   const one = handoverNote([cmd], 1000 + 4 * 60000);
   assert.match(one, /^\[ccmux: this message came in while you were waiting on a command, so ccmux ended that turn/);
   assert.match(one, /\n- Poll the training run \(running for 4 min\)\n/);
-  assert.match(one, /You are told when it ends\. Answer the message, and do not start a running command again\.\]$/);
+  assert.match(one, /You are told when it ends\. Answer the message, then carry on with what you were doing\. Do not start a running command again\.\]$/);
   const two = handoverNote([cmd, { ...cmd, description: "npm test", since: 1000 + 4 * 60000 }, { type: "local_agent", description: "Lister" }], 1000 + 4 * 60000);
   assert.match(two, /waiting on commands,/);
   assert.match(two, /\n- npm test \(running for under a minute\)\n/);

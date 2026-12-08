@@ -68,7 +68,11 @@ const tasksOf = (agent) => agent.snapshot().info.tasks.map((t) => t.description)
 test("a message sent while the turn only waits on a command ends that turn, and the command keeps running", async () => {
   const turn = [];
   const agy = fakeAgy([
-    ({ say }) => { say(command("c1", "in_progress")); say(text("started")); }, // held open by the command
+    ({ say }) => {
+      say(command("c1", "in_progress"));
+      say({ sessionUpdate: "tool_call_update", toolCallId: "c1", status: "in_progress" }); // no name, kind or title: still the command
+      say(text("started"));
+    }, // held open by the command
     (t) => { turn[2] = t; t.say(text("Still running.")); }, // held open by it too
     (t) => { turn[3] = t; t.say(text("Five")); },
   ]);
@@ -82,6 +86,7 @@ test("a message sent while the turn only waits on a command ends that turn, and 
   assert.equal(agy.acp.sent.length, 2, "after the quiet it is sent, though the first prompt never returned by itself");
   assert.match(agy.acp.sent[1][0].text, /^\[ccmux: this message came in while you were waiting on a command/);
   assert.match(agy.acp.sent[1][0].text, /- Poll the training run \(running for under a minute\)/);
+  assert.match(agy.acp.sent[1][0].text, /Answer the message, then carry on with what you were doing\./);
   assert.deepEqual(texts(agy.acp.sent[1]).slice(1), ["Status?"]);
   assert.deepEqual(tasksOf(agent), ["Poll the training run"], "the command is still in the tray, and still holds a restart");
   assert.equal(agent.snapshot().busy, true);

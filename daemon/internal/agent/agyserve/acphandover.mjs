@@ -34,6 +34,9 @@
 //   .system_generated/tasks/task-N.log).
 // - session/cancel still kills every command of the session, whichever turn
 //   started it (acptasks.mjs). So Stop on the turn is as before.
+// - A runner that is ended (SIGTERM: session/close, then agy closed) takes
+//   its commands with it: the sleep was gone within 3 s, with no systemd
+//   around it. Under systemd the unit's control group ends what is left.
 //
 // Not probed, so these keep the queue: a turn with a sub-agent out, with a
 // card open, with any tool call open that is not a command, or one being
@@ -65,7 +68,9 @@ const started = new Set(["pending", "in_progress", "running"]);
 
 // OpenCalls keeps the tool calls agy has started and not ended, by name.
 // LiveTasks (acptasks.mjs) keeps only what shows in the tray; this is every
-// call, so "only commands are open" can be said.
+// call, so "only commands are open" can be said. A call keeps the name it
+// was first known by: an update may leave the name, kind and title out, and
+// a command read as some other tool would never be handed over.
 export class OpenCalls {
   constructor() {
     this.byCall = new Map();
@@ -82,7 +87,9 @@ export class OpenCalls {
     // An update with no status for a call that is not open is a late word
     // about an ended one: it opens nothing.
     const opens = update.sessionUpdate === "tool_call" || started.has(update.status);
-    if (this.byCall.has(callID) || opens) this.byCall.set(callID, nameOf(update));
+    const known = this.byCall.get(callID);
+    if (known === undefined && !opens) return;
+    this.byCall.set(callID, update.name || known === undefined ? nameOf(update) : known);
   }
 
   names() {
@@ -112,7 +119,7 @@ export function handover({ calls, tasks, cards, spoke, interrupting, off, quietS
 }
 
 const NOTE_START = "[ccmux: this message came in while you were waiting on ";
-const NOTE_END = "Answer the message, and do not start a running command again.]";
+const NOTE_END = "Answer the message, then carry on with what you were doing. Do not start a running command again.]";
 
 function runningFor(since, now) {
   const min = Math.round((now - since) / 60000);
@@ -120,7 +127,10 @@ function runningFor(since, now) {
 }
 
 // handoverNote is what ccmux says to the agent on top of the prompt its turn
-// was handed over to: why the turn ended, and that its commands still run.
+// was handed over to: why the turn ended, that its commands still run, and
+// to go back to its work after the answer. The message may be a teammate's
+// note in the middle of a job (seen live: a job that had to write a file
+// once its command ended did so after answering such a note).
 export function handoverNote(tasks, now) {
   const cmds = tasks.filter((t) => t.type === "local_bash");
   const what = cmds.length === 1 ? "a command" : "commands";
