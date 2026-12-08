@@ -257,6 +257,9 @@ test("Stop on a command's row ends that command's process group only, and the ag
   await assert.rejects(agent.stopTask("agy-nope"), (err) => err.refused && /not running any more/.test(err.message));
   assert.deepEqual(killed, []);
 
+  agent.sdk.kill = () => { const e = new Error("kill ESRCH"); e.code = "ESRCH"; throw e; };
+  await assert.rejects(agent.stopTask(tasks[1].id), (err) => err.refused && /could not be stopped \(kill ESRCH\): it may have just ended/.test(err.message), "a process that went in that moment is a no, not a failure");
+  agent.sdk.kill = (pid, signal) => killed.push([pid, signal]);
   await agent.stopTask(tasks[1].id);
   assert.deepEqual(killed, [[-610, "SIGTERM"]], "the group of `npm test`, not of the poll");
   assert.ok(logs.some((l) => l.includes('stopped the command "npm test" (process group 610)')), logs.join(""));

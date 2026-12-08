@@ -985,7 +985,11 @@ export class AgyAgent {
     const agyPid = this.acp && typeof this.acp.pid === "function" ? this.acp.pid() : 0;
     const found = findCommand({ agyPid, ...command, fs: this.sdk.procFS || procFS() });
     if (found.refuse) throw refusal(found.refuse);
-    (this.sdk.kill || process.kill)(-found.pid, "SIGTERM");
+    try {
+      (this.sdk.kill || process.kill)(-found.pid, "SIGTERM");
+    } catch (err) {
+      throw refusal(`the command could not be stopped (${err && err.message ? err.message : err}): it may have just ended`);
+    }
     this.log(`⚙ stopped the command "${task.description}" (process group ${found.pid})`);
     this.agentNotes.push(stoppedNote(task.description));
   }
