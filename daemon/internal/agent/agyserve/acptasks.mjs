@@ -23,10 +23,10 @@
 //   its tool_call_update said failed) and session/prompt returned
 //   stopReason "cancelled" in the same moment. The next session/prompt ran
 //   normally. So Stop frees runOneTurn and the queued prompt runs next.
-// - A second session/prompt sent while the first was open (ccmux never does
-//   this: it queues) ended the first at once with stopReason "end_turn",
-//   and the second ran and answered while the command went on running; a
-//   cancel of that second turn then killed the command.
+// - Seen once: a second session/prompt sent while the first was open
+//   (ccmux never does this: it queues) ended the first at once with stopReason "end_turn",
+//   and the second ran and answered; the command was not ended then (its
+//   failed update came only when a cancel of that second turn killed it).
 
 // QUIET_MS is how long the agent must have said and started nothing before
 // a prompt queued behind a running command is said to wait on it.

@@ -784,10 +784,11 @@ test("AgyAgent calls session/load when initialize does not advertise resume capa
   await agent2.shutdown();
 });
 
-test("a prompt queued behind a quiet turn that only runs a command says so; Stop frees the queue", async () => {
+async function queuedBehindRun(shutDown) {
   const stub = makeStubACP();
   let opts = null;
   let cancelTurn = null;
+  let endTurn = null;
   const factory = stub.factory;
   stub.factory = (o) => { opts = o; return factory(o); };
   const answer = stub.acp.prompt;
@@ -797,6 +798,7 @@ test("a prompt queued behind a quiet turn that only runs a command says so; Stop
     return new Promise((r) => {
       opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call", toolCallId: "c1", name: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: "ssh gpu poll.sh", WaitMsBeforeAsync: 2000, toolSummary: "Poll the training run" } } });
       opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "I'll check in in 1 hour." } } });
+      endTurn = () => r({ stopReason: "end_turn" });
       cancelTurn = () => {
         opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "failed" } });
         r({ stopReason: "cancelled" }); // seen live: cancel kills the command and the prompt returns
@@ -823,6 +825,16 @@ test("a prompt queued behind a quiet turn that only runs a command says so; Stop
   await new Promise((r) => setTimeout(r, 80));
   const qb = agent.snapshot().info.queuedBehind;
   assert.deepEqual(qb, { description: "Poll the training run", since: 1000 }, "after the quiet, the timer said it");
+  if (shutDown) {
+    let ended = false;
+    const late = [];
+    agent.clients.add({ write: (l) => { if (ended) late.push(l); }, end: () => { ended = true; } });
+    await agent.shutdown();
+    endTurn(); // the prompt returns after the clients ended
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(late, [], "nothing is written to an ended client");
+    return;
+  }
   await agent.interrupt();
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(agent.snapshot().info.queuedBehind, null, "the turn ended: nothing waits");
@@ -830,4 +842,7 @@ test("a prompt queued behind a quiet turn that only runs a command says so; Stop
   assert.equal(agent.snapshot().busy, false);
   assert.ok(agent.delivered(["inbox-2"]).length === 1);
   await agent.shutdown();
-});
+}
+
+test("a prompt queued behind a quiet turn that only runs a command says so; Stop frees the queue", () => queuedBehindRun(false));
+test("a session shut down while a message waits on a command says nothing after", () => queuedBehindRun(true));

@@ -615,7 +615,8 @@ export class AgyAgent {
   checkQueued() {
     if (this.queuedTimer) clearTimeout(this.queuedTimer);
     this.queuedTimer = null;
-    const waiting = this.inTurn && this.promptQueue.length > 0 && !this.stopping;
+    if (this.stopping) return; // its clients are ended: say nothing more
+    const waiting = this.inTurn && this.promptQueue.length > 0;
     const { behind, wait } = waiting
       ? queuedBehind(this.tasks.list(), this.quietSince, this.now(), this.quietMs)
       : { behind: null, wait: -1 };
