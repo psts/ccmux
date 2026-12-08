@@ -79,3 +79,28 @@ func (s *SQLite) SwitchConversationSDK(id string, left LeftConversation, convers
 	}
 	return nil
 }
+
+// BuilderFiler is the Settings -> Tasks mode where a part with no SDK of its
+// own builds on the SDK of the session that filed it. The other two modes
+// are SDKClaude and SDKAntigravity ("Always Claude", "Always Antigravity").
+const BuilderFiler = "filer"
+
+// NormalizeBuilderMode turns "" into BuilderFiler and returns every other
+// value as-is.
+func NormalizeBuilderMode(mode string) string {
+	if mode == "" {
+		return BuilderFiler
+	}
+	return mode
+}
+
+// ValidBuilderMode reports whether mode is a known Settings -> Tasks builder
+// mode: filer, claude or antigravity ("" counts as filer).
+func ValidBuilderMode(mode string) bool {
+	switch NormalizeBuilderMode(mode) {
+	case BuilderFiler, SDKClaude, SDKAntigravity:
+		return true
+	default:
+		return false
+	}
+}

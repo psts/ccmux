@@ -91,6 +91,9 @@ func TestTasks_WorkerAddsPartsOnlyInItsWindow(t *testing.T) {
 	if taskq.RunOf(got[1]) != taskq.NormalRun || got[1].Model == "" {
 		t.Fatalf("a worker's added part = %+v, want a normal part saved with its model", got[1])
 	}
+	if got[1].FilerSDK != store.SDKClaude || got[1].SDK != "" {
+		t.Fatalf("a tmux worker's added part = %+v, want filed by claude with no pick", got[1])
+	}
 }
 
 // Marking a built feature merged by hand closes its finished workers'

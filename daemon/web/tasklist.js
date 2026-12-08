@@ -62,13 +62,16 @@
   const PART_WORDS = { pending: "not started", running: "working", needs_you: "needs you", ready: "done", failed: "failed" };
   function partWord(status) { return PART_WORDS[status] || status; }
 
-  // builtWith says what a part's builder is started with, from the SDK, model
-  // and effort the daemon saves on the part (taskq.Run): "" for a part from
-  // before parts had them.
+  // builtWith says what a part's builder is started with (taskq.Run): for a
+  // part yet to start, what the daemon resolved it would start with now
+  // (willRun: its own pick, the Settings -> Tasks mode, its filer);
+  // otherwise the SDK, model and effort saved on the part. "" for a part
+  // from before parts had them.
   function builtWith(part) {
-    if (!part.model) return part.sdk === "antigravity" ? "Antigravity" : "";
-    const base = part.effort ? `${part.model} · ${part.effort} effort` : part.model;
-    return part.sdk === "antigravity" ? `Antigravity · ${base}` : base;
+    const run = part.willRun || part;
+    if (!run.model) return run.sdk === "antigravity" ? "Antigravity" : "";
+    const base = run.effort ? `${run.model} · ${run.effort} effort` : run.model;
+    return run.sdk === "antigravity" ? `Antigravity · ${base}` : base;
   }
 
   // summary is the sidebar row's line: what runs, merges, waits and

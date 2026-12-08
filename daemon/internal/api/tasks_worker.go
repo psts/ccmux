@@ -70,19 +70,20 @@ func (s *Server) joinPart(who taskFiler, mine store.Part, repo, plan string) (st
 		}
 	}
 	name := taskq.BusName(repo, t.ID)
-	return s.newPart(*t, repo, plan, taskq.Pending, taskq.BusName(who.repo, t.ID),
+	return s.newPart(*t, repo, plan, who.sdk, taskq.BusName(who.repo, t.ID),
 		fmt.Sprintf("Added a part in %s. A Claude starts on it within a minute as %s; tell it what you need from it.", filepath.Base(repo), name))
 }
 
-// newPart adds a part to task t. It is built as a normal part: only the
-// session that planned a feature says which of its parts are hard.
-func (s *Server) newPart(t store.Task, repo, plan, status, by, msg string) (string, int, error) {
+// newPart adds a pending part to task t, filed by the builder named by on
+// filerSDK (its own SDK, the part's FilerSDK). It is built as a normal part:
+// only the session that planned a feature says which of its parts are hard.
+func (s *Server) newPart(t store.Task, repo, plan, filerSDK, by, msg string) (string, int, error) {
 	if err := taskq.CheckPlan(plan); err != nil {
 		return "", http.StatusBadRequest, err
 	}
 	now := s.taskNow()
-	part := taskq.WithRun(store.Part{TaskID: t.ID, RepoPath: repo, Plan: plan, Status: status,
-		FiledBy: by, CreatedAt: now, UpdatedAt: now}, false)
+	part := taskq.WithRun(store.Part{TaskID: t.ID, RepoPath: repo, Plan: plan, Status: taskq.Pending,
+		FiledBy: by, FilerSDK: filerSDK, CreatedAt: now, UpdatedAt: now}, false)
 	if _, err := s.tasks.AddPart(part); err != nil {
 		return "", http.StatusInternalServerError, err
 	}

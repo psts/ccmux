@@ -137,8 +137,8 @@ func readTaskSDK(t *testing.T, s *Server) string {
 
 func TestSettings_TaskBuilderSDK(t *testing.T) {
 	s := settingsServer(t)
-	if got := readTaskSDK(t, s); got != store.SDKClaude {
-		t.Fatalf("fresh daemon builder sdk = %q, want claude", got)
+	if got := readTaskSDK(t, s); got != store.BuilderFiler {
+		t.Fatalf("fresh daemon builder mode = %q, want filer", got)
 	}
 	if code := putTaskCap(s, `{"taskBuilderSdk":"antigravity"}`); code != 409 {
 		t.Fatalf("antigravity without host catalog = %d, want 409", code)
@@ -159,12 +159,33 @@ func TestSettings_TaskBuilderSDK(t *testing.T) {
 	if code := putTaskCap(s, `{"taskBuilderSdk":"claude"}`); code != 200 || readTaskSDK(t, s) != store.SDKClaude {
 		t.Fatalf("put back to claude left %q", readTaskSDK(t, s))
 	}
+	if code := putTaskCap(s, `{"taskBuilderSdk":"filer"}`); code != 200 || readTaskSDK(t, s) != store.BuilderFiler {
+		t.Fatalf("put filer left %q", readTaskSDK(t, s))
+	}
+	if got, err := s.mgr.TaskBuilderSDK(); got != store.BuilderFiler || err != nil {
+		t.Fatalf("runner reads filer as %q %v", got, err)
+	}
+}
+
+// Same as the filer is offered on a host without Antigravity: it needs no
+// SDK of the host's own.
+func TestSettings_TaskBuilderFilerNeedsNoAntigravity(t *testing.T) {
+	s := settingsServer(t)
+	if code := putTaskCap(s, `{"taskBuilderSdk":"claude"}`); code != 200 {
+		t.Fatalf("put claude = %d", code)
+	}
+	if code := putTaskCap(s, `{"taskBuilderSdk":"filer"}`); code != 200 || readTaskSDK(t, s) != store.BuilderFiler {
+		t.Fatalf("put filer without antigravity = %d, left %q", code, readTaskSDK(t, s))
+	}
+	if code := putTaskCap(s, `{"taskBuilderSdk":"Filer"}`); code != 400 {
+		t.Fatalf("misspelled mode = %d, want 400", code)
+	}
 }
 
 type brokenTaskSDK struct{ store.Store }
 
 func (b brokenTaskSDK) GetSetting(key string) (string, error) {
-	if key == "task_builder_sdk" {
+	if key == "task_builder_mode" {
 		return "", errors.New("database is locked")
 	}
 	return b.Store.GetSetting(key)
@@ -195,7 +216,7 @@ func TestSettings_AnUnreadableTaskBuilderSDKIsAnError(t *testing.T) {
 		t.Fatalf("settings with unreadable builder sdk = %d %s, want 503 and no sdk", rec.Code, rec.Body)
 	}
 
-	if err := st.SetSetting("task_builder_sdk", "bogus"); err != nil {
+	if err := st.SetSetting("task_builder_mode", "bogus"); err != nil {
 		t.Fatal(err)
 	}
 	garbled := serverOn(st)

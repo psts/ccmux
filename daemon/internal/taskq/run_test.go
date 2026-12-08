@@ -85,3 +85,58 @@ func TestRunFor_ResolvesDefaultAndExplicitSDK(t *testing.T) {
 		t.Fatal("EditSDK accepted unknown sdk")
 	}
 }
+
+// ResolveSDK: a part's own pick wins, then an "Always" setting, then the
+// SDK of the session that filed it, then Claude.
+func TestResolveSDK_Precedence(t *testing.T) {
+	const c, a = store.SDKClaude, store.SDKAntigravity
+	cases := []struct{ explicit, mode, filer, want string }{
+		{"", "", "", c},
+		{"", "", c, c},
+		{"", "", a, a},
+		{"", store.BuilderFiler, "", c},
+		{"", store.BuilderFiler, c, c},
+		{"", store.BuilderFiler, a, a},
+		{"", c, "", c},
+		{"", c, c, c},
+		{"", c, a, c},
+		{"", a, "", a},
+		{"", a, c, a},
+		{"", a, a, a},
+		{c, "", a, c},
+		{c, store.BuilderFiler, a, c},
+		{c, a, a, c},
+		{a, "", c, a},
+		{a, store.BuilderFiler, c, a},
+		{a, c, c, a},
+		{" antigravity ", c, c, a},
+	}
+	for _, k := range cases {
+		if got := ResolveSDK(k.explicit, k.mode, k.filer); got != k.want {
+			t.Errorf("ResolveSDK(%q, %q, %q) = %q, want %q", k.explicit, k.mode, k.filer, got, k.want)
+		}
+	}
+}
+
+// RunFor follows the filer under "Same as the filer" and keeps the model
+// rules: a part's saved model only applies to its own SDK.
+func TestRunFor_FollowsFiler(t *testing.T) {
+	normal := WithRun(store.Part{Plan: "p", FilerSDK: store.SDKAntigravity}, false)
+	hard := WithRun(store.Part{Plan: "p", FilerSDK: store.SDKAntigravity}, true)
+	if got := RunFor(normal, store.BuilderFiler); got != AgyNormalRun {
+		t.Fatalf("antigravity-filed normal part = %+v, want %+v", got, AgyNormalRun)
+	}
+	if got := RunFor(hard, ""); got != AgyHardRun {
+		t.Fatalf("antigravity-filed hard part = %+v, want %+v", got, AgyHardRun)
+	}
+	if got := RunFor(hard, store.SDKClaude); got != HardRun {
+		t.Fatalf("antigravity-filed hard part under Always Claude = %+v, want %+v", got, HardRun)
+	}
+	claudeFiled := WithRun(store.Part{Plan: "p", FilerSDK: store.SDKClaude}, false)
+	if got := RunFor(claudeFiled, store.BuilderFiler); got != NormalRun {
+		t.Fatalf("claude-filed part = %+v, want %+v", got, NormalRun)
+	}
+	if got := RunFor(claudeFiled, store.SDKAntigravity); got != AgyNormalRun {
+		t.Fatalf("claude-filed part under Always Antigravity = %+v, want %+v", got, AgyNormalRun)
+	}
+}

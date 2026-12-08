@@ -50,9 +50,9 @@ type paneTaskReq struct {
 	// it as it is.
 	Hard *bool `json:"hard"`
 	// SDK optionally pins this repo's part (on edit, the part in repo) to
-	// "claude", "antigravity", or "" (follow Settings -> Tasks). On a filing
-	// without it, an Antigravity session defaults to "antigravity" and a
-	// Claude session leaves it empty (follows Settings -> Tasks).
+	// "claude" or "antigravity". Omitted or "" leaves it unpinned: the part
+	// builds on the filing session's SDK (Part.FilerSDK) unless Settings ->
+	// Tasks says Always Claude or Always Antigravity (taskq.ResolveSDK).
 	SDK *string `json:"sdk"`
 	// Look is the planner's hint that the task may need a person's eye
 	// (store.Task.Look; the builder's brief carries it); on an edit, nil
@@ -118,8 +118,9 @@ type partReq struct {
 
 // taskFiler is who is asking: the repo, the session name stamped on what
 // it files, the pane (a worker is known by its pane), the ccmux window
-// its session is in, whose queue it files into ("" for none), and sdk
-// ("antigravity" when the filing session runs on Antigravity, else "").
+// its session is in, whose queue it files into ("" for none), and sdk, the
+// filing session's own SDK ("antigravity" or "claude"), saved on every part
+// it files as Part.FilerSDK.
 type taskFiler struct{ repo, session, pane, window, sdk string }
 
 // paneTasks: POST /v1/panes/{id}/tasks {action, ...} → {message, tasks,
@@ -155,7 +156,7 @@ func (s *Server) paneTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	answer := toolAnswerOf(repoTasks(tasks, parts, who.repo), parts, shows)
+	answer := toolAnswerOf(repoTasks(tasks, parts, who.repo), parts, shows, s.builderMode())
 	writeJSON(w, http.StatusOK, map[string]any{"message": message, "tasks": answer.Tasks, "older": answer.Older})
 }
 
@@ -181,19 +182,20 @@ func (s *Server) taskFilerOfPane(paneID string) (taskFiler, int, string) {
 }
 
 // filingSDK returns store.SDKAntigravity when paneID belongs to an Antigravity
-// runner session, or "" otherwise (so Claude sessions follow Settings -> Tasks).
-// A database error is returned rather than silently defaulting to Claude.
+// runner session, and store.SDKClaude for every other filer (a Claude runner
+// session, a planner, a terminal Claude, a pane with no session row). A
+// database error is returned rather than silently defaulting to Claude.
 func (s *Server) filingSDK(paneID string) (string, error) {
 	info, ok := s.mgr.RunnerPane(paneID)
 	if !ok || s.runnerRows == nil {
-		return "", nil
+		return store.SDKClaude, nil
 	}
 	sess, err := s.runnerRows.RunnerSession(info.SessionID)
 	if err != nil {
 		return "", err
 	}
 	if sess == nil || sess.SDKName() != store.SDKAntigravity {
-		return "", nil
+		return store.SDKClaude, nil
 	}
 	return store.SDKAntigravity, nil
 }
@@ -212,7 +214,8 @@ func (s *Server) filerPaneOf(paneID string) string {
 	return paneID
 }
 
-// checkPartSDK validates an explicit part SDK ("" is valid: follow Settings).
+// checkPartSDK validates an explicit part SDK ("" is valid: no pick of its
+// own, so the part follows Settings -> Tasks and its filer).
 func (s *Server) checkPartSDK(sdk string) (string, int, error) {
 	sdk = strings.TrimSpace(sdk)
 	if sdk == "" {
@@ -376,12 +379,12 @@ func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, int,
 		if err := taskq.CheckPlan(plan); err != nil {
 			return http.StatusBadRequest, fmt.Errorf("%s's part: %w", name, err)
 		}
-		sdk, status, err := s.resolvePartSDK(rawSDK, who.sdk)
+		sdk, status, err := s.checkPartSDK(deref(rawSDK))
 		if err != nil {
 			return status, err
 		}
 		seen[repo] = true
-		out = append(out, taskq.WithRunSDK(store.Part{RepoPath: repo, Plan: plan}, hard, sdk))
+		out = append(out, taskq.WithRunSDK(store.Part{RepoPath: repo, Plan: plan, FilerSDK: who.sdk}, hard, sdk))
 		return 0, nil
 	}
 	if status, err := add(who.repo, req.Plan, deref(req.Hard), req.SDK); err != nil {
@@ -401,16 +404,6 @@ func (s *Server) partsToFile(who taskFiler, req paneTaskReq) ([]store.Part, int,
 		}
 	}
 	return out, 0, nil
-}
-
-// resolvePartSDK picks explicit when provided (including explicit "", meaning
-// follow Settings -> Tasks) and falls back to who.sdk only when omitted (nil).
-func (s *Server) resolvePartSDK(explicit *string, fallback string) (string, int, error) {
-	raw := fallback
-	if explicit != nil {
-		raw = *explicit
-	}
-	return s.checkPartSDK(raw)
 }
 
 func fileMessage(id int64, parts []store.Part, after []int64, look bool) string {

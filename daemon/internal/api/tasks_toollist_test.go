@@ -48,7 +48,7 @@ func idsOf(tasks []toolTask) []int64 {
 // Claude Code refused, so each worker's report came back as an error.
 func TestToolAnswer_ListsOpenTasksAndTheLatestFinished(t *testing.T) {
 	tasks, parts := builtRepo(33, 2)
-	got := toolAnswerOf(tasks, parts, toolShows{})
+	got := toolAnswerOf(tasks, parts, toolShows{}, nil)
 	want := []int64{24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35}
 	if fmt.Sprint(idsOf(got.Tasks)) != fmt.Sprint(want) || got.Older != 23 {
 		t.Fatalf("listed %v with %d older, want %v with 23 older", idsOf(got.Tasks), got.Older, want)
@@ -66,7 +66,7 @@ func TestToolAnswer_ListsOpenTasksAndTheLatestFinished(t *testing.T) {
 func TestToolAnswer_CutsNotesToOneLine(t *testing.T) {
 	tasks, parts := builtRepo(1, 0)
 	tasks[0].Note = "merge failed\n" + strings.Repeat("a line of check output\n", 80)
-	got := toolAnswerOf(tasks, parts, toolShows{}).Tasks[0]
+	got := toolAnswerOf(tasks, parts, toolShows{}, nil).Tasks[0]
 	for name, note := range map[string]string{"task": got.Note, "part": got.Parts[0].Note} {
 		if strings.Contains(note, "\n") || len(note) > 300 || !strings.Contains(note, "list with id 1") {
 			t.Errorf("%s note = %q, want one short line that names list with id 1", name, note)
@@ -75,7 +75,7 @@ func TestToolAnswer_CutsNotesToOneLine(t *testing.T) {
 	if !strings.HasPrefix(got.Parts[0].Note, "DECISIONS I MADE - Plan said one thing") {
 		t.Errorf("part note = %q, want it to start with the report's own first words", got.Parts[0].Note)
 	}
-	short := toolAnswerOf(tasks[:1], []store.Part{{TaskID: 1, RepoPath: "/p/app", Note: "route added"}}, toolShows{})
+	short := toolAnswerOf(tasks[:1], []store.Part{{TaskID: 1, RepoPath: "/p/app", Note: "route added"}}, toolShows{}, nil)
 	if note := short.Tasks[0].Parts[0].Note; note != "route added" {
 		t.Errorf("a short note = %q, want it untouched", note)
 	}
@@ -85,12 +85,12 @@ func TestToolAnswer_CutsNotesToOneLine(t *testing.T) {
 // session still reads a worker's full report.
 func TestToolAnswer_OneTask(t *testing.T) {
 	tasks, parts := builtRepo(33, 2)
-	whole := toolAnswerOf(tasks, parts, toolShows{only: 7, whole: true})
+	whole := toolAnswerOf(tasks, parts, toolShows{only: 7, whole: true}, nil)
 	if fmt.Sprint(idsOf(whole.Tasks)) != "[7]" || whole.Older != 0 || whole.Tasks[0].Parts[0].Note != report(60) {
 		t.Fatalf("list with id 7 = %v, %d older, note of %d characters; want #7 alone with its whole report",
 			idsOf(whole.Tasks), whole.Older, len(whole.Tasks[0].Parts[0].Note))
 	}
-	cut := toolAnswerOf(tasks, parts, toolShows{only: 7})
+	cut := toolAnswerOf(tasks, parts, toolShows{only: 7}, nil)
 	if fmt.Sprint(idsOf(cut.Tasks)) != "[7]" || len(cut.Tasks[0].Parts[0].Note) > 300 {
 		t.Fatalf("a builder's own task = %v with a note of %d characters; want #7 alone, cut", idsOf(cut.Tasks), len(cut.Tasks[0].Parts[0].Note))
 	}

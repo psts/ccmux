@@ -30,6 +30,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/repoowns"
+	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/tailnet"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/todos"
@@ -867,7 +868,8 @@ type settingsRequest struct {
 	HarnessRules *[]harness.Rule `json:"harnessRules"`
 	// The most queued tasks built at once across every window; 0 for none.
 	TaskSlotsTotal *int `json:"taskSlotsTotal"`
-	// The default runner SDK for task builders ("claude" or "antigravity").
+	// The task builder mode: "filer" (Same as the filer), "claude" (Always
+	// Claude) or "antigravity" (Always Antigravity).
 	TaskBuilderSDK *string `json:"taskBuilderSdk"`
 }
 
@@ -924,12 +926,14 @@ func (s *Server) validateTaskBuilderSDK(w http.ResponseWriter, req settingsReque
 	if req.TaskBuilderSDK == nil {
 		return true
 	}
-	sdk := strings.TrimSpace(*req.TaskBuilderSDK)
-	if err := manager.ValidateTaskBuilderSDK(sdk); err != nil {
+	mode := store.NormalizeBuilderMode(strings.TrimSpace(*req.TaskBuilderSDK))
+	if err := manager.ValidateTaskBuilderSDK(mode); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
-	return s.sdkTaken(w, sdk)
+	// Same as the filer needs no SDK of the host's own: a part filed by an
+	// Antigravity session could only have come from a host that has it.
+	return mode == store.BuilderFiler || s.sdkTaken(w, mode)
 }
 
 // rejectSettings validates the request against the state it would produce,

@@ -57,15 +57,15 @@ func TestAPersonsPromptToABuilderIsMarkedForTheWatchdog(t *testing.T) {
 func TestAPartSaysWhichSessionBuildsIt(t *testing.T) {
 	s, _, repo := builderServer(t)
 	failed := store.Task{ID: 3, Status: taskq.MergeFailed}
-	v := s.partViewOf(failed, store.Part{ID: 1, TaskID: 3, RepoPath: repo, Status: taskq.Ready, PaneID: "run1"})
+	v := s.partViewOf(failed, store.Part{ID: 1, TaskID: 3, RepoPath: repo, Status: taskq.Ready, PaneID: "run1"}, nil)
 	if v.SessionID != "s1" || v.WorkspaceID != "ws-app" || !v.SendBackable {
 		t.Fatalf("a builder's part = %+v", v)
 	}
-	old := s.partViewOf(failed, store.Part{ID: 2, TaskID: 3, RepoPath: repo, Status: taskq.Ready, PaneID: "tmux1"})
+	old := s.partViewOf(failed, store.Part{ID: 2, TaskID: 3, RepoPath: repo, Status: taskq.Ready, PaneID: "tmux1"}, nil)
 	if old.SessionID != "" || old.WorkspaceID != "ws-app" || !old.SendBackable {
 		t.Fatalf("a tmux worker's part = %+v", old)
 	}
-	gone := s.partViewOf(failed, store.Part{ID: 3, TaskID: 3, RepoPath: repo, Status: taskq.Ready, PaneID: "ended-long-ago"})
+	gone := s.partViewOf(failed, store.Part{ID: 3, TaskID: 3, RepoPath: repo, Status: taskq.Ready, PaneID: "ended-long-ago"}, nil)
 	if gone.SessionID != "" || gone.WorkspaceID != "" || gone.SendBackable {
 		t.Fatalf("a part whose worker is gone = %+v", gone)
 	}

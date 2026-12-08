@@ -219,7 +219,7 @@ var toolsList = []map[string]any{
 							"repo": map[string]any{"type": "string", "description": "The repo's folder name."},
 							"plan": map[string]any{"type": "string", "description": "The full plan for that repo's part."},
 							"hard": map[string]any{"type": "boolean", "description": "true if that repo's part is hard to build; see hard."},
-							"sdk":  map[string]any{"type": "string", "description": "Optional builder SDK override for that repo's part (\"claude\", \"antigravity\", or \"\" to follow Settings -> Tasks)."},
+							"sdk":  map[string]any{"type": "string", "description": "Optional builder SDK for that repo's part (\"claude\" or \"antigravity\"); see sdk."},
 						},
 						"required": []string{"repo", "plan"},
 					},
@@ -239,7 +239,7 @@ var toolsList = []map[string]any{
 				},
 				"sdk": map[string]any{
 					"type":        "string",
-					"description": "file/edit: optional builder SDK (\"claude\", \"antigravity\", or \"\" to follow Settings -> Tasks). When omitted on file, an Antigravity session defaults to \"antigravity\" and a Claude session follows Settings -> Tasks.",
+					"description": "file/edit: optional builder SDK (\"claude\" or \"antigravity\") for this repo's part (on edit, the part in repo). Omitted or \"\": the part builds on the SDK of the session that filed it, unless Settings -> Tasks says Always Claude or Always Antigravity.",
 				},
 				"look": map[string]any{
 					"type":        "boolean",

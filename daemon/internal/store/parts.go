@@ -10,7 +10,10 @@ import (
 // session, and the runner's record of where it is being built. SDK, Model and
 // Effort are what its builder is started with: set when the part is filed
 // (taskq.WithRunSDK) and saved again by the runner when it starts, empty on a
-// part from before parts had them (empty SDK follows Settings -> Tasks).
+// part from before parts had them. SDK is set only when the part was given
+// one explicitly; empty follows the Settings -> Tasks mode and FilerSDK.
+// FilerSDK is the SDK of the session that filed the part ("claude" or
+// "antigravity"; empty on a part filed before it was saved).
 type Part struct {
 	ID       int64  `json:"id"`
 	TaskID   int64  `json:"taskId"`
@@ -23,6 +26,7 @@ type Part struct {
 	Worktree string `json:"worktree,omitempty"`
 	PaneID   string `json:"paneId,omitempty"`
 	SDK      string `json:"sdk,omitempty"`
+	FilerSDK string `json:"filerSdk,omitempty"`
 	Model    string `json:"model,omitempty"`
 	Effort   string `json:"effort,omitempty"`
 	// ForYou is what its builder says a person must check before the work
@@ -36,16 +40,16 @@ type Part struct {
 }
 
 const addPartSQL = `
-INSERT INTO task_parts (task_id,repo_path,plan,status,note,filed_by,sdk,model,effort,created_at,updated_at)
-VALUES (?,?,?,?,?,?,?,?,?,?,?)`
+INSERT INTO task_parts (task_id,repo_path,plan,status,note,filed_by,sdk,filer_sdk,model,effort,created_at,updated_at)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`
 
 // addPartArgs is addPartSQL's values for p as a part of task taskID. Both
 // ways a part is added go through it, so neither can fall a column behind.
 func addPartArgs(taskID int64, p Part) []any {
-	return []any{taskID, p.RepoPath, p.Plan, p.Status, p.Note, p.FiledBy, p.SDK, p.Model, p.Effort, p.CreatedAt, p.UpdatedAt}
+	return []any{taskID, p.RepoPath, p.Plan, p.Status, p.Note, p.FiledBy, p.SDK, p.FilerSDK, p.Model, p.Effort, p.CreatedAt, p.UpdatedAt}
 }
 
-const partCols = "id,task_id,repo_path,plan,status,note,filed_by,branch,worktree,pane_id,sdk,model,effort,for_you,created_at,updated_at,started_at,finished_at"
+const partCols = "id,task_id,repo_path,plan,status,note,filed_by,branch,worktree,pane_id,sdk,filer_sdk,model,effort,for_you,created_at,updated_at,started_at,finished_at"
 
 // AddPart inserts a part. A task has at most one part per repo, so a second
 // one for the same repo is an error.
@@ -69,7 +73,7 @@ func (s *SQLite) Parts() ([]Part, error) {
 		var p Part
 		var forYou string
 		if err := rows.Scan(&p.ID, &p.TaskID, &p.RepoPath, &p.Plan, &p.Status, &p.Note, &p.FiledBy,
-			&p.Branch, &p.Worktree, &p.PaneID, &p.SDK, &p.Model, &p.Effort, &forYou,
+			&p.Branch, &p.Worktree, &p.PaneID, &p.SDK, &p.FilerSDK, &p.Model, &p.Effort, &forYou,
 			&p.CreatedAt, &p.UpdatedAt, &p.StartedAt, &p.FinishedAt); err != nil {
 			return nil, err
 		}
@@ -89,10 +93,10 @@ func (s *SQLite) SavePart(p Part) (bool, error) {
 
 const savePartSQL = `
 UPDATE task_parts SET plan=?, status=?, note=?, branch=?, worktree=?, pane_id=?,
-  sdk=?, model=?, effort=?, for_you=?, updated_at=?, started_at=?, finished_at=? WHERE id=?`
+  sdk=?, filer_sdk=?, model=?, effort=?, for_you=?, updated_at=?, started_at=?, finished_at=? WHERE id=?`
 
 func partArgs(p Part) []any {
-	return []any{p.Plan, p.Status, p.Note, p.Branch, p.Worktree, p.PaneID, p.SDK, p.Model, p.Effort,
+	return []any{p.Plan, p.Status, p.Note, p.Branch, p.Worktree, p.PaneID, p.SDK, p.FilerSDK, p.Model, p.Effort,
 		linesText(p.ForYou), p.UpdatedAt, p.StartedAt, p.FinishedAt, p.ID}
 }
 

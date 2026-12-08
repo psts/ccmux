@@ -94,7 +94,12 @@ func (s *Server) toolShowsFor(who taskFiler, req paneTaskReq) (toolShows, int, e
 
 // toolAnswerOf builds the list from mine, the tasks with a part in the
 // caller's repo in queue order.
-func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows) toolAnswer {
+//
+// A part yet to start shows what it would start with now under mode, the
+// Settings -> Tasks builder mode (willRun), so a session sees an
+// Antigravity-filed part as built on Antigravity; nil mode shows what the
+// part saved.
+func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows, mode *string) toolAnswer {
 	listed, older := toolListed(mine, shows.only)
 	out := toolAnswer{Tasks: make([]toolTask, 0, len(listed)), Older: older}
 	for _, t := range listed {
@@ -104,13 +109,22 @@ func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows) toolAn
 			v.ForYou = taskq.ForYouOf(t.ID, parts)
 		}
 		for _, p := range taskq.PartsOf(parts, t.ID) {
-			v.Parts = append(v.Parts, toolPart{Repo: filepath.Base(p.RepoPath), Status: p.Status,
-				Note: toolNote(t.ID, p.Note, shows.whole), BusName: taskq.BusName(p.RepoPath, t.ID),
-				SDK: p.SDK, Model: p.Model, Effort: p.Effort})
+			v.Parts = append(v.Parts, toolPartOf(t, p, shows, mode))
 		}
 		out.Tasks = append(out.Tasks, v)
 	}
 	return out
+}
+
+// toolPartOf is part p of task t as the tool lists it.
+func toolPartOf(t store.Task, p store.Part, shows toolShows, mode *string) toolPart {
+	run := taskq.Run{SDK: p.SDK, Model: p.Model, Effort: p.Effort}
+	if next := willRun(p, mode); next != nil {
+		run = *next
+	}
+	return toolPart{Repo: filepath.Base(p.RepoPath), Status: p.Status,
+		Note: toolNote(t.ID, p.Note, shows.whole), BusName: taskq.BusName(p.RepoPath, t.ID),
+		SDK: run.SDK, Model: run.Model, Effort: run.Effort}
 }
 
 // toolListed picks the tasks to list, still in queue order, and counts the

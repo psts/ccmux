@@ -98,9 +98,11 @@ type Runner struct {
 	// TotalSlots returns the most features at once across every window, 0
 	// for no cap. Nil means no cap. An error starts nothing new that pass.
 	TotalSlots func() (int, error)
-	// BuilderSDK returns the default runner SDK for parts with no explicit
-	// SDK ("claude" or "antigravity"). Nil means "claude". An error skips
-	// starting new parts on that pass rather than guessing the wrong SDK.
+	// BuilderSDK returns the Settings -> Tasks builder mode for parts with
+	// no explicit SDK: "filer" (each part follows the session that filed
+	// it), "claude" or "antigravity" (always that one); RunFor resolves it.
+	// Nil means "filer". An error skips starting new parts on that pass
+	// rather than guessing the wrong SDK.
 	BuilderSDK func() (string, error)
 	// WindowPriorities returns the windows that have a task priority,
 	// window id -> 1 to 9, 1 served first (ByPriority). Nil, or an error,
@@ -139,7 +141,7 @@ type job struct {
 	part       store.Part
 	mates      []store.Part
 	team       []string
-	defaultSDK string
+	defaultSDK string // the builder mode (Runner.BuilderSDK) RunFor resolves with
 }
 
 // Start ticks the runner every `every` for the life of ctx.
@@ -329,8 +331,8 @@ func (r *Runner) claim(tasks []store.Task, parts []store.Part) ([]job, bool) {
 	return append(jobs, r.claimNew(tasks, parts, book, defaultSDK)...), sent
 }
 
-// defaultBuilderSDK reads the queue's default builder SDK. False on a read
-// error so the pass starts nothing new with a guessed SDK.
+// defaultBuilderSDK reads the queue's builder mode (Runner.BuilderSDK).
+// False on a read error so the pass starts nothing new with a guessed SDK.
 func (r *Runner) defaultBuilderSDK() (string, bool) {
 	if r.BuilderSDK == nil {
 		return "", true

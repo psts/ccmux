@@ -288,7 +288,7 @@ func TestTasks_LookMark(t *testing.T) {
 		t.Fatalf("filed = %s, want the first marked, the second not, and the first waiting like any task", looks())
 	}
 	tasks, parts, _ := s.board()
-	if listed := toolAnswerOf(tasks, parts, toolShows{}).Tasks; !listed[0].Look || listed[1].Look || listed[0].ForYou != nil {
+	if listed := toolAnswerOf(tasks, parts, toolShows{}, nil).Tasks; !listed[0].Look || listed[1].Look || listed[0].ForYou != nil {
 		t.Fatalf("the tool lists look = %v, %v, for you %q", listed[0].Look, listed[1].Look, listed[0].ForYou)
 	}
 	if v := tasksOf(t, s).Tasks[0]; v.Marked {
@@ -770,8 +770,8 @@ func TestStartTaskRunner_ReadsTheCapAcrossWindows(t *testing.T) {
 	if s.taskRunner.BuilderSDK == nil {
 		t.Fatal("the started runner reads no builder sdk")
 	}
-	if sdk, err := s.taskRunner.BuilderSDK(); sdk != store.SDKClaude || err != nil {
-		t.Fatalf("default builder sdk = %q %v, want claude", sdk, err)
+	if sdk, err := s.taskRunner.BuilderSDK(); sdk != store.BuilderFiler || err != nil {
+		t.Fatalf("default builder mode = %q %v, want filer", sdk, err)
 	}
 	if err := s.mgr.SetTaskBuilderSDK(store.SDKAntigravity); err != nil {
 		t.Fatal(err)
@@ -823,7 +823,7 @@ func TestTasks_ForYouMark(t *testing.T) {
 		t.Fatalf("after the reports = %s", got)
 	}
 	tasks, parts, _ := s.board()
-	listed := toolAnswerOf(tasks, parts, toolShows{}).Tasks
+	listed := toolAnswerOf(tasks, parts, toolShows{}, nil).Tasks
 	if listed[0].ForYou != nil || len(listed[1].ForYou) != 2 {
 		t.Fatalf("the tool lists for you = %q, %q", listed[0].ForYou, listed[1].ForYou)
 	}
@@ -831,7 +831,7 @@ func TestTasks_ForYouMark(t *testing.T) {
 		t.Fatalf("mark as read = %d %s, now %s", rec.Code, rec.Body, marks())
 	}
 	tasks, parts, _ = s.board()
-	if listed := toolAnswerOf(tasks, parts, toolShows{}).Tasks; listed[1].ForYou != nil {
+	if listed := toolAnswerOf(tasks, parts, toolShows{}, nil).Tasks; listed[1].ForYou != nil {
 		t.Fatalf("the tool still lists read lines: %q", listed[1].ForYou)
 	}
 	call(t, s, busy, paneTaskReq{Action: "report", Status: "done", Note: "all of it"}) // no read: lines kept, still read
@@ -884,11 +884,11 @@ func TestTasks_FilingSDKDetection(t *testing.T) {
 		t.Fatalf("antigravity pane filer = %+v (%d %q)", whoAgy, status, msg)
 	}
 	whoCl, status, msg := s.taskFilerOfPane("pane-cl")
-	if msg != "" || status != 0 || whoCl.sdk != "" {
-		t.Fatalf("claude pane filer = %+v (%d %q), want empty sdk", whoCl, status, msg)
+	if msg != "" || status != 0 || whoCl.sdk != store.SDKClaude {
+		t.Fatalf("claude pane filer = %+v (%d %q), want claude", whoCl, status, msg)
 	}
-	if sdk, err := s.filingSDK("non-runner-pane"); err != nil || sdk != "" {
-		t.Fatalf("non-runner pane sdk = %q %v, want empty", sdk, err)
+	if sdk, err := s.filingSDK("non-runner-pane"); err != nil || sdk != store.SDKClaude {
+		t.Fatalf("non-runner pane sdk = %q %v, want claude", sdk, err)
 	}
 	s.runnerRows = unreadableRows{runnerRows: st, broken: map[string]bool{"s-agy": true}}
 	if _, status, msg := s.taskFilerOfPane("pane-agy"); status != 500 || !strings.Contains(msg, "sdk") {
@@ -919,12 +919,13 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 		}
 	}
 	s.mgr.SyncRunnerPane(store.RunnerSession{ID: "s-app", PaneID: "pane-app", WorkspaceID: appWS.ID, Name: "app", Cwd: appDir, Wanted: store.SessionRunning, SDK: store.SDKAntigravity})
-	filerApp := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1"}
+	filerApp := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1", sdk: store.SDKClaude}
 	agyFiler := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1", sdk: store.SDKAntigravity}
 
-	// Refusal when Antigravity is unavailable on the host (409) and unknown SDK (400).
-	if _, status, _ := s.applyPaneTask(agyFiler, paneTaskReq{Action: "file", Title: "no agy", Plan: "p"}); status != 409 {
-		t.Fatalf("filing from antigravity when unavailable = %d, want 409", status)
+	// Refusal of an explicit Antigravity pick when the host lacks it (409)
+	// and of an unknown SDK (400).
+	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "no agy", Plan: "p", SDK: strp(store.SDKAntigravity)}); status != 409 {
+		t.Fatalf("filing an antigravity part when unavailable = %d, want 409", status)
 	}
 	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "bad sdk", Plan: "p", SDK: strp("bogus")}); status != 400 {
 		t.Fatalf("filing with unknown sdk = %d, want 400", status)
@@ -933,20 +934,32 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	s.SetSDKCatalog(stubSDKCatalog{agy: true})
 	call(t, s, agyFiler, paneTaskReq{Action: "file", Title: "from agy", Plan: "p"})
 	call(t, s, filerApp, paneTaskReq{Action: "file", Title: "from claude", Plan: "p", Hard: boolp(true)})
-	// Explicit sdk: "" and sdk: "claude" from an Antigravity filer override who.sdk.
+	// Explicit sdk: "" is no pick (follows the filer); sdk: "claude" is saved
+	// as the part's own. Every part, parts entries too, carries the filer.
 	call(t, s, agyFiler, paneTaskReq{
 		Action: "file", Title: "explicit overrides", Plan: "p", SDK: strp(""),
 		Parts: []partReq{{Repo: "backend", Plan: "bp", Hard: true, SDK: strp(store.SDKClaude)}},
 	})
 	got := tasksOf(t, s).Tasks
-	if p := got[0].Parts[0]; p.SDK != store.SDKAntigravity || p.Model != taskq.AgyNormalRun.Model {
-		t.Fatalf("filed from antigravity = %+v", p.Part)
+	if p := got[0].Parts[0]; p.SDK != "" || p.FilerSDK != store.SDKAntigravity || p.WillRun == nil || *p.WillRun != taskq.AgyNormalRun {
+		t.Fatalf("filed from antigravity = %+v will run %+v", p.Part, p.WillRun)
 	}
-	if p := got[1].Parts[0]; p.SDK != "" || p.Model != taskq.HardRun.Model {
-		t.Fatalf("filed from claude = %+v", p.Part)
+	if p := got[1].Parts[0]; p.SDK != "" || p.FilerSDK != store.SDKClaude || p.Model != taskq.HardRun.Model || *p.WillRun != taskq.HardRun {
+		t.Fatalf("filed from claude = %+v will run %+v", p.Part, p.WillRun)
 	}
-	if p0, p1 := got[2].Parts[0], got[2].Parts[1]; p0.SDK != "" || p0.Model != taskq.NormalRun.Model || p1.SDK != store.SDKClaude || p1.Model != taskq.HardRun.Model {
+	if p0, p1 := got[2].Parts[0], got[2].Parts[1]; p0.SDK != "" || p0.FilerSDK != store.SDKAntigravity || *p0.WillRun != taskq.AgyNormalRun ||
+		p1.SDK != store.SDKClaude || p1.FilerSDK != store.SDKAntigravity || p1.Model != taskq.HardRun.Model {
 		t.Fatalf("explicit overrides from agy filer = %+v / %+v", p0.Part, p1.Part)
+	}
+	// Always Claude overrides the filer, never a part's own pick.
+	if err := s.mgr.SetTaskBuilderSDK(store.SDKClaude); err != nil {
+		t.Fatal(err)
+	}
+	if p := tasksOf(t, s).Tasks[0].Parts[0]; *p.WillRun != taskq.NormalRun {
+		t.Fatalf("antigravity-filed part under Always Claude will run %+v", p.WillRun)
+	}
+	if err := s.mgr.SetTaskBuilderSDK(store.BuilderFiler); err != nil {
+		t.Fatal(err)
 	}
 	call(t, s, filerApp, paneTaskReq{Action: "edit", ID: 2, SDK: strp(store.SDKAntigravity)})
 	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.SDK != store.SDKAntigravity || p.Model != taskq.AgyHardRun.Model || p.Effort != taskq.AgyHardRun.Effort {

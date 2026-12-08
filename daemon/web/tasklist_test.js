@@ -79,6 +79,12 @@ test("a part says what it is built with, and one from before says nothing", () =
   assert.strictEqual(L.builtWith({ repo: "app", sdk: "antigravity" }), "Antigravity");
   assert.strictEqual(L.builtWith({ repo: "app", model: "opus" }), "opus");
   assert.strictEqual(L.builtWith(part("app")), "");
+  // A part yet to start shows what the daemon resolved it starts with now:
+  // an Antigravity-filed part saved with Claude's model shows Antigravity.
+  assert.strictEqual(L.builtWith({ repo: "app", model: "opus", effort: "medium", willRun: { sdk: "antigravity", model: "gemini-4-neon", effort: "medium" } }),
+    "Antigravity · gemini-4-neon · medium effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "antigravity", model: "gemini-4-neon", effort: "high", willRun: { model: "fable", effort: "high" } }),
+    "fable · high effort");
 });
 
 test("done lists the latest finished first", () => {

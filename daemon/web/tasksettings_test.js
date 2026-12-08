@@ -40,14 +40,15 @@ test("a cap the daemon did not send gets no picker", () => {
   assert.deepStrictEqual(T.capChoices(null), []);
 });
 
-test("the Builder SDK picker offers Claude and Antigravity and hides unavailable ones", () => {
-  assert.deepStrictEqual(T.sdkChoices("claude", null).map((c) => [c.value, c.label, c.selected]), [
-    ["claude", "Claude", true], ["antigravity", "Antigravity", false],
+test("the builder mode picker offers the three modes and hides an unavailable Always", () => {
+  assert.deepStrictEqual(T.sdkChoices("filer", null).map((c) => [c.value, c.label, c.selected]), [
+    ["filer", "Same as the filer", true], ["claude", "Always Claude", false], ["antigravity", "Always Antigravity", false],
   ]);
   assert.deepStrictEqual(T.sdkChoices("antigravity", [{ id: "claude", available: true }, { id: "antigravity", available: true }]).map((c) => [c.value, c.selected]), [
-    ["claude", false], ["antigravity", true],
+    ["filer", false], ["claude", false], ["antigravity", true],
   ]);
-  assert.deepStrictEqual(T.sdkChoices("claude", [{ id: "claude", available: true }, { id: "antigravity", available: false }]).map((c) => c.value), ["claude"]);
+  assert.deepStrictEqual(T.sdkChoices("claude", [{ id: "claude", available: true }, { id: "antigravity", available: false }]).map((c) => c.value), ["filer", "claude"]);
+  assert.deepStrictEqual(T.sdkChoices("antigravity", [{ id: "claude", available: true }, { id: "antigravity", available: false }]).map((c) => c.value), ["filer", "claude", "antigravity"]);
   assert.deepStrictEqual(T.sdkChoices(undefined, null), []);
 });
 
@@ -59,7 +60,7 @@ test("load disables the SDK picker when /v1/settings omits taskBuilderSdk", asyn
   await open();
   assert.strictEqual(els["task-sdk"].disabled, true);
   assert.strictEqual(els["task-sdk"].innerHTML, "");
-  assert.match(els["task-sdk-state"].textContent, /did not report a default builder SDK/);
+  assert.match(els["task-sdk-state"].textContent, /did not report a builder SDK mode/);
 });
 
 test("load resets stale hostSDKs and warns when /v1/sdks fails via HTTP, network, or bad JSON", async () => {
@@ -69,7 +70,8 @@ test("load resets stale hostSDKs and warns when /v1/sdks fails via HTTP, network
     return sdksResp();
   });
   await open();
-  assert.strictEqual(els["task-sdk"].disabled, true);
+  assert.strictEqual(els["task-sdk"].disabled, false);
+  assert.ok(els["task-sdk"].innerHTML.includes('value="filer"'));
   assert.ok(!els["task-sdk"].innerHTML.includes("antigravity"));
 
   const failures = [
@@ -107,4 +109,10 @@ test("saving taskBuilderSdk requires daemon confirmation and surfaces failure af
   await els["task-sdk"].listeners.change();
   assert.match(els["task-sdk"].innerHTML, /value="antigravity" selected/);
   assert.match(els["task-sdk-state"].textContent, /Antigravity/);
+
+  putReply = { ok: true, status: 200, json: async () => ({ taskBuilderSdk: "filer" }) };
+  els["task-sdk"].value = "filer";
+  await els["task-sdk"].listeners.change();
+  assert.match(els["task-sdk"].innerHTML, /value="filer" selected>Same as the filer/);
+  assert.match(els["task-sdk-state"].textContent, /session that filed it/);
 });

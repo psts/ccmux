@@ -9,7 +9,11 @@ import (
 // Run is what a part's builder is started with: runner SDK, model and effort.
 // Empty SDK means Claude (for backwards compatibility with parts filed before
 // SDK selection).
-type Run struct{ SDK, Model, Effort string }
+type Run struct {
+	SDK    string `json:"sdk,omitempty"`
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+}
 
 // NormalRun builds a Claude part unless its planner called it hard.
 // HardRun is for the few that stay hard with the plan in hand.
@@ -32,7 +36,7 @@ func WithRun(p store.Part, hard bool) store.Part {
 }
 
 // WithRunSDK returns p set to start as hard or normal on sdk ("" leaves the
-// SDK to the queue's Builder SDK setting at start time).
+// SDK to the Settings -> Tasks mode and the part's filer at start time).
 func WithRunSDK(p store.Part, hard bool, sdk string) store.Part {
 	sdk = strings.TrimSpace(sdk)
 	run := defaultRun(sdk, hard)
@@ -40,19 +44,30 @@ func WithRunSDK(p store.Part, hard bool, sdk string) store.Part {
 	return p
 }
 
-// RunOf is what part p starts with under the default (Claude) builder SDK.
+// RunOf is what part p starts with under the default mode (Same as the
+// filer).
 func RunOf(p store.Part) Run { return RunFor(p, "") }
 
-// RunFor resolves the SDK, model and effort part p starts with given the
-// queue's default builder SDK (from Settings -> Tasks). An explicit p.SDK wins
-// over defaultSDK; an empty p.SDK adopts defaultSDK and maps normal/hard to
-// that SDK's models so already-waiting tasks follow a settings switch cleanly.
-func RunFor(p store.Part, defaultSDK string) Run {
-	eff := p.SDK
-	if eff == "" {
-		eff = strings.TrimSpace(defaultSDK)
+// ResolveSDK is the SDK a part builds on: its own pick (explicit) wins, then
+// an "Always" mode from Settings -> Tasks (claude or antigravity), then the
+// SDK of the session that filed it (filer), then Claude. Mode "" or
+// store.BuilderFiler follows the filer.
+func ResolveSDK(explicit, mode, filer string) string {
+	if sdk := strings.TrimSpace(explicit); sdk != "" {
+		return sdk
 	}
-	if eff == store.SDKAntigravity {
+	if m := strings.TrimSpace(mode); m == store.SDKClaude || m == store.SDKAntigravity {
+		return m
+	}
+	return store.NormalizeSDK(strings.TrimSpace(filer))
+}
+
+// RunFor resolves the SDK, model and effort part p starts with under mode,
+// the Settings -> Tasks builder mode (ResolveSDK has the order). A part's
+// saved model and effort apply only on its own SDK: one that resolves to
+// another SDK maps normal/hard to that SDK's models.
+func RunFor(p store.Part, mode string) Run {
+	if ResolveSDK(p.SDK, mode, p.FilerSDK) == store.SDKAntigravity {
 		if p.SDK == store.SDKAntigravity && p.Model != "" && p.Effort != "" {
 			return Run{SDK: store.SDKAntigravity, Model: p.Model, Effort: p.Effort}
 		}

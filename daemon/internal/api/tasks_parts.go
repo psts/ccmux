@@ -46,7 +46,7 @@ func (s *Server) patchPart(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, s.partViewOf(t, next))
+	writeJSON(w, http.StatusOK, s.partViewOf(t, next, s.builderMode()))
 }
 
 func (s *Server) applyPartPatch(t store.Task, p store.Part, plan, rawSDK *string) (store.Part, int, error) {
@@ -99,7 +99,7 @@ func (s *Server) retryPart(w http.ResponseWriter, t store.Task, p store.Part) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, s.partViewOf(next, view))
+	writeJSON(w, http.StatusOK, s.partViewOf(next, view, s.builderMode()))
 }
 
 // partOf loads {part} of task taskID, or writes the error and returns false.

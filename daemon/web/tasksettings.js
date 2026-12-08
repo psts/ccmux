@@ -1,14 +1,18 @@
 // tasksettings.js: the Settings window's Tasks tab: the most queued tasks
 // built at once across every window (GET/PUT /v1/settings taskSlotsTotal,
-// 0 for no limit) and the default Builder SDK (taskBuilderSdk: "claude" or
-// "antigravity"). Each window's own slot cap sits in its Tasks header
+// 0 for no limit) and the builder mode (taskBuilderSdk: "filer", Same as the
+// filer; "claude", Always Claude; "antigravity", Always Antigravity). Each window's own slot cap sits in its Tasks header
 // (tasks.js); this cap holds on top of those. Loads after settingsmodal.js,
 // which gives it its tab, and dom.js, whose $ it uses.
 (function (root) {
   "use strict";
 
   const MAX = 6;
-  const SDKS = [{ value: "claude", label: "Claude" }, { value: "antigravity", label: "Antigravity" }];
+  const SDKS = [
+    { value: "filer", label: "Same as the filer" },
+    { value: "claude", label: "Always Claude" },
+    { value: "antigravity", label: "Always Antigravity" },
+  ];
 
   // capChoices is the picker for a cap of n: No limit (0) to MAX. No number
   // from the daemon (a failed read) means no picker, never a guessed one a
@@ -22,13 +26,14 @@
     return out;
   }
 
-  // sdkChoices is the Builder SDK picker for current ("claude" or
-  // "antigravity"). When the daemon lists host SDKs, only available ones
-  // (plus the current choice) are offered.
+  // sdkChoices is the builder mode picker for current ("filer", "claude" or
+  // "antigravity"). Same as the filer is always offered; when the daemon
+  // lists host SDKs, an Always choice is offered only for an available SDK
+  // (or the current choice).
   function sdkChoices(current, sdks) {
     if (typeof current !== "string" || !current) return [];
     const avail = Array.isArray(sdks) && sdks.length
-      ? new Set(sdks.filter((s) => s.available || s.id === current).map((s) => s.id))
+      ? new Set(sdks.filter((s) => s.available || s.id === current).map((s) => s.id).concat("filer"))
       : null;
     return SDKS.filter((s) => !avail || avail.has(s.value)).map((s) => ({
       value: s.value, label: s.label, selected: s.value === current,
@@ -45,7 +50,7 @@
       `<label class="setting-label" for="task-cap">Running at once, all windows</label>` +
       `<select id="task-cap" class="setting-input"></select>` +
       `<p id="task-cap-state" class="hint setting-hint"></p>` +
-      `<label class="setting-label" for="task-sdk">Default builder SDK</label>` +
+      `<label class="setting-label" for="task-sdk">Builder SDK</label>` +
       `<select id="task-sdk" class="setting-input"></select>` +
       `<p id="task-sdk-state" class="hint setting-hint"></p>`,
   });
@@ -65,10 +70,13 @@
     sdkSel.disabled = choices.length < 2;
   }
 
-  function sdkHint(sdk) {
-    return sdk === "antigravity"
-      ? "Waiting and new tasks with no SDK of their own start on Antigravity (Gemini 4 Neon)."
-      : "Waiting and new tasks with no SDK of their own start on Claude (Opus / Fable). Switch to Antigravity when Claude is rate-limited.";
+  const HINTS = {
+    filer: "A part with no SDK of its own builds on the SDK of the session that filed it: Claude (Opus / Fable) or Antigravity (Gemini 4 Neon).",
+    claude: "Every part with no SDK of its own builds on Claude (Opus / Fable), whoever filed it.",
+    antigravity: "Every part with no SDK of its own builds on Antigravity (Gemini 4 Neon), whoever filed it. Use it when Claude is rate-limited.",
+  };
+  function sdkHint(mode) {
+    return HINTS[mode] || `Unknown builder mode: ${mode}.`;
   }
 
   async function readHostSDKs(kr) {
@@ -94,7 +102,7 @@
       note.textContent = "On top of each window's own number (its Tasks header). A task starts only where both have room.";
       drawSDK(data.taskBuilderSdk);
       sdkNote.textContent = !data.taskBuilderSdk
-        ? "This daemon did not report a default builder SDK."
+        ? "This daemon did not report a builder SDK mode."
         : sdkHint(data.taskBuilderSdk) + (sdksOk ? "" : " (Host SDK list could not be read.)");
     } catch (e) {
       drawCap(undefined);

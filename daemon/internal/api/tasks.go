@@ -101,10 +101,37 @@ type partView struct {
 	// SendBackable: the feature failed to merge, this part is built, and
 	// its worker's pane is still open (taskq.SendBack has the rule).
 	SendBackable bool `json:"sendBackable"`
+	// WillRun is what a part that has yet to start would start with now
+	// (taskq.RunFor under the Settings -> Tasks mode): its SDK ("" for
+	// Claude), model and effort. Nil once it has started (sdk, model and
+	// effort are then what it ran on) or when the mode cannot be read.
+	WillRun *taskq.Run `json:"willRun,omitempty"`
+}
+
+// builderMode reads the Settings -> Tasks builder mode for a view, nil when
+// it cannot be read: the view then shows only what each part saved.
+func (s *Server) builderMode() *string {
+	mode, err := s.mgr.TaskBuilderSDK()
+	if err != nil {
+		log.Printf("tasks: builder mode unreadable, views show saved runs only: %v", err)
+		return nil
+	}
+	return &mode
+}
+
+// willRun is what part p starts with under mode if it starts now; nil for
+// a part not waiting to start, or when mode is unknown.
+func willRun(p store.Part, mode *string) *taskq.Run {
+	if p.Status != taskq.Pending || mode == nil {
+		return nil
+	}
+	run := taskq.RunFor(p, *mode)
+	return &run
 }
 
 func (s *Server) taskViewsOf(tasks []store.Task, parts []store.Part) []taskView {
 	out := make([]taskView, 0, len(tasks))
+	mode := s.builderMode()
 	for _, t := range tasks {
 		queue := taskq.InWindow(tasks, t.WindowID)
 		v := taskView{
@@ -119,7 +146,7 @@ func (s *Server) taskViewsOf(tasks []store.Task, parts []store.Part) []taskView 
 			_, v.CanDown = taskq.Neighbour(queue, t.ID, false)
 		}
 		for _, p := range taskq.PartsOf(parts, t.ID) {
-			v.Parts = append(v.Parts, s.partViewOf(t, p))
+			v.Parts = append(v.Parts, s.partViewOf(t, p, mode))
 		}
 		out = append(out, v)
 	}
@@ -137,8 +164,8 @@ func (s *Server) mergeBlockOf(t store.Task) *taskq.MergeBlock {
 	return nil
 }
 
-func (s *Server) partViewOf(t store.Task, p store.Part) partView {
-	v := partView{Part: p, Repo: filepath.Base(p.RepoPath), BusName: taskq.BusName(p.RepoPath, t.ID)}
+func (s *Server) partViewOf(t store.Task, p store.Part, mode *string) partView {
+	v := partView{Part: p, Repo: filepath.Base(p.RepoPath), BusName: taskq.BusName(p.RepoPath, t.ID), WillRun: willRun(p, mode)}
 	if p.PaneID != "" {
 		v.WorkspaceID = s.mgr.WorkspaceForPane(p.PaneID)
 		if info, ok := s.mgr.RunnerPane(p.PaneID); ok {

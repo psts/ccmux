@@ -13,9 +13,13 @@ import (
 // window ("" or 0 for no cap), on top of each window's own number.
 const settingTaskSlotsTotal = "task_slots_total"
 
-// settingTaskBuilderSDK is the default runner SDK for task builders whose part
-// has no explicit SDK ("" reads as store.SDKClaude).
-const settingTaskBuilderSDK = "task_builder_sdk"
+// settingTaskBuilderSDK is the Settings -> Tasks builder mode: which SDK a
+// task part with no SDK of its own builds on. store.BuilderFiler (also what
+// "" reads as) follows the session that filed the part; store.SDKClaude and
+// store.SDKAntigravity are "Always Claude" and "Always Antigravity". A new
+// key: the old one ("task_builder_sdk", an SDK default) is moved into the
+// waiting parts and removed by the store's migration.
+const settingTaskBuilderSDK = "task_builder_mode"
 
 // MaxTaskSlotsTotal bounds the cap the Settings picker offers.
 const MaxTaskSlotsTotal = 6
@@ -23,8 +27,8 @@ const MaxTaskSlotsTotal = 6
 // ErrBadTaskSlotsTotal marks a cap off the picker.
 var ErrBadTaskSlotsTotal = errors.New("task cap across windows out of range")
 
-// ErrBadTaskBuilderSDK marks an unknown task builder SDK.
-var ErrBadTaskBuilderSDK = errors.New("unknown task builder sdk")
+// ErrBadTaskBuilderSDK marks an unknown task builder mode.
+var ErrBadTaskBuilderSDK = errors.New("unknown task builder mode (filer, claude or antigravity)")
 
 // TaskSlotsTotal returns the cap across windows, 0 for none. A read error is
 // the caller's to act on: the runner then starts nothing new rather than
@@ -63,39 +67,41 @@ func ValidateTaskSlotsTotal(n int) error {
 	return nil
 }
 
-// TaskBuilderSDK returns the default runner SDK for task builders ("claude"
-// when unset). A read error is returned so the runner skips starting new parts
-// rather than guessing the wrong SDK.
+// TaskBuilderSDK returns the Settings -> Tasks builder mode: "filer" (the
+// default, also when unset), "claude" or "antigravity". A read error is
+// returned so the runner skips starting new parts rather than guessing the
+// wrong SDK.
 func (m *Manager) TaskBuilderSDK() (string, error) {
 	if m.store == nil {
-		return store.SDKClaude, nil
+		return store.BuilderFiler, nil
 	}
 	v, err := m.store.GetSetting(settingTaskBuilderSDK)
-	if err != nil || v == "" {
-		return store.SDKClaude, err
+	if err != nil {
+		return "", err
 	}
-	if !store.ValidSDK(v) {
-		return "", fmt.Errorf("stored task builder sdk %q: %w", v, ErrBadTaskBuilderSDK)
+	if !store.ValidBuilderMode(v) {
+		return "", fmt.Errorf("stored task builder mode %q: %w", v, ErrBadTaskBuilderSDK)
 	}
-	return store.NormalizeSDK(v), nil
+	return store.NormalizeBuilderMode(v), nil
 }
 
-// SetTaskBuilderSDK stores the default runner SDK for task builders.
-func (m *Manager) SetTaskBuilderSDK(sdk string) error {
-	sdk = strings.TrimSpace(sdk)
-	if err := ValidateTaskBuilderSDK(sdk); err != nil {
+// SetTaskBuilderSDK stores the Settings -> Tasks builder mode.
+func (m *Manager) SetTaskBuilderSDK(mode string) error {
+	mode = strings.TrimSpace(mode)
+	if err := ValidateTaskBuilderSDK(mode); err != nil {
 		return err
 	}
 	if m.store == nil {
 		return errors.New("no store: settings are not available")
 	}
-	return m.store.SetSetting(settingTaskBuilderSDK, store.NormalizeSDK(sdk))
+	return m.store.SetSetting(settingTaskBuilderSDK, store.NormalizeBuilderMode(mode))
 }
 
-// ValidateTaskBuilderSDK refuses any SDK name other than claude or antigravity.
-func ValidateTaskBuilderSDK(sdk string) error {
-	if !store.ValidSDK(strings.TrimSpace(sdk)) {
-		return fmt.Errorf("%w: %q", ErrBadTaskBuilderSDK, sdk)
+// ValidateTaskBuilderSDK refuses any builder mode other than filer, claude
+// or antigravity ("" counts as filer).
+func ValidateTaskBuilderSDK(mode string) error {
+	if !store.ValidBuilderMode(strings.TrimSpace(mode)) {
+		return fmt.Errorf("%w: %q", ErrBadTaskBuilderSDK, mode)
 	}
 	return nil
 }
