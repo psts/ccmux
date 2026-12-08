@@ -147,3 +147,40 @@ test("liveLine says Thinking while reasoning streams, Working otherwise, and not
   const between = [assistant("m1", [{ id: "m1.0", type: "reasoning", text: "hmm" }, tool("m1.1", "run_command", { CommandLine: "ls" })])];
   assert.equal(w.liveLine(between, [{ kind: "work", status: "done" }]), "Working…");
 });
+
+test("an Antigravity session's live line and running work card say the step it is on", () => {
+  const todos = [
+    { id: "1", text: "Read the failing test", status: "completed" },
+    { id: "2", text: "Fix test fixtures and commit fixes", status: "in_progress" },
+    { id: "3", text: "Run the suite", status: "pending" },
+  ];
+  const step = w.liveStep(todos, true);
+  assert.equal(step, "Fix test fixtures and commit fixes");
+  const thinking = [assistant("m1", [{ id: "m1.0", type: "reasoning", text: "hmm" }])];
+  assert.equal(w.liveLine(thinking, [], step), "Fix test fixtures and commit fixes", "the step, not Thinking");
+  assert.equal(w.liveLine([user("u1", "hi")], [{ kind: "user" }], step), "Fix test fixtures and commit fixes", "the step, not Working");
+  assert.equal(w.liveLine(thinking, [{ kind: "work", status: "running" }], step), "", "the running card says it");
+  assert.equal(w.workOut({ status: "running", outcome: "" }, step), "Fix test fixtures and commit fixes");
+  assert.equal(w.workOut({ status: "done", outcome: "3 steps" }, step), "3 steps", "a finished card keeps its outcome");
+});
+
+test("with no step in progress, an Antigravity session keeps today's words", () => {
+  const thinking = [assistant("m1", [{ id: "m1.0", type: "reasoning", text: "hmm" }])];
+  for (const todos of [[], null, [{ text: "Done thing", status: "completed" }, { text: "Later", status: "pending" }], [{ text: "  ", status: "in_progress" }]]) {
+    const step = w.liveStep(todos, true);
+    assert.equal(step, "");
+    assert.equal(w.liveLine(thinking, [], step), "Thinking…");
+    assert.equal(w.liveLine([user("u1", "hi")], [{ kind: "user" }], step), "Working…");
+    assert.equal(w.workOut({ status: "running" }, step), "working…");
+  }
+});
+
+test("a Claude session's page never shows a step, whatever its step list holds", () => {
+  const todos = [{ id: "1", text: "Fix test fixtures", status: "in_progress" }];
+  const step = w.liveStep(todos, false);
+  assert.equal(step, "");
+  const thinking = [assistant("m1", [{ id: "m1.0", type: "reasoning", text: "hmm" }])];
+  assert.equal(w.liveLine(thinking, [], step), "Thinking…");
+  assert.equal(w.liveLine([user("u1", "hi")], [{ kind: "user" }], step), "Working…");
+  assert.equal(w.workOut({ status: "running" }, step), "working…");
+});

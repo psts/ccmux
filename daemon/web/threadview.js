@@ -7,6 +7,7 @@
   const MD = window.ccmuxThreadMD;
   const Model = window.ccmuxThreadModel;
   const Tq = window.ccmuxTaskList;
+  const Work = window.ccmuxThreadWork;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -84,7 +85,7 @@
     head.type = "button";
     head.setAttribute("aria-expanded", String(open));
     head.innerHTML = chevron; // a fixed icon, no data in it
-    add(head, el("span", "work-sum", b.summary), el("span", "work-out", b.status === "running" ? "working…" : b.outcome));
+    add(head, el("span", "work-sum", b.summary), el("span", "work-out", Work.workOut(b, ctx.step)));
     head.onclick = () => ctx.toggle(b.id);
     add(box, head);
     if (!open) return box;
@@ -203,7 +204,7 @@
     if (b.kind !== "work") return JSON.stringify(b);
     const open = ctx.isOpen(b.id);
     const steps = open ? b.steps.map((s) => [s.status, s.note, s.what, ((s.part.state || {}).output || "").length]) : b.steps.length;
-    return JSON.stringify([b.summary, b.outcome, b.status, open, steps]);
+    return JSON.stringify([b.summary, Work.workOut(b, ctx.step), b.status, open, steps]);
   }
 
   // --- cards: a question or an approval waiting on the human ---

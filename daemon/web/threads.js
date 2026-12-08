@@ -650,6 +650,7 @@
       retry: retryPending,
       drop: dropPending,
       edit: S.sel.kind === "session" && !Past.on() && !isAgy ? (b) => Edit.edit(S.sel.id, b) : null,
+      step: Past.on() ? "" : Work.liveStep(S.stream.todos, isAgy), // what an Antigravity turn says it is on
     };
   };
 
@@ -678,7 +679,7 @@
     const toBlocks = (turns) => Work.blocks(turns, roots(), ws ? Model.repoName(ws) : "");
     const said = past ? toBlocks(past)
       : earlierBlocks(toBlocks).concat(toBlocks(S.stream.turns), Pending.blocks(settlePending(), R.threadHref(S.sel)));
-    const blocks = said.concat(liveBlock(past, said));
+    const blocks = said.concat(liveBlock(past, said, ctx.step));
     const box = $("blocks");
     // What every block is drawn with (whose words, which session's images,
     // which of its conversations, whether Edit is offered) changed: draw anew.
@@ -714,12 +715,13 @@
     if (follow) pinToEnd();
   }
 
-  // liveBlock is the "Thinking…" or "Working…" line at the end of a turn
-  // that runs, as a block of its own; none while a card waits on the human
-  // or an earlier conversation is on screen.
-  function liveBlock(past, said) {
+  // liveBlock is the "Thinking…" or "Working…" line (or the step an
+  // Antigravity session is on) at the end of a turn that runs, as a block of
+  // its own; none while a card waits on the human or an earlier
+  // conversation is on screen.
+  function liveBlock(past, said, step) {
     if (past || !S.stream.busy || S.stream.cards.length) return [];
-    const text = Work.liveLine(S.stream.turns, said);
+    const text = Work.liveLine(S.stream.turns, said, step);
     return text ? [{ kind: "live", id: "now", text }] : [];
   }
 

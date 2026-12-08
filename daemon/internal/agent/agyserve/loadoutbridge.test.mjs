@@ -8,6 +8,8 @@ import {
   materializeLoadoutDir,
   buildSystemPromptAppend,
   LONG_COMMAND_RULE,
+  PROGRESS_RULE,
+  STANDING_RULES,
   claudeProjectSlug,
   commandToSkill,
 } from "./loadoutbridge.mjs";
@@ -109,10 +111,24 @@ test("every Antigravity session is told never to hold a turn open on a long comm
   for (const brief of ["", "Thread brief"]) {
     const text = buildSystemPromptAppend({ brief, cwd: "/nowhere", home: "/nohome", fs: none });
     assert.ok(text.includes(LONG_COMMAND_RULE), `the rule is there with brief ${JSON.stringify(brief)}`);
-    assert.ok(text.endsWith(LONG_COMMAND_RULE), "last, after the brief");
+    assert.ok(text.endsWith(STANDING_RULES), "last, after the brief");
   }
   assert.match(LONG_COMMAND_RULE, /cannot read new messages/);
   assert.match(LONG_COMMAND_RULE, /no timer/);
   assert.match(LONG_COMMAND_RULE, /timeout 60 ssh/);
-  assert.equal(buildSystemPromptAppend({ fs: none }), LONG_COMMAND_RULE, "with nothing else at all");
+  assert.equal(buildSystemPromptAppend({ fs: none }), STANDING_RULES, "with nothing else at all");
+});
+
+test("every Antigravity session is told to write short progress lines as it works, brief or not", () => {
+  const none = { readFile: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; } };
+  for (const brief of ["", "Thread brief"]) {
+    const text = buildSystemPromptAppend({ brief, cwd: "/nowhere", home: "/nohome", fs: none });
+    assert.ok(text.includes(PROGRESS_RULE), `the rule is there with brief ${JSON.stringify(brief)}`);
+    const tail = text.split("\n\n---\n\n").pop();
+    assert.ok(tail.includes(LONG_COMMAND_RULE) && tail.includes(PROGRESS_RULE), "one block with the long-command rule");
+  }
+  assert.match(PROGRESS_RULE, /with your first tool call, one short sentence/);
+  assert.match(PROGRESS_RULE, /find the cause or finish one phase/);
+  assert.match(PROGRESS_RULE, /under 15 words/);
+  assert.match(PROGRESS_RULE, /'No preamble' in CLAUDE\.md applies to final answers/);
 });

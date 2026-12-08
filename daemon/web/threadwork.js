@@ -183,20 +183,40 @@
     return out;
   }
 
+  // liveStep is the step an Antigravity session says it is on: the text of
+  // the first in_progress entry of its step list (agy's update_steps, an ACP
+  // plan, session.todos), "" when there is none. A Claude session's page
+  // keeps its plain words, so it gets "" whatever its list holds.
+  function liveStep(todos, isAgy) {
+    if (!isAgy) return "";
+    const now = (todos || []).find((t) => t && t.status === "in_progress" && String(t.text || "").trim());
+    return now ? String(now.text).trim() : "";
+  }
+
   // liveLine is what the end of the conversation says while a turn runs and
-  // nothing else there says so: "Thinking…" while the model's thoughts
-  // stream in, else "Working…" (waiting on the model, or between steps).
-  // "" when the last block is a run still going: it says "working…" itself.
-  function liveLine(turns, shown) {
+  // nothing else there says so: the session's current step when it named one
+  // (liveStep), else "Thinking…" while the model's thoughts stream in, else
+  // "Working…" (waiting on the model, or between steps). "" when the last
+  // block is a run still going: it says so itself (workOut).
+  function liveLine(turns, shown, step) {
     const last = shown[shown.length - 1];
     if (last && last.kind === "work" && last.status === "running") return "";
+    if (step) return step;
     const turn = [...(turns || [])].reverse().find((t) => t.info.role !== "note");
     const parts = turn && turn.info.role === "assistant" ? turn.parts : [];
     const tail = parts[parts.length - 1];
     return tail && tail.type === "reasoning" ? "Thinking…" : "Working…";
   }
 
-  const api = { rel, threadRoots, busMessage, outcome, step, summarize, blocks, liveLine };
+  // workOut is what a run of tool calls says at the end of its line: its
+  // outcome once done, and while it runs the current step (liveStep) or
+  // "working…".
+  function workOut(b, step) {
+    if (b.status !== "running") return b.outcome;
+    return step || "working…";
+  }
+
+  const api = { rel, threadRoots, busMessage, outcome, step, summarize, blocks, liveStep, liveLine, workOut };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadWork = api;
 })(typeof window !== "undefined" ? window : this);

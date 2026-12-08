@@ -209,10 +209,26 @@ export const LONG_COMMAND_RULE = `## Long commands (ccmux)
 - You have no timer. Never promise to "check back in N minutes"; say what the person can ask you instead.
 - Give every ssh or network command a timeout (\`timeout 60 ssh ...\`, \`-o ConnectTimeout=10\`, \`-o ServerAliveInterval=15 -o ServerAliveCountMax=3\`).`;
 
+// PROGRESS_RULE is said to every Antigravity session beside LONG_COMMAND_RULE.
+// A Gemini turn thinks, calls tools and writes its message text only at the
+// end, so the thread page showed tool cards and "Working…" and then one
+// message, where Claude writes short lines as it goes. The person's
+// CLAUDE.md ("No preamble", "Do not narrate which files you opened") was
+// read by agy as "stay quiet mid-turn"; Claude reads it as about answers.
+// Worded the way an agy session said it follows best (2026-12-08).
+export const PROGRESS_RULE = `## Progress lines (ccmux)
+
+- During multi-step work, write short visible progress lines in message text (not only in thoughts) alongside your tool calls: (1) with your first tool call, one short sentence saying what you are checking or doing; (2) whenever you find the cause or finish one phase and start the next, one short sentence stating the finding and the next step.
+- Keep each line under 15 words, plain words, no file-by-file narration. 'No preamble' in CLAUDE.md applies to final answers, not to these brief in-progress lines.`;
+
+// STANDING_RULES is ccmux's own block at the end of every Antigravity
+// session's prompt, brief or not: one block, so the two rules stay together.
+export const STANDING_RULES = `${LONG_COMMAND_RULE}\n\n${PROGRESS_RULE}`;
+
 // buildSystemPromptAppend combines ccmux's session brief with CLAUDE.md and
 // the repo's shared MEMORY.md so Antigravity follows the same repo rules and
 // Claude-curated memory as Claude sessions, and ends with ccmux's standing
-// rule on long commands.
+// rules (STANDING_RULES: long commands, progress lines).
 export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
   const parts = [];
   const agentsMd = cwd ? readIfPresent(fs, join(cwd, "AGENTS.md")).trim() : "";
@@ -239,6 +255,6 @@ export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
     if (mem) addSection("Project Memory (MEMORY.md)", mem);
   }
   if (brief && brief.trim()) parts.push(brief.trim());
-  parts.push(LONG_COMMAND_RULE);
+  parts.push(STANDING_RULES);
   return parts.join("\n\n---\n\n");
 }
