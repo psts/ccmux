@@ -121,6 +121,32 @@
     return out.map(({ closed, ...b }) => (b.type === "table" ? tableOf(b.lines) : b));
   }
 
+  const copyIcon = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>';
+  const doneIcon = '<svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12 10 17 19 7"></polyline></svg>';
+
+  // copyCode puts a code block's text on the clipboard and says so on its
+  // button. The clipboard API is missing on a plain-http lens (the tailnet
+  // name), so it falls back to a hidden textarea and execCommand there.
+  async function copyCode(doc, text, btn) {
+    let ok = false;
+    try {
+      if (root.navigator && root.navigator.clipboard && root.isSecureContext) { await root.navigator.clipboard.writeText(text); ok = true; }
+    } catch (e) { ok = false; }
+    if (!ok) {
+      const t = doc.createElement("textarea");
+      t.value = text; t.setAttribute("readonly", ""); t.style.position = "fixed"; t.style.opacity = "0";
+      doc.body.appendChild(t); t.select();
+      try { ok = doc.execCommand("copy"); } catch (e) { ok = false; }
+      t.remove();
+    }
+    btn.innerHTML = ok ? doneIcon : copyIcon;
+    btn.title = ok ? "Copied" : "Couldn't copy; select the text by hand";
+    btn.classList.toggle("copied", ok);
+    btn.classList.toggle("failed", !ok);
+    clearTimeout(btn._reset);
+    btn._reset = setTimeout(() => { btn.innerHTML = copyIcon; btn.title = "Copy"; btn.classList.remove("copied", "failed"); }, 1500);
+  }
+
   // render draws the blocks into parent with doc's createElement.
   function render(doc, parent, text) {
     const el = (tag, cls, t) => { const e = doc.createElement(tag); if (cls) e.className = cls; if (t != null) e.textContent = t; return e; };
@@ -137,7 +163,13 @@
       p: (b) => { const p = el("p", "md-p"); b.lines.forEach((l, i) => { if (i) p.appendChild(el("br")); inline(p, l); }); return p; },
       h: (b) => inline(el("div", "md-h md-h" + Math.min(b.level, 3)), b.spans),
       li: (b) => { const li = el("div", "md-li"); li.style.marginLeft = b.depth * 16 + "px"; li.appendChild(el("span", "md-mark", b.marker)); li.appendChild(inline(el("span", "md-item"), b.spans)); return li; },
-      code: (b) => { const pre = el("pre", "md-code"); if (b.lang) pre.dataset.lang = b.lang; pre.appendChild(el("code", "", b.text)); return pre; },
+      code: (b) => {
+        const pre = el("pre", "md-code"); if (b.lang) pre.dataset.lang = b.lang; pre.appendChild(el("code", "", b.text));
+        const btn = el("button", "md-copy"); btn.type = "button"; btn.title = "Copy"; btn.setAttribute("aria-label", "Copy"); btn.innerHTML = copyIcon; // a fixed icon, no data in it
+        btn.onclick = () => copyCode(doc, b.text, btn);
+        const box = el("div", "md-code-box"); box.appendChild(pre); box.appendChild(btn);
+        return box;
+      },
       table: (b) => {
         const row = (tag, list) => { const tr = el("tr"); list.forEach((c, i) => { const td = inline(el(tag), c); if (b.align[i]) td.style.textAlign = b.align[i]; tr.appendChild(td); }); return tr; };
         const table = el("table", "md-table");

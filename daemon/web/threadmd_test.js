@@ -58,18 +58,36 @@ test("a blank line ends a paragraph; a code fence still open is the code so far"
 
 // A document that only records what was made of it.
 function fakeDoc() {
-  const node = (tag) => ({ tag, children: [], style: {}, dataset: {}, appendChild(c) { this.children.push(c); return c; } });
+  const node = (tag) => ({ tag, children: [], style: {}, dataset: {}, attrs: {}, appendChild(c) { this.children.push(c); return c; }, setAttribute(k, v) { this.attrs[k] = v; } });
   return { createElement: node, createTextNode: (text) => ({ tag: "#text", textContent: text, children: [] }) };
 }
 
 test("drawing sets text as text and gives a link its guards", () => {
   const box = md.render(fakeDoc(), { children: [], appendChild(c) { this.children.push(c); } }, "See [the docs](https://x.dev) for `<script>`.\n\n```\n<b>raw</b>\n```");
-  const [p, pre] = box.children;
+  const [p, codeBox] = box.children;
+  const [pre, btn] = codeBox.children;
   assert.deepEqual(p.children.map((c) => c.tag), ["#text", "a", "#text", "code", "#text"]);
   const a = p.children[1];
   assert.deepEqual([a.href, a.target, a.rel, a.textContent], ["https://x.dev", "_blank", "noopener noreferrer", "the docs"]);
   assert.equal(p.children[3].textContent, "<script>");
   assert.equal(pre.children[0].textContent, "<b>raw</b>");
+  assert.deepEqual([codeBox.className, pre.className, btn.tag, btn.className, btn.type], ["md-code-box", "md-code", "button", "md-copy", "button"]);
+});
+
+test("a code block's copy button copies its text, by execCommand where the clipboard API is missing", async () => {
+  const doc = fakeDoc();
+  let copied = null;
+  doc.body = { appendChild(t) { t.remove = () => {}; t.select = () => { copied = t.value; }; } };
+  doc.execCommand = (c) => c === "copy";
+  const box = md.render(doc, { children: [], appendChild(c) { this.children.push(c); } }, "```sh\nscripts/run.sh 200\n```");
+  const btn = box.children[0].children[1];
+  const classes = new Set();
+  btn.classList = { toggle: (c, on) => (on ? classes.add(c) : classes.delete(c)), remove: () => {} };
+  await btn.onclick();
+  clearTimeout(btn._reset);
+  assert.equal(copied, "scripts/run.sh 200");
+  assert.ok(classes.has("copied"));
+  assert.equal(btn.title, "Copied");
 });
 
 test("a table has its header, its columns' alignment and its cells' own markup", () => {

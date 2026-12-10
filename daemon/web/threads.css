@@ -295,6 +295,12 @@ a:hover { color: var(--blue-d); }
 .md :not(pre) > code { background: var(--soft); border-radius: 4px; padding: 1px 4px; }
 /* Dark links are soft white like the text, so an underline says "link". */
 :root[data-theme="dark"] .md a { text-decoration: underline; text-underline-offset: 2px; }
+.md-code-box { position: relative; margin: 6px 0 10px; }
+.md-code-box > .md-code { margin: 0; padding-right: 40px; }
+.md-copy { position: absolute; top: 6px; right: 6px; display: flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--soft); border-radius: 6px; background: var(--code-bg); color: var(--muted); cursor: pointer; opacity: .7; }
+.md-copy:hover, .md-copy:focus-visible { opacity: 1; color: inherit; }
+.md-copy.copied { opacity: 1; color: #2E9E5B; }
+.md-copy.failed { opacity: 1; color: #C2453A; }
 .md-code { margin: 6px 0 10px; padding: 10px 12px; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--soft); overflow-x: auto; white-space: pre; line-height: 1.55; }
 .md-table-wrap { margin: 6px 0 10px; overflow-x: auto; }
 .md-table { border-collapse: collapse; font-size: 13.5px; line-height: 1.45; }
