@@ -194,7 +194,16 @@
     return line;
   }
 
-  const draw = { user, claude, work, note, shell, bus, divider, live, error: (b) => el("div", "b-error", b.text) };
+  // more is the line above a long conversation drawn in part
+  // (threadwindow.js): how much is not drawn, and a button that draws more.
+  function more(b, ctx) {
+    const button = el("button", "b-more-btn", "Show earlier");
+    button.type = "button";
+    button.onclick = () => ctx.showEarlier();
+    return add(el("div", "b-more"), el("span", "", b.text), button);
+  }
+
+  const draw = { user, claude, work, note, shell, bus, divider, live, more, error: (b) => el("div", "b-error", b.text) };
 
   // block draws one block; sig is all of it that the drawing depends on, so
   // the page redraws a block only when its sig changed.

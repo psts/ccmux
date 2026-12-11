@@ -9,7 +9,7 @@
   const R = window.ccmuxRoute, Model = window.ccmuxThreadModel, Stream = window.ccmuxThreadStream, Gauge = window.ccmuxThreadGauge;
   const Work = window.ccmuxThreadWork, View = window.ccmuxThreadView, Img = window.ccmuxThreadImage, Attach = window.ccmuxThreadAttach, Team = window.ccmuxThreadTeam;
   const Pending = window.ccmuxThreadPending, Cmds = window.ccmuxThreadCmds, Advisor = window.ccmuxThreadAdvisor;
-  const EarlierView = window.ccmuxThreadEarlier;
+  const EarlierView = window.ccmuxThreadEarlier, Win = window.ccmuxThreadWindow;
   const storage = () => { try { return window.localStorage; } catch (_) { return null; } }; // blocked: nothing kept
   const $ = (id) => document.getElementById(id);
   const show = (id, on) => $(id).classList.toggle("hidden", !on);
@@ -19,6 +19,7 @@
     sel: R.parseThread(location.search), // what is on screen: a session, a draft, or nothing
     stream: Stream.fresh(), sock: null, retry: window.ccmuxRetry.backoff(), feedRetry: window.ccmuxRetry.backoff(),
     drawn: new Map(), drawnFor: "", cardsSig: "", pinned: true, open: new Set(), dirty: false, jump: false,
+    win: Win.fresh(), // how much of a long conversation is drawn (threadwindow.js)
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
     draftSDK: "claude", draftModel: "", draftAdvisor: "", sdks: [], picked: "", later: new Set(), awaitBoot: null, restarted: false,
@@ -282,6 +283,7 @@
     $("cards").textContent = ""; // drawCards draws nothing for a new conversation's no cards
     S.cardsSig = "";
     S.open.clear();
+    S.win = Win.fresh();
     Object.assign(S, { error: "", restarted: false, awaitBoot: null, picked: "", menu: false, detail: null, said: "" });
     closeSock();
     if (sel.kind === "session") openSock();
@@ -650,6 +652,7 @@
       retry: retryPending,
       drop: dropPending,
       edit: S.sel.kind === "session" && !Past.on() && !isAgy ? (b) => Edit.edit(S.sel.id, b) : null,
+      showEarlier,
       step: Past.on() ? "" : Work.liveStep(S.stream.todos, isAgy), // what an Antigravity turn says it is on
     };
   };
@@ -671,19 +674,16 @@
   // drawStream draws the blocks that changed, in place: a long conversation
   // is not rebuilt for every word that streams in.
   function drawStream() {
-    const ws = workspace();
     const ctx = viewCtx();
     const follow = S.pinned || S.jump;
     S.jump = false;
-    const past = Past.turns(); // an earlier conversation read from disk, in place of this one
-    const toBlocks = (turns) => Work.blocks(turns, roots(), ws ? Model.repoName(ws) : "");
-    const said = past ? toBlocks(past)
-      : earlierBlocks(toBlocks).concat(toBlocks(S.stream.turns), Pending.blocks(settlePending(), R.threadHref(S.sel)));
-    const blocks = said.concat(liveBlock(past, said, ctx.step));
-    const box = $("blocks");
     // What every block is drawn with (whose words, which session's images,
     // which of its conversations, whether Edit is offered) changed: draw anew.
     const drawnKey = ctx.who + "|" + ctx.sessionId + "|" + Past.key() + "|" + (ctx.edit ? 1 : 0);
+    const past = Past.turns(); // an earlier conversation read from disk, in place of this one
+    const said = saidBlocks(past, drawnKey);
+    const blocks = said.concat(liveBlock(past, said, ctx.step));
+    const box = $("blocks");
     if (S.drawnFor !== drawnKey) {
       S.drawnFor = drawnKey;
       S.drawn.clear();
@@ -713,6 +713,52 @@
     $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
       : S.sel.kind === "draft" ? "Nothing here yet. Your first message starts the session." : "No messages yet.";
     if (follow) pinToEnd();
+  }
+
+  // saidBlocks is the conversation on screen as blocks: of a long one only
+  // its newest turns, under a "Show earlier" block (threadwindow.js); the
+  // ones its clean starts left only once it is known to be drawn whole.
+  function saidBlocks(past, drawnKey) {
+    const ws = workspace();
+    const toBlocks = (turns) => Work.blocks(turns, roots(), ws ? Model.repoName(ws) : "");
+    const turns = past || S.stream.turns;
+    const placed = Win.place(S.win, drawnKey, turns);
+    S.win = placed.win;
+    const more = Win.more(placed.at);
+    const known = turns.length || S.stream.boot; // before its snapshot a conversation's length is not known
+    const head = more ? [more] : past || !known ? [] : earlierBlocks(toBlocks);
+    const shown = toBlocks(placed.at ? turns.slice(placed.at) : turns);
+    return past ? head.concat(shown) : head.concat(shown, Pending.blocks(settlePending(), R.threadHref(S.sel)));
+  }
+
+  // showEarlier draws more of a long conversation above what is on screen,
+  // and keeps the reader where they were: the first block they see stays
+  // where it was. The browser's own scroll anchoring moves things too while
+  // blocks off screen are still guessed at (content-visibility), so the
+  // block is measured, not the conversation's height; with no block to
+  // measure, the end stays as far below.
+  function showEarlier() {
+    const box = $("stream");
+    const below = box.scrollHeight - box.scrollTop;
+    const mark = topBlock(box);
+    const was = mark && mark.getBoundingClientRect().top;
+    S.win = Win.grow(S.win, Past.turns() || S.stream.turns);
+    Object.assign(S, { pinned: false, jump: false });
+    drawStream();
+    if (mark && mark.isConnected) box.scrollTop += mark.getBoundingClientRect().top - was;
+    else box.scrollTop = box.scrollHeight - below;
+  }
+
+  // topBlock is the first drawn block the reader sees in box, past the
+  // "Show earlier" line (which is drawn anew); null when there is no
+  // layout to ask (no browser) or nothing is in view.
+  function topBlock(box) {
+    if (!box.getBoundingClientRect) return null;
+    const top = box.getBoundingClientRect().top;
+    for (const el of $("blocks").children) {
+      if (!el.classList.contains("b-more") && el.getBoundingClientRect().bottom > top) return el;
+    }
+    return null;
   }
 
   // liveBlock is the "Thinking…" or "Working…" line (or the step an
