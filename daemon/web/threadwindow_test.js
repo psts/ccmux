@@ -39,19 +39,19 @@ test("a cut never splits a run of tool calls: the blocks after it are the tail o
 });
 
 test("a long run of tool calls is cut where Claude spoke, not only at a prompt", () => {
-  const turns = [user("u0"), ...Array.from({ length: 400 }, (_, i) => (i % 10 === 9 ? said("s" + i) : tool("x" + i)))];
+  const turns = [user("u0"), ...Array.from({ length: 2 * Win.PARTS }, (_, i) => (i % 10 === 9 ? said("s" + i) : tool("x" + i)))];
   const { at } = Win.place(Win.fresh("k"), "k", turns);
   assert.ok(at > 0 && turns[at].info.id.startsWith("s"), "cut at Claude's words, not back at the only prompt");
-  assert.ok(turns.length - at >= Win.STEP);
+  assert.ok(turns.length - at >= Win.PARTS, "at least the budget is drawn");
 });
 
 test("a conversation with nowhere to cut is drawn whole", () => {
-  const turns = [user("u0"), ...Array.from({ length: 300 }, (_, i) => tool("x" + i))];
+  const turns = [user("u0"), ...Array.from({ length: 2 * Win.PARTS }, (_, i) => tool("x" + i))];
   assert.equal(Win.place(Win.fresh("k"), "k", turns).at, 0);
 });
 
-test("fewer turns than the window draws them all, with no Show earlier", () => {
-  const turns = conversation(Win.STEP - 1);
+test("fewer parts than the window draws them all, with no Show earlier", () => {
+  const turns = conversation(Win.PARTS / 2);
   const { at } = Win.place(Win.fresh("k"), "k", turns);
   assert.equal(at, 0);
   assert.equal(Win.more(at), null);
@@ -60,10 +60,10 @@ test("fewer turns than the window draws them all, with no Show earlier", () => {
 test("the newest turns are drawn first, and each Show earlier adds a step more", () => {
   const turns = Array.from({ length: 1000 }, (_, i) => user("u" + i));
   let { win, at } = Win.place(Win.fresh("k"), "k", turns);
-  assert.equal(at, 1000 - Win.STEP);
-  assert.deepEqual(Win.more(at), { kind: "more", id: "more", text: "850 earlier messages not shown." });
+  assert.equal(at, 1000 - Win.PARTS);
+  assert.deepEqual(Win.more(at), { kind: "more", id: "more", text: `${1000 - Win.PARTS} earlier messages not shown.` });
   win = Win.grow(win, turns);
-  assert.equal(Win.place(win, "k", turns).at, 1000 - 2 * Win.STEP);
+  assert.equal(Win.place(win, "k", turns).at, Math.max(0, 1000 - 2 * Win.PARTS));
   for (let i = 0; i < 10; i++) win = Win.grow(win, turns);
   assert.equal(Win.place(win, "k", turns).at, 0, "grown to the start: all of it");
   assert.equal(win.from, "");
@@ -83,7 +83,7 @@ test("another key (another session, an earlier conversation) starts again from t
   let { win } = Win.place(Win.fresh("a"), "a", turns);
   win = Win.grow(win, turns);
   const other = Win.place(win, "b", turns);
-  assert.equal(other.at, 1000 - Win.STEP);
+  assert.equal(other.at, 1000 - Win.PARTS);
   assert.equal(other.win.key, "b");
 });
 
@@ -91,7 +91,7 @@ test("the empty conversation before a snapshot does not settle on drawing it all
   const empty = Win.place(Win.fresh("k"), "k", []);
   assert.equal(empty.at, 0);
   const turns = Array.from({ length: 1000 }, (_, i) => user("u" + i));
-  assert.equal(Win.place(empty.win, "k", turns).at, 1000 - Win.STEP);
+  assert.equal(Win.place(empty.win, "k", turns).at, 1000 - Win.PARTS);
 });
 
 test("a window whose first turn is gone (a rewind) starts again from the newest turns, never all of it", () => {
@@ -99,5 +99,88 @@ test("a window whose first turn is gone (a rewind) starts again from the newest 
   const { win } = Win.place(Win.fresh("k"), "k", turns);
   const rewound = turns.filter((t) => t.info.id !== win.from);
   const again = Win.place(win, "k", rewound);
-  assert.equal(again.at, rewound.length - Win.STEP);
+  assert.equal(again.at, rewound.length - Win.PARTS);
+});
+
+// --- sized in parts: Claude's turns are small, Antigravity's large ---
+
+// partsFrom is how many parts are drawn from index at to the end.
+const partsFrom = (turns, at) => turns.slice(at).reduce((n, t) => n + Win.size(t), 0);
+
+// claudeShaped is n turns of 1 to 3 parts each, every kind among them.
+function claudeShaped(n, seed = 3) {
+  const out = conversation(n, seed);
+  return out.map((t, i) => (i % 3 === 2 && t.info.role === "assistant" && t.parts.length ? { ...t, parts: [...t.parts, { id: t.info.id + ".x", type: "reasoning", text: "hmm" }] } : t));
+}
+
+// agyTurn is one Antigravity assistant turn: k parts, a run of tool calls
+// and thoughts with a few words among them, ending in words.
+function agyTurn(id, k) {
+  const parts = [];
+  for (let j = 0; j < k - 1; j++) {
+    const pid = `${id}.${j}`;
+    if (j % 7 === 3) parts.push({ id: pid, type: "text", text: "and so" });
+    else if (j % 7 === 5) parts.push({ id: pid, type: "reasoning", text: "hmm" });
+    else parts.push({ id: pid, type: "tool", tool: "Bash", callID: "c" + pid, state: { status: "completed", input: { command: "ls" } } });
+  }
+  parts.push({ id: `${id}.end`, type: "text", text: "done" });
+  return { info: { id, role: "assistant" }, parts };
+}
+
+// agyShaped is n turns, prompts and ~45-part answers, with one answer of
+// 700 parts near the end, as the measured agy session looks.
+function agyShaped(n) {
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (i % 2 === 0) out.push(user("u" + i));
+    else out.push(agyTurn("a" + i, i === n - 21 ? 700 : 30 + (i * 7) % 31));
+  }
+  return out;
+}
+
+for (const [name, make] of [["Claude-shaped", () => claudeShaped(1000)], ["Antigravity-shaped", () => agyShaped(300)]]) {
+  test(`${name}: opens with about the budget, never splits a run, and Show earlier adds about the budget more`, () => {
+    const turns = make();
+    const whole = Work.blocks(turns, "/p", "");
+    let { win, at } = Win.place(Win.fresh("k"), "k", turns);
+    assert.ok(at > 0, "cut");
+    const drawn = partsFrom(turns, at);
+    assert.ok(drawn >= Win.PARTS, `at least the budget: ${drawn}`);
+    assert.ok(drawn < Win.PARTS + 800, `not nearly all of it: ${drawn} of ${partsFrom(turns, 0)}`);
+    const tail = Work.blocks(turns.slice(at), "/p", "");
+    assert.deepEqual(tail, whole.slice(whole.length - tail.length));
+    win = Win.grow(win, turns);
+    const grown = Win.place(win, "k", turns).at;
+    assert.ok(grown < at);
+    const added = partsFrom(turns, grown) - drawn;
+    assert.ok(added >= Win.PARTS || grown === 0, `about the budget more: ${added}`);
+    assert.ok(added < Win.PARTS + 800, `not much more: ${added}`);
+    const tail2 = Work.blocks(turns.slice(grown), "/p", "");
+    assert.deepEqual(tail2, whole.slice(whole.length - tail2.length));
+  });
+}
+
+test("the Antigravity shape draws far fewer turns than a Claude one", () => {
+  const agy = agyShaped(300), claude = claudeShaped(1000);
+  const agyTurns = agy.length - Win.place(Win.fresh("k"), "k", agy).at;
+  const claudeTurns = claude.length - Win.place(Win.fresh("k"), "k", claude).at;
+  assert.ok(agyTurns < 40, `agy: ${agyTurns} turns`);
+  assert.ok(claudeTurns > 150, `claude: ${claudeTurns} turns`);
+});
+
+test("a last turn bigger than the budget is drawn alone, whole", () => {
+  const big = agyTurn("big", Win.PARTS + 341);
+  big.parts.unshift({ id: "big.first", type: "text", text: "on it" }); // it opens with words: a safe cut
+  const turns = [...Array.from({ length: 50 }, (_, i) => user("u" + i)), big];
+  const { at } = Win.place(Win.fresh("k"), "k", turns);
+  assert.equal(at, turns.length - 1, "only the big turn, cut before it");
+  assert.deepEqual(Win.more(at), { kind: "more", id: "more", text: "50 earlier messages not shown." });
+});
+
+test("a big last turn that carries on a run is drawn with where the run began", () => {
+  const big = agyTurn("big", Win.PARTS + 100);
+  big.parts.unshift({ id: "big.first", type: "tool", tool: "Bash", callID: "cfirst", state: { status: "completed", input: { command: "ls" } } });
+  const turns = [user("u0"), said("s1"), user("u2"), tool("x3"), big];
+  const { at } = Win.place(Win.fresh("k"), "k", turns);
+  assert.equal(at, 2, "back to the prompt the run follows");
 });

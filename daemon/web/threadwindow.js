@@ -4,6 +4,11 @@
 // "Show earlier" block above them that adds more. Nothing is dropped from
 // the conversation itself: this is the drawing only.
 //
+// The window is sized in parts (a text, a tool call, a thought), not turns:
+// an Antigravity session puts a whole run of work in one turn (seen: 308
+// turns holding 9,404 parts, one of them 741), so 150 of its turns were
+// nearly all of it, while 150 of Claude's are a few hundred parts.
+//
 // The window is kept as the id of the first turn drawn, not as a count, so
 // turns streaming in at the end never move it: blocks above a reader who
 // scrolled up stay where they are. It starts again from the newest turns
@@ -14,9 +19,22 @@
 (function (root) {
   "use strict";
 
-  // STEP is how many turns are drawn at first, and how many more each
-  // "Show earlier" adds.
-  const STEP = 150;
+  // PARTS is about how many parts are drawn at first, and how many more
+  // each "Show earlier" adds. A cut falls between turns only, at a safe one,
+  // so what is drawn is PARTS or a little more.
+  const PARTS = 400;
+
+  // size is what a turn counts for: its parts, and 1 for a turn with none
+  // (a failure), so it still costs something to draw.
+  const size = (turn) => Math.max(1, (turn.parts || []).length);
+
+  // backBy is the index where the PARTS parts just before index end begin:
+  // walking back from end until they are reached, or to the start.
+  function backBy(turns, end) {
+    let i = Math.min(end, turns.length), sum = 0;
+    while (i > 0 && sum < PARTS) sum += size(turns[--i]);
+    return i;
+  }
 
   // fresh is a window not placed yet: it is placed at the first draw that
   // has turns, so the empty conversation before a snapshot lands does not
@@ -54,30 +72,34 @@
 
   // place says where the drawing of turns starts, for what is drawn under
   // key: { win, at }, win being the window to keep. A window for another
-  // key, or whose first turn is gone, starts again from the newest STEP.
+  // key, or whose first turn is gone, starts again from the newest PARTS
+  // parts. The last turn is always drawn, whole, even when it alone is over
+  // PARTS (a 741-part Antigravity turn): the page cuts between turns only,
+  // and backBy never walks past it.
   function place(win, key, turns) {
     const w = win && win.key === key ? win : fresh(key);
     if (!turns.length) return { win: w, at: 0 };
     if (w.from === "") return { win: w, at: 0 };
     const at = w.from ? turns.findIndex((t) => t.info.id === w.from) : -1;
     if (at >= 0) return { win: w, at };
-    const cut = cutAt(turns, turns.length - STEP);
+    const cut = cutAt(turns, backBy(turns, turns.length));
     return { win: anchor(key, turns, cut), at: cut };
   }
 
-  // grow is the window after "Show earlier": STEP more turns, to a safe cut.
+  // grow is the window after "Show earlier": PARTS more parts, to a safe cut.
   function grow(win, turns) {
     const { win: w, at } = place(win, win ? win.key : "", turns);
-    return anchor(w.key, turns, cutAt(turns, at - STEP));
+    return anchor(w.key, turns, cutAt(turns, backBy(turns, at)));
   }
 
   // more is the block above a cut conversation, or null when all is drawn.
+  // It counts turns, not parts: messages are what a person reads.
   function more(at) {
     if (at <= 0) return null;
     return { kind: "more", id: "more", text: `${at} earlier message${at === 1 ? "" : "s"} not shown.` };
   }
 
-  const api = { STEP, fresh, safe, cutAt, place, grow, more };
+  const api = { PARTS, size, fresh, safe, cutAt, place, grow, more };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadWindow = api;
 })(typeof window !== "undefined" ? window : this);

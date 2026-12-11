@@ -2587,30 +2587,30 @@ test("a repo's menu switches its nightly memory and shows what last night cost",
 
 const prompts = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ info: { id: "u" + (from + i), role: "user" }, parts: [{ id: `u${from + i}.0`, messageID: "u" + (from + i), type: "text", text: "said " + (from + i) }] }));
 
-test("a long conversation draws only its newest turns, and Show earlier adds more above, where the reader stays", async () => {
+test("a long conversation draws only its newest parts, and Show earlier adds more above, where the reader stays", async () => {
   const p = await boot({ sessions: [lead], search: "?s=lead1" });
   const box = p.$("stream"), blocks = p.$("blocks");
   // Each block is 10 high, so what is drawn above moves the end down.
   Object.defineProperty(box, "scrollHeight", { get: () => blocks.children.length * 10 });
   Object.assign(box, { clientHeight: 400, scrollTop: 0 });
   await p.frame(snapshot({ messages: prompts(1000) }));
-  assert.equal(blocks.children.length, 151, "the newest 150 and the line above them");
+  assert.equal(blocks.children.length, 401, "the newest 400 (one part each) and the line above them");
   assert.equal(blocks.children[0].className, "b-more");
-  assert.equal(blocks.children[0].querySelector("span").textContent, "850 earlier messages not shown.");
-  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 850");
-  assert.equal(box.scrollTop, 1510, "it opens at its end");
-  box.scrollTop = 600; // the reader went up, 910 from the end
+  assert.equal(blocks.children[0].querySelector("span").textContent, "600 earlier messages not shown.");
+  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 600");
+  assert.equal(box.scrollTop, 4010, "it opens at its end");
+  box.scrollTop = 3100; // the reader went up, 910 from the end
   box.onscroll();
   const kept = blocks.children[5];
   blocks.children[0].querySelector(".b-more-btn").click();
-  assert.equal(blocks.children.length, 301);
-  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 700");
-  assert.equal(blocks.children[155], kept, "what was drawn stays drawn: nothing is built again");
+  assert.equal(blocks.children.length, 801);
+  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 200");
+  assert.equal(blocks.children[405], kept, "what was drawn stays drawn: nothing is built again");
   assert.equal(box.scrollHeight - box.scrollTop, 910, "the reader is where they were");
   const at = box.scrollTop;
   await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
   await p.frame({ t: "event", seq: 7, data: { type: "message.part.updated", properties: { part: { id: "m1.0", messageID: "m1", type: "text", text: "a new word" } } } });
-  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 700", "a turn streaming in leaves the top as it is");
+  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 200", "a turn streaming in leaves the top as it is");
   assert.equal(box.scrollTop, at, "and the reader where they are");
 });
 
@@ -2618,7 +2618,7 @@ test("a long conversation's left conversations are read and drawn only once it i
   const moved = { ...lead, conversation: "c2", leftConversations: [{ id: "c1", at: Date.now() - 60000 }] };
   const old = snapshot({ messages: prompts(1, 5000).map((t) => ({ ...t, parts: [{ ...t.parts[0], text: "earlier words" }] })) });
   const p = await boot({ sessions: [moved], search: "?s=lead1", routes: [[/^GET \/v1\/sessions\/lead1\/conversations\/c1$/, () => ({ ...old, state: "past" })]] });
-  await p.frame(snapshot({ messages: prompts(200) }));
+  await p.frame(snapshot({ messages: prompts(500) }));
   const read = () => p.book.calls.filter((c) => c.url.includes("/conversations/c1")).length;
   const blocks = p.$("blocks");
   assert.equal(read(), 0, "not read while the current one is cut");
@@ -2636,10 +2636,10 @@ test("another session opens at its own newest turns, not as far up as the last o
   const p = await boot({ sessions: [lead, other], search: "?s=lead1" });
   await p.frame(snapshot({ messages: prompts(1000) }));
   p.$("blocks").children[0].querySelector(".b-more-btn").click();
-  assert.equal(p.$("blocks").children.length, 301);
+  assert.equal(p.$("blocks").children.length, 801);
   p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Other")).click();
   await p.settle();
   await p.frame(snapshot({ messages: prompts(1000, 1000) }));
-  assert.equal(p.$("blocks").children.length, 151, "the newest 150 again");
-  assert.equal(p.$("blocks").children[1].querySelector(".bubble").textContent, "said 1850");
+  assert.equal(p.$("blocks").children.length, 401, "the newest 400 again");
+  assert.equal(p.$("blocks").children[1].querySelector(".bubble").textContent, "said 1600");
 });
