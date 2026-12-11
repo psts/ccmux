@@ -41,6 +41,8 @@ type fakeProc struct {
 	aborts    int
 	did       []string        // the page actions it took, in order
 	gone      map[string]bool // cards no longer pending
+	messages  string          // the conversation a snapshot holds, as JSON ("" for a stand-in)
+	evData    map[int64]string
 }
 
 func newProc(boot string) *fakeProc {
@@ -86,6 +88,9 @@ func (p *fakeProc) Snapshot(context.Context) (runner.Snapshot, error) {
 	defer p.mu.Unlock()
 	p.snapshots++
 	body := fmt.Sprintf(`{"boot":%q,"seq":%d,"messages":["upto-%d"]}`, p.boot, p.seq, p.seq)
+	if p.messages != "" {
+		body = fmt.Sprintf(`{"boot":%q,"seq":%d,"busy":true,"messages":%s}`, p.boot, p.seq, p.messages)
+	}
 	return runner.Snapshot{Boot: p.boot, Seq: p.seq, Body: json.RawMessage(body)}, nil
 }
 
@@ -107,6 +112,13 @@ func (p *fakeProc) next(boot string, after int64) (out []int64, wait chan struct
 
 var errStreamOver = errors.New("over")
 
+func (p *fakeProc) dataOf(n int64) (string, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	d, ok := p.evData[n]
+	return d, ok
+}
+
 func (p *fakeProc) Events(ctx context.Context, boot string, after int64, fn func(runner.Event) error) error {
 	p.mu.Lock()
 	oldest := p.seq + 1
@@ -127,7 +139,11 @@ func (p *fakeProc) Events(ctx context.Context, boot string, after int64, fn func
 			if n == p.unread {
 				return errors.New("bufio.Scanner: token too long")
 			}
-			if err := fn(runner.Event{Seq: n, Data: json.RawMessage(fmt.Sprintf(`{"type":"e","properties":{"n":%d}}`, n))}); err != nil {
+			data := fmt.Sprintf(`{"type":"e","properties":{"n":%d}}`, n)
+			if d, ok := p.dataOf(n); ok {
+				data = d
+			}
+			if err := fn(runner.Event{Seq: n, Data: json.RawMessage(data)}); err != nil {
 				return err
 			}
 			after = n

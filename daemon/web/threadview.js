@@ -195,12 +195,16 @@
   }
 
   // more is the line above a long conversation drawn in part
-  // (threadwindow.js): how much is not drawn, and a button that draws more.
+  // (threadolder.js, threadwindow.js): how much is not drawn, and a button
+  // that draws more; while more is being read, only that it is.
   function more(b, ctx) {
+    const line = add(el("div", "b-more"), el("span", "", b.text));
+    line.dataset.state = b.state || "idle";
+    if (b.state === "loading") return line;
     const button = el("button", "b-more-btn", "Show earlier");
     button.type = "button";
     button.onclick = () => ctx.showEarlier();
-    return add(el("div", "b-more"), el("span", "", b.text), button);
+    return add(line, button);
   }
 
   const draw = { user, claude, work, note, shell, bus, divider, live, more, error: (b) => el("div", "b-error", b.text) };

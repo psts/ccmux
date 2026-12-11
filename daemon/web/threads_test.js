@@ -171,6 +171,7 @@ async function boot(opts = {}) {
     // A phone: the list and the view are two screens (threads.css, threadphone.js).
     ...(opts.phone ? { matchMedia: (q) => ({ matches: q === "(max-width: 900px)", addEventListener() {} }) } : {}),
     ...(opts.push ? pushBrowser(book).globals : {}),
+    ...(opts.globals || {}), // a case's own browser parts (an IntersectionObserver)
   };
   ctx.window = ctx;
   vm.createContext(ctx);
@@ -233,7 +234,7 @@ test("a repo with no lead opens as a draft, and its first message makes the lead
     ["/v1/sessions/lead1/prompt", { text: "What landed since yesterday?", sender: "Pat", images: [] }],
   ]);
   assert.equal(p.book.pushed.pop(), "/threads.html?s=lead1");
-  assert.match(p.stream().url, /\/v1\/sessions\/lead1\/ws\?boot=&after=0$/);
+  assert.match(p.stream().url, /\/v1\/sessions\/lead1\/ws\?boot=&after=0&tail=400$/);
   assert.equal(p.$("input").value, "", "sent, so the composer is empty");
 });
 
@@ -354,7 +355,7 @@ test("the conversation draws from a snapshot and its events, and a hole in the n
   const first = p.stream();
   await p.frame({ t: "event", seq: 9, data: { type: "message.part.updated", properties: { part: { id: "m1.1", messageID: "m1", type: "text", text: "after a hole" } } } });
   assert.equal(first.closed, true);
-  assert.match(p.stream().url, /ws\?boot=&after=0$/, "no place is claimed, so the daemon sends the conversation whole");
+  assert.match(p.stream().url, /ws\?boot=&after=0&tail=400$/, "no place is claimed, so the daemon sends the conversation whole");
   assert.equal(p.$("blocks").textContent.includes("after a hole"), false, "nothing past the hole was drawn");
 });
 
@@ -446,7 +447,7 @@ test("the wait over, the page asks for the events after the last one it has", as
   await p.frame({ t: "event", seq: 6, data: { type: "session.idle", properties: {} } });
   p.stream().onclose();
   p.book.timers.pop().fn();
-  assert.match(p.stream().url, /ws\?boot=b1&after=6$/);
+  assert.match(p.stream().url, /ws\?boot=b1&after=6&tail=400$/);
 });
 
 test("each conversation keeps its own unsent text: it leaves with the conversation and comes back with it", async () => {
@@ -2583,30 +2584,59 @@ test("a repo's menu switches its nightly memory and shows what last night cost",
   assert.equal(p.$("error-bar").textContent, "Nightly memory for app was not switched: db gone");
 });
 
-// --- a long conversation is drawn in part (threadwindow.js) ---
+// --- a long conversation comes cut, and the turns above are read as the reader scrolls up (threadolder.js) ---
 
 const prompts = (n, from = 0) => Array.from({ length: n }, (_, i) => ({ info: { id: "u" + (from + i), role: "user" }, parts: [{ id: `u${from + i}.0`, messageID: "u" + (from + i), type: "text", text: "said " + (from + i) }] }));
+const tail = (n, from, earlier) => snapshot({ messages: prompts(n, from), earlier });
+const before = (n, from, earlier, over = {}) => ({ t: "before", boot: "b1", seq: 5, data: { messages: prompts(n, from), earlier }, ...over });
+const beforeRoute = (answer) => [/^GET \/v1\/sessions\/lead1\/messages\/before\?/, answer];
 
-test("a long conversation draws only its newest parts, and Show earlier adds more above, where the reader stays", async () => {
-  const p = await boot({ sessions: [lead], search: "?s=lead1" });
+// observing is a browser's IntersectionObserver as the page uses it: what
+// is watched, and in() says the watched line came into view.
+function observing() {
+  const io = { watched: null, made: 0 };
+  io.IntersectionObserver = function (fn, opts) {
+    io.made++;
+    io.opts = opts;
+    this.observe = (el) => { io.watched = el; io.fn = fn; };
+    this.unobserve = (el) => { if (io.watched === el) io.watched = null; };
+  };
+  io.in = () => io.fn([{ isIntersecting: true, target: io.watched }]);
+  return io;
+}
+
+// tall makes every drawn block 10 high, so what is drawn above moves the end down.
+function tall(p) {
   const box = p.$("stream"), blocks = p.$("blocks");
-  // Each block is 10 high, so what is drawn above moves the end down.
   Object.defineProperty(box, "scrollHeight", { get: () => blocks.children.length * 10 });
   Object.assign(box, { clientHeight: 400, scrollTop: 0 });
-  await p.frame(snapshot({ messages: prompts(1000) }));
-  assert.equal(blocks.children.length, 401, "the newest 400 (one part each) and the line above them");
-  assert.equal(blocks.children[0].className, "b-more");
+  return { box, blocks };
+}
+
+test("a long session opens with its tail, and the line at the top reads the turns above, where the reader stays", async () => {
+  const io = observing();
+  const p = await boot({ sessions: [lead], search: "?s=lead1", globals: io, routes: [beforeRoute(() => before(400, 200, 200))] });
+  const { box, blocks } = tall(p);
+  assert.match(p.stream().url, /&tail=400$/, "it asks for the tail");
+  await p.frame(tail(400, 600, 600));
+  assert.equal(blocks.children.length, 401, "the tail and the line above it");
   assert.equal(blocks.children[0].querySelector("span").textContent, "600 earlier messages not shown.");
   assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 600");
   assert.equal(box.scrollTop, 4010, "it opens at its end");
+  assert.equal(io.watched, blocks.children[0], "the line is watched");
   box.scrollTop = 3100; // the reader went up, 910 from the end
   box.onscroll();
   const kept = blocks.children[5];
-  blocks.children[0].querySelector(".b-more-btn").click();
+  io.in();
+  await p.settle();
+  const reads = p.book.calls.filter((c) => c.url.includes("/messages/before"));
+  assert.deepEqual(reads.map((c) => c.url), ["/v1/sessions/lead1/messages/before?turn=u600&parts=400"]);
   assert.equal(blocks.children.length, 801);
+  assert.equal(blocks.children[0].querySelector("span").textContent, "200 earlier messages not shown.");
   assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 200");
   assert.equal(blocks.children[405], kept, "what was drawn stays drawn: nothing is built again");
   assert.equal(box.scrollHeight - box.scrollTop, 910, "the reader is where they were");
+  assert.equal(io.watched, blocks.children[0], "the new line is watched, so a page still short reads on");
   const at = box.scrollTop;
   await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
   await p.frame({ t: "event", seq: 7, data: { type: "message.part.updated", properties: { part: { id: "m1.0", messageID: "m1", type: "text", text: "a new word" } } } });
@@ -2614,32 +2644,80 @@ test("a long conversation draws only its newest parts, and Show earlier adds mor
   assert.equal(box.scrollTop, at, "and the reader where they are");
 });
 
-test("a long conversation's left conversations are read and drawn only once it is drawn whole", async () => {
+test("one read at a time, \"Loading earlier…\" while it runs, and a failed one offers Show earlier again", async () => {
+  let answer = null, release;
+  const p = await boot({ sessions: [lead], search: "?s=lead1", routes: [beforeRoute(() => new Promise((r) => { release = () => r(answer); }))] });
+  await p.frame(tail(3, 10, 10));
+  const line = () => p.$("blocks").children[0];
+  line().querySelector(".b-more-btn").click();
+  await p.settle();
+  assert.equal(line().querySelector("span").textContent, "Loading earlier…");
+  assert.equal(line().querySelector(".b-more-btn"), null, "no button while it runs");
+  answer = { fail: 500, error: "runner gone" };
+  release();
+  await p.settle();
+  assert.equal(p.book.calls.filter((c) => c.url.includes("/messages/before")).length, 1);
+  assert.equal(line().querySelector("span").textContent, "Earlier messages could not be read (runner gone).");
+  answer = before(10, 0, 0);
+  line().querySelector(".b-more-btn").click();
+  await p.settle();
+  release();
+  await p.settle();
+  assert.equal(p.$("blocks").children.length, 13, "all of it, and no line");
+  assert.equal(p.$("blocks").children[0].querySelector(".bubble").textContent, "said 0");
+});
+
+test("a read from another runner process, or above a turn that is gone, is dropped for a fresh snapshot", async () => {
+  for (const answer of [before(3, 7, 7, { boot: "b2" }), { fail: 409, error: "that turn is not in the conversation; read it again" }]) {
+    const p = await boot({ sessions: [lead], search: "?s=lead1", routes: [beforeRoute(() => answer)] });
+    await p.frame(tail(3, 10, 10));
+    const dialled = p.book.sockets.length;
+    p.$("blocks").children[0].querySelector(".b-more-btn").click();
+    await p.settle();
+    assert.equal(p.book.sockets.length, dialled + 1, "dialled again");
+    assert.match(p.stream().url, /ws\?boot=&after=0&tail=400$/, "for a snapshot");
+    assert.equal(p.$("blocks").children.length, 4, "nothing put in front");
+  }
+});
+
+test("a read that lands after another session was picked is dropped", async () => {
+  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
+  let release;
+  const p = await boot({ sessions: [lead, other], search: "?s=lead1", routes: [beforeRoute(() => new Promise((r) => { release = () => r(before(3, 7, 7)); }))] });
+  await p.frame(tail(3, 10, 10));
+  p.$("blocks").children[0].querySelector(".b-more-btn").click();
+  await p.settle();
+  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Other")).click();
+  await p.settle();
+  await p.frame(tail(2, 50, 5));
+  release();
+  await p.settle();
+  assert.deepEqual(p.$("blocks").children.slice(1).map((b) => b.querySelector(".bubble").textContent), ["said 50", "said 51"]);
+  assert.equal(p.$("blocks").children[0].querySelector("span").textContent, "5 earlier messages not shown.", "the new session's line, not held up by the old read");
+});
+
+test("a page that dials again on the same runner says which turn it holds first", async () => {
+  const p = await boot({ sessions: [lead], search: "?s=lead1" });
+  await p.frame(tail(3, 10, 10));
+  p.stream().onclose();
+  p.book.timers.pop().fn();
+  assert.match(p.stream().url, /ws\?boot=b1&after=5&tail=400&from=u10$/);
+});
+
+test("a long conversation's left conversations are read and drawn only once it is read whole", async () => {
   const moved = { ...lead, conversation: "c2", leftConversations: [{ id: "c1", at: Date.now() - 60000 }] };
   const old = snapshot({ messages: prompts(1, 5000).map((t) => ({ ...t, parts: [{ ...t.parts[0], text: "earlier words" }] })) });
-  const p = await boot({ sessions: [moved], search: "?s=lead1", routes: [[/^GET \/v1\/sessions\/lead1\/conversations\/c1$/, () => ({ ...old, state: "past" })]] });
-  await p.frame(snapshot({ messages: prompts(500) }));
+  const p = await boot({ sessions: [moved], search: "?s=lead1", routes: [[/^GET \/v1\/sessions\/lead1\/conversations\/c1$/, () => ({ ...old, state: "past" })], beforeRoute(() => before(300, 0, 0))] });
+  await p.frame(tail(200, 300, 300));
   const read = () => p.book.calls.filter((c) => c.url.includes("/conversations/c1")).length;
   const blocks = p.$("blocks");
   assert.equal(read(), 0, "not read while the current one is cut");
   assert.equal(blocks.querySelector(".b-divider"), null);
   blocks.children[0].querySelector(".b-more-btn").click();
   await p.settle();
+  await p.settle();
   assert.equal(read(), 1);
-  assert.equal(blocks.querySelector(".b-more"), null, "drawn whole: no Show earlier");
+  assert.equal(blocks.querySelector(".b-more"), null, "read whole: no line");
   assert.deepEqual(blocks.children.slice(0, 3).map((b) => b.className), ["b-user", "b-divider", "b-user"]);
   assert.equal(blocks.children[0].querySelector(".bubble").textContent, "earlier words");
-});
-
-test("another session opens at its own newest turns, not as far up as the last one was shown", async () => {
-  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
-  const p = await boot({ sessions: [lead, other], search: "?s=lead1" });
-  await p.frame(snapshot({ messages: prompts(1000) }));
-  p.$("blocks").children[0].querySelector(".b-more-btn").click();
-  assert.equal(p.$("blocks").children.length, 801);
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Other")).click();
-  await p.settle();
-  await p.frame(snapshot({ messages: prompts(1000, 1000) }));
-  assert.equal(p.$("blocks").children.length, 401, "the newest 400 again");
-  assert.equal(p.$("blocks").children[1].querySelector(".bubble").textContent, "said 1600");
 });

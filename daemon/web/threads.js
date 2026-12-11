@@ -9,7 +9,7 @@
   const R = window.ccmuxRoute, Model = window.ccmuxThreadModel, Stream = window.ccmuxThreadStream, Gauge = window.ccmuxThreadGauge;
   const Work = window.ccmuxThreadWork, View = window.ccmuxThreadView, Img = window.ccmuxThreadImage, Attach = window.ccmuxThreadAttach, Team = window.ccmuxThreadTeam;
   const Pending = window.ccmuxThreadPending, Cmds = window.ccmuxThreadCmds, Advisor = window.ccmuxThreadAdvisor;
-  const EarlierView = window.ccmuxThreadEarlier, Win = window.ccmuxThreadWindow;
+  const EarlierView = window.ccmuxThreadEarlier, Win = window.ccmuxThreadWindow, OlderView = window.ccmuxThreadOlder;
   const storage = () => { try { return window.localStorage; } catch (_) { return null; } }; // blocked: nothing kept
   const $ = (id) => document.getElementById(id);
   const show = (id, on) => $(id).classList.toggle("hidden", !on);
@@ -19,7 +19,7 @@
     sel: R.parseThread(location.search), // what is on screen: a session, a draft, or nothing
     stream: Stream.fresh(), sock: null, retry: window.ccmuxRetry.backoff(), feedRetry: window.ccmuxRetry.backoff(),
     drawn: new Map(), drawnFor: "", cardsSig: "", pinned: true, open: new Set(), dirty: false, jump: false,
-    win: Win.fresh(), // how much of a long conversation is drawn (threadwindow.js)
+    win: Win.fresh(), // how much of a long earlier conversation is drawn (threadwindow.js)
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
     draftSDK: "claude", draftModel: "", draftAdvisor: "", sdks: [], picked: "", later: new Set(), awaitBoot: null, restarted: false,
@@ -112,6 +112,7 @@
   // shown above the one it runs now; and the question that offers a clean
   // start when the prompt cache is cold (threadclean.js).
   const Earlier = EarlierView.create({ call, snapshot: (frame) => Stream.fromSnapshot(frame, Date.now()), changed: () => schedule() });
+  const Older = OlderView.create({ call, stream: () => S.stream, sid: () => S.sel.id, parts: Win.PARTS, prepend: prependOlder, redial, changed: () => schedule() });
   const Shell = window.ccmuxThreadShell.create({ call, failed: (text) => { S.error = text; drawAll(); } });
   const Clean = window.ccmuxThreadClean.create({ dialog: () => $("clean-ask"), say: (text) => { $("clean-text").textContent = text; } });
 
@@ -167,7 +168,7 @@
     else if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
     const r = await fetch(path, init);
     const data = r.status === 204 ? {} : await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(data.error || `HTTP ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status });
     return data;
   }
 
@@ -317,9 +318,8 @@
   // the runner process it was reading and the last event it has.
   function openSock() {
     const id = S.sel.id;
-    const at = Stream.cursor(S.stream);
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const sock = new WebSocket(`${proto}://${location.host}/v1/sessions/${encodeURIComponent(id)}/ws?boot=${encodeURIComponent(at.boot)}&after=${at.after}`);
+    const sock = new WebSocket(`${proto}://${location.host}/v1/sessions/${encodeURIComponent(id)}/ws?${Stream.dialQuery(S.stream, Win.PARTS)}`);
     S.sock = sock;
     sock.onopen = () => S.retry.ok();
     sock.onmessage = (ev) => { if (S.sock === sock) onFrame(JSON.parse(ev.data)); };
@@ -334,16 +334,29 @@
     const out = Stream.apply(S.stream, frame, Date.now());
     S.stream = out.state;
     if (out.resync) {
-      // Something was missed: forget the place and dial again for a snapshot.
-      S.stream.boot = "";
-      S.stream.seq = 0;
-      closeSock();
-      openSock();
+      redial(); // something was missed
       return;
     }
     if (out.all) afterSnapshot();
     rememberCommands();
     schedule();
+  }
+
+  // redial forgets the place and dials again for a snapshot.
+  function redial() {
+    S.stream.boot = "";
+    S.stream.seq = 0;
+    closeSock();
+    if (S.sel.kind === "session") openSock();
+  }
+
+  // prependOlder puts a read of earlier turns (threadolder.js) in front of
+  // the conversation and keeps the reader's place; one read from another
+  // runner process than the stream follows is dropped for a fresh snapshot.
+  function prependOlder(st, frame) {
+    keepPlace(() => {
+      if (Stream.prepend(st, frame, Date.now()).resync) redial();
+    });
   }
 
   // rememberCommands keeps the command list the session on screen said, so
@@ -713,38 +726,58 @@
     $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
       : S.sel.kind === "draft" ? "Nothing here yet. Your first message starts the session." : "No messages yet.";
     if (follow) pinToEnd();
+    Older.watch(past ? null : box.querySelector(".b-more"), $("stream"));
   }
 
-  // saidBlocks is the conversation on screen as blocks: of a long one only
-  // its newest turns, under a "Show earlier" block (threadwindow.js); the
-  // ones its clean starts left only once it is known to be drawn whole.
+  // saidBlocks is the conversation on screen as blocks. The session's own is
+  // drawn as far as it was read (the stream sends its newest turns, and
+  // threadolder.js reads the ones above as the reader scrolls up); an
+  // earlier one read whole from disk only its newest turns, under a "Show
+  // earlier" block (threadwindow.js). The conversations its clean starts
+  // left come only once it is known to be read whole.
   function saidBlocks(past, drawnKey) {
     const ws = workspace();
     const toBlocks = (turns) => Work.blocks(turns, roots(), ws ? Model.repoName(ws) : "");
-    const turns = past || S.stream.turns;
-    const placed = Win.place(S.win, drawnKey, turns);
-    S.win = placed.win;
-    const more = Win.more(placed.at);
-    const known = turns.length || S.stream.boot; // before its snapshot a conversation's length is not known
-    const head = more ? [more] : past || !known ? [] : earlierBlocks(toBlocks);
-    const shown = toBlocks(placed.at ? turns.slice(placed.at) : turns);
-    return past ? head.concat(shown) : head.concat(shown, Pending.blocks(settlePending(), R.threadHref(S.sel)));
+    if (past) {
+      const placed = Win.place(S.win, drawnKey, past);
+      S.win = placed.win;
+      const more = Win.more(placed.at);
+      return (more ? [more] : []).concat(toBlocks(placed.at ? past.slice(placed.at) : past));
+    }
+    const more = OlderView.more(S.stream);
+    const known = S.stream.turns.length || S.stream.boot; // before its snapshot a conversation's length is not known
+    const head = more ? [more] : !known ? [] : earlierBlocks(toBlocks);
+    return head.concat(toBlocks(S.stream.turns), Pending.blocks(settlePending(), R.threadHref(S.sel)));
   }
 
-  // showEarlier draws more of a long conversation above what is on screen,
-  // and keeps the reader where they were: the first block they see stays
-  // where it was. The browser's own scroll anchoring moves things too while
-  // blocks off screen are still guessed at (content-visibility), so the
-  // block is measured, not the conversation's height; with no block to
-  // measure, the end stays as far below.
+  // showEarlier draws more of a long conversation above what is on screen:
+  // of an earlier one, more of what was read; of the session's own, a read
+  // of the turns above (which the line at the top starts by itself when it
+  // comes into view).
   function showEarlier() {
+    if (!Past.turns()) { Older.load(); return; }
+    keepPlace(() => {
+      S.win = Win.grow(S.win, Past.turns());
+      S.pinned = false;
+    });
+  }
+
+  // keepPlace draws what change puts above what is on screen and keeps the
+  // reader where they were: the first block they see stays where it was.
+  // The browser's own scroll anchoring moves things too while blocks off
+  // screen are still guessed at (content-visibility), so the block is
+  // measured, not the conversation's height; with no block to measure, the
+  // end stays as far below. A reader at the end stays at the end.
+  function keepPlace(change) {
     const box = $("stream");
     const below = box.scrollHeight - box.scrollTop;
     const mark = topBlock(box);
     const was = mark && mark.getBoundingClientRect().top;
-    S.win = Win.grow(S.win, Past.turns() || S.stream.turns);
-    Object.assign(S, { pinned: false, jump: false });
+    change();
+    S.jump = false;
+    const pinned = S.pinned;
     drawStream();
+    if (pinned) return;
     if (mark && mark.isConnected) box.scrollTop += mark.getBoundingClientRect().top - was;
     else box.scrollTop = box.scrollHeight - below;
   }
@@ -1050,7 +1083,8 @@
   // sendNow shows the message in the conversation at once, empties the
   // composer and leaves the sending to pump. clean is its clean-start key
   // ("" for none); a clean start keeps what is on screen of the
-  // conversation it leaves (leaving), which stays above.
+  // conversation it leaves (leaving), which stays above: as far as it was
+  // read, so a long one's tail and not all of it read again.
   function sendNow(clean) {
     const input = $("input");
     const text = input.value.trim();

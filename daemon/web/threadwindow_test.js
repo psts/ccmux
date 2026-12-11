@@ -184,3 +184,27 @@ test("a big last turn that carries on a run is drawn with where the run began", 
   const { at } = Win.place(Win.fresh("k"), "k", turns);
   assert.equal(at, 2, "back to the prompt the run follows");
 });
+
+// --- the cut the daemon makes (api/sessioncut.go) ---
+
+test("the cut falls where testdata/threadcut.json says, as the daemon's does", () => {
+  const { vectors } = JSON.parse(require("node:fs").readFileSync(require("node:path").join(__dirname, "testdata", "threadcut.json"), "utf8"));
+  assert.ok(vectors.length >= 20);
+  for (const v of vectors) {
+    const end = v.before ? v.turns.findIndex((t) => t.info.id === v.before) : v.turns.length;
+    assert.ok(end >= 0, v.name);
+    assert.equal(Win.tailCut(v.turns.slice(0, end), v.budget), v.cut, v.name);
+  }
+});
+
+test("a cut by tailCut never splits a run of tool calls either", () => {
+  for (const seed of [11, 12, 13]) {
+    const turns = conversation(300, seed);
+    const whole = Work.blocks(turns, "/p", "");
+    for (const budget of [3, 40, 200]) {
+      const cut = Win.tailCut(turns, budget);
+      const tail = Work.blocks(turns.slice(cut), "/p", "");
+      assert.deepEqual(tail, whole.slice(whole.length - tail.length), `seed ${seed}, budget ${budget}`);
+    }
+  }
+});

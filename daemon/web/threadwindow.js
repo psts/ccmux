@@ -1,8 +1,18 @@
-// threadwindow.js: how much of a long conversation the thread page draws.
-// A session with thousands of turns is slow to open and slow to redraw for
-// every streamed word, so the page draws only its newest turns, with a
-// "Show earlier" block above them that adds more. Nothing is dropped from
-// the conversation itself: this is the drawing only.
+// threadwindow.js: where a long conversation is cut, and how much of an
+// earlier one the thread page draws.
+//
+// The cut is the daemon's too: a session's stream sends only the turns
+// that hold its newest parts, cut where tailCut cuts (task #333,
+// api/sessioncut.go), and the page reads the turns above as the reader
+// scrolls up (threadolder.js). testdata/threadcut.json holds conversations
+// and where each must be cut; both sides' tests read it, so keep the two in
+// step.
+//
+// The window is for an earlier conversation read from disk whole
+// (threadpast.js): a session with thousands of turns is slow to draw, so
+// the page draws only its newest turns, with a "Show earlier" block above
+// them that adds more. Nothing is dropped from the conversation itself:
+// this is the drawing only.
 //
 // The window is sized in parts (a text, a tool call, a thought), not turns:
 // an Antigravity session puts a whole run of work in one turn (seen: 308
@@ -28,11 +38,11 @@
   // (a failure), so it still costs something to draw.
   const size = (turn) => Math.max(1, (turn.parts || []).length);
 
-  // backBy is the index where the PARTS parts just before index end begin:
-  // walking back from end until they are reached, or to the start.
-  function backBy(turns, end) {
+  // backBy is the index where the budget parts just before index end
+  // begin: walking back from end until they are reached, or to the start.
+  function backBy(turns, end, budget = PARTS) {
     let i = Math.min(end, turns.length), sum = 0;
-    while (i > 0 && sum < PARTS) sum += size(turns[--i]);
+    while (i > 0 && sum < budget) sum += size(turns[--i]);
     return i;
   }
 
@@ -67,6 +77,10 @@
     return 0;
   }
 
+  // tailCut is where turns are cut to send their newest budget parts: the
+  // daemon's rule (api/sessioncut.go). 0 is all of them.
+  const tailCut = (turns, budget = PARTS) => cutAt(turns, backBy(turns, turns.length, budget));
+
   // anchor is the window that starts at index at: "" for all of it.
   const anchor = (key, turns, at) => ({ key, from: at > 0 ? turns[at].info.id : "" });
 
@@ -99,7 +113,7 @@
     return { kind: "more", id: "more", text: `${at} earlier message${at === 1 ? "" : "s"} not shown.` };
   }
 
-  const api = { PARTS, size, fresh, safe, cutAt, place, grow, more };
+  const api = { PARTS, size, fresh, safe, cutAt, tailCut, place, grow, more };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadWindow = api;
 })(typeof window !== "undefined" ? window : this);

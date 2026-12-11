@@ -132,6 +132,7 @@ func (s *Server) sessionRoutes(mux *http.ServeMux) {
 	// The thread page (sessionstream.go, sessioncards.go).
 	mux.HandleFunc("GET /v1/sessions/{id}/ws", s.streamRunnerSession)
 	mux.HandleFunc("GET /v1/sessions/{id}/messages", s.runnerSessionMessages)
+	mux.HandleFunc("GET /v1/sessions/{id}/messages/before", s.runnerSessionBefore) // sessionbefore.go
 	mux.HandleFunc("GET /v1/sessions/{id}/conversations", s.listPastConversations)
 	mux.HandleFunc("GET /v1/sessions/{id}/conversations/{conv}", s.pastConversation)
 	mux.HandleFunc("POST /v1/sessions/{id}/cards/{card}", s.answerRunnerCard)

@@ -146,3 +146,54 @@ test("the predicted next prompt is offered only between turns, with nothing type
   assert.equal(s.suggestion, "", "the person's prompt spends it");
   assert.equal(st.offer(st.fresh(), ""), "");
 });
+
+// --- a conversation that comes cut (task #333) ---
+
+const turn = (id, text = "said") => ({ info: { id, role: "user" }, parts: [{ id: id + ".0", messageID: id, type: "text", text }] });
+const part = (seq, id, text, old) => ({ ...ev(seq, "message.part.updated", { part: { id: id + ".0", messageID: id, type: "text", text } }), ...(old ? { old: true } : {}) });
+const cut = () => st.fromSnapshot(snapshot({ messages: [turn("u5"), turn("u6")], earlier: 5 }), 0);
+
+test("a cut snapshot says how many turns are above it, and the page says where it stands when it dials", () => {
+  const s = cut();
+  assert.equal(s.earlier, 5);
+  assert.equal(st.dialQuery(s, 400), "boot=b1&after=10&tail=400&from=u5");
+  assert.equal(st.dialQuery(st.fromSnapshot(snapshot(), 0), 400), "boot=b1&after=10&tail=400", "whole: no from");
+  assert.equal(st.dialQuery(st.fresh(), 400), "boot=&after=0&tail=400");
+});
+
+test("an old event for a turn the page has not read is skipped, never added at the end", () => {
+  let s = cut();
+  s = st.apply(s, part(11, "u2", "changed", true), 0).state;
+  assert.deepEqual(s.turns.map((t) => t.info.id), ["u5", "u6"]);
+  assert.equal(s.seq, 11, "but counted");
+  s = st.apply(s, part(12, "u5", "changed", true), 0).state;
+  assert.equal(s.turns[0].parts[0].text, "changed", "one it holds is folded in");
+  s = st.apply(s, part(13, "n1", "new"), 0).state;
+  assert.deepEqual(s.turns.map((t) => t.info.id), ["u5", "u6", "n1"], "a new turn is not old");
+});
+
+test("a read of earlier turns goes in front, with the old events that came after what it was read from", () => {
+  let s = cut();
+  s.reading = true;
+  s = st.apply(s, part(11, "u4", "in the read already", true), 0).state;
+  s = st.apply(s, part(12, "u3", "in the read too", true), 0).state;
+  s = st.apply(s, part(13, "u4", "after the read", true), 0).state;
+  s = st.apply(s, part(14, "u1", "still above", true), 0).state;
+  assert.equal(s.held.length, 4);
+  const out = st.prepend(s, { t: "before", boot: "b1", seq: 12, data: { messages: [turn("u3"), turn("u4", "in the read already")], earlier: 3 } }, 0);
+  assert.deepEqual(out, { all: true });
+  assert.deepEqual(s.turns.map((t) => t.info.id), ["u3", "u4", "u5", "u6"]);
+  assert.equal(s.turns[0].parts[0].text, "said", "12 is in the read: not folded in again");
+  assert.equal(s.turns[1].parts[0].text, "after the read", "13 is newer than the read: folded in");
+  assert.equal(s.earlier, 3);
+  assert.deepEqual([s.reading, s.held], [false, []]);
+  assert.equal(s.turns.filter((t) => t.info.id === "u1").length, 0, "one still above stays out");
+});
+
+test("a read from another runner process is not taken", () => {
+  const s = cut();
+  s.reading = true;
+  assert.deepEqual(st.prepend(s, { t: "before", boot: "b2", seq: 3, data: { messages: [turn("u4")], earlier: 0 } }, 0), { resync: true });
+  assert.deepEqual(s.turns.map((t) => t.info.id), ["u5", "u6"]);
+  assert.equal(s.reading, false);
+});
