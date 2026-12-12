@@ -64,7 +64,7 @@ test("the newest turns are drawn first, and each Show earlier adds a step more",
   assert.deepEqual(Win.more(at), { kind: "more", id: "more", text: `${1000 - Win.PARTS} earlier messages not shown.` });
   win = Win.grow(win, turns);
   assert.equal(Win.place(win, "k", turns).at, Math.max(0, 1000 - 2 * Win.PARTS));
-  for (let i = 0; i < 10; i++) win = Win.grow(win, turns);
+  for (let i = 0; i < Math.ceil(1000 / Win.PARTS); i++) win = Win.grow(win, turns);
   assert.equal(Win.place(win, "k", turns).at, 0, "grown to the start: all of it");
   assert.equal(win.from, "");
 });
