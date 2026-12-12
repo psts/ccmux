@@ -32,7 +32,7 @@
   // PARTS is about how many parts are drawn at first, and how many more
   // each "Show earlier" adds. A cut falls between turns only, at a safe one,
   // so what is drawn is PARTS or a little more.
-  const PARTS = 400;
+  const PARTS = 100;
 
   // size is what a turn counts for: its parts, and 1 for a turn with none
   // (a failure), so it still costs something to draw.

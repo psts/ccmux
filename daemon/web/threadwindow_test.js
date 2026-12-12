@@ -164,8 +164,8 @@ test("the Antigravity shape draws far fewer turns than a Claude one", () => {
   const agy = agyShaped(300), claude = claudeShaped(1000);
   const agyTurns = agy.length - Win.place(Win.fresh("k"), "k", agy).at;
   const claudeTurns = claude.length - Win.place(Win.fresh("k"), "k", claude).at;
-  assert.ok(agyTurns < 40, `agy: ${agyTurns} turns`);
-  assert.ok(claudeTurns > 150, `claude: ${claudeTurns} turns`);
+  assert.ok(agyTurns < Win.PARTS / 10, `agy: ${agyTurns} turns`);
+  assert.ok(claudeTurns > Win.PARTS * 0.35, `claude: ${claudeTurns} turns`);
 });
 
 test("a last turn bigger than the budget is drawn alone, whole", () => {

@@ -234,7 +234,7 @@ test("a repo with no lead opens as a draft, and its first message makes the lead
     ["/v1/sessions/lead1/prompt", { text: "What landed since yesterday?", sender: "Pat", images: [] }],
   ]);
   assert.equal(p.book.pushed.pop(), "/threads.html?s=lead1");
-  assert.match(p.stream().url, /\/v1\/sessions\/lead1\/ws\?boot=&after=0&tail=400$/);
+  assert.match(p.stream().url, /\/v1\/sessions\/lead1\/ws\?boot=&after=0&tail=100$/);
   assert.equal(p.$("input").value, "", "sent, so the composer is empty");
 });
 
@@ -355,7 +355,7 @@ test("the conversation draws from a snapshot and its events, and a hole in the n
   const first = p.stream();
   await p.frame({ t: "event", seq: 9, data: { type: "message.part.updated", properties: { part: { id: "m1.1", messageID: "m1", type: "text", text: "after a hole" } } } });
   assert.equal(first.closed, true);
-  assert.match(p.stream().url, /ws\?boot=&after=0&tail=400$/, "no place is claimed, so the daemon sends the conversation whole");
+  assert.match(p.stream().url, /ws\?boot=&after=0&tail=100$/, "no place is claimed, so the daemon sends the conversation whole");
   assert.equal(p.$("blocks").textContent.includes("after a hole"), false, "nothing past the hole was drawn");
 });
 
@@ -447,7 +447,7 @@ test("the wait over, the page asks for the events after the last one it has", as
   await p.frame({ t: "event", seq: 6, data: { type: "session.idle", properties: {} } });
   p.stream().onclose();
   p.book.timers.pop().fn();
-  assert.match(p.stream().url, /ws\?boot=b1&after=6&tail=400$/);
+  assert.match(p.stream().url, /ws\?boot=b1&after=6&tail=100$/);
 });
 
 test("each conversation keeps its own unsent text: it leaves with the conversation and comes back with it", async () => {
@@ -2615,32 +2615,32 @@ function tall(p) {
 
 test("a long session opens with its tail, and the line at the top reads the turns above, where the reader stays", async () => {
   const io = observing();
-  const p = await boot({ sessions: [lead], search: "?s=lead1", globals: io, routes: [beforeRoute(() => before(400, 200, 200))] });
+  const p = await boot({ sessions: [lead], search: "?s=lead1", globals: io, routes: [beforeRoute(() => before(100, 500, 500))] });
   const { box, blocks } = tall(p);
-  assert.match(p.stream().url, /&tail=400$/, "it asks for the tail");
-  await p.frame(tail(400, 600, 600));
-  assert.equal(blocks.children.length, 401, "the tail and the line above it");
+  assert.match(p.stream().url, /&tail=100$/, "it asks for the tail");
+  await p.frame(tail(100, 600, 600));
+  assert.equal(blocks.children.length, 101, "the tail and the line above it");
   assert.equal(blocks.children[0].querySelector("span").textContent, "600 earlier messages not shown.");
   assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 600");
-  assert.equal(box.scrollTop, 4010, "it opens at its end");
+  assert.equal(box.scrollTop, 1010, "it opens at its end");
   assert.equal(io.watched, blocks.children[0], "the line is watched");
-  box.scrollTop = 3100; // the reader went up, 910 from the end
+  box.scrollTop = 100; // the reader went up, 910 from the end
   box.onscroll();
   const kept = blocks.children[5];
   io.in();
   await p.settle();
   const reads = p.book.calls.filter((c) => c.url.includes("/messages/before"));
-  assert.deepEqual(reads.map((c) => c.url), ["/v1/sessions/lead1/messages/before?turn=u600&parts=400"]);
-  assert.equal(blocks.children.length, 801);
-  assert.equal(blocks.children[0].querySelector("span").textContent, "200 earlier messages not shown.");
-  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 200");
-  assert.equal(blocks.children[405], kept, "what was drawn stays drawn: nothing is built again");
+  assert.deepEqual(reads.map((c) => c.url), ["/v1/sessions/lead1/messages/before?turn=u600&parts=100"]);
+  assert.equal(blocks.children.length, 201);
+  assert.equal(blocks.children[0].querySelector("span").textContent, "500 earlier messages not shown.");
+  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 500");
+  assert.equal(blocks.children[105], kept, "what was drawn stays drawn: nothing is built again");
   assert.equal(box.scrollHeight - box.scrollTop, 910, "the reader is where they were");
   assert.equal(io.watched, blocks.children[0], "the new line is watched, so a page still short reads on");
   const at = box.scrollTop;
   await p.frame({ t: "event", seq: 6, data: { type: "message.updated", properties: { info: { id: "m1", role: "assistant" } } } });
   await p.frame({ t: "event", seq: 7, data: { type: "message.part.updated", properties: { part: { id: "m1.0", messageID: "m1", type: "text", text: "a new word" } } } });
-  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 200", "a turn streaming in leaves the top as it is");
+  assert.equal(blocks.children[1].querySelector(".bubble").textContent, "said 500", "a turn streaming in leaves the top as it is");
   assert.equal(box.scrollTop, at, "and the reader where they are");
 });
 
@@ -2675,7 +2675,7 @@ test("a read from another runner process, or above a turn that is gone, is dropp
     p.$("blocks").children[0].querySelector(".b-more-btn").click();
     await p.settle();
     assert.equal(p.book.sockets.length, dialled + 1, "dialled again");
-    assert.match(p.stream().url, /ws\?boot=&after=0&tail=400$/, "for a snapshot");
+    assert.match(p.stream().url, /ws\?boot=&after=0&tail=100$/, "for a snapshot");
     assert.equal(p.$("blocks").children.length, 4, "nothing put in front");
   }
 });
@@ -2701,7 +2701,7 @@ test("a page that dials again on the same runner says which turn it holds first"
   await p.frame(tail(3, 10, 10));
   p.stream().onclose();
   p.book.timers.pop().fn();
-  assert.match(p.stream().url, /ws\?boot=b1&after=5&tail=400&from=u10$/);
+  assert.match(p.stream().url, /ws\?boot=b1&after=5&tail=100&from=u10$/);
 });
 
 test("a long conversation's left conversations are read and drawn only once it is read whole", async () => {
