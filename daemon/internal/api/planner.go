@@ -89,10 +89,15 @@ func (s *Server) plannerSDK(wsID, sdkName, modelName string) string {
 		return ""
 	}
 	lead, err := s.runnerRows.RunnerLead(wsID)
-	if err != nil || lead == nil || lead.SDKName() != store.SDKAntigravity {
+	if err != nil {
+		log.Printf("todos: the main session of %s was not read, its planner starts on Claude: %v", wsID, err)
+		return ""
+	}
+	if lead == nil || lead.SDKName() != store.SDKAntigravity {
 		return ""
 	}
 	if !s.sdkAvailable(store.SDKAntigravity) {
+		log.Printf("todos: the planner of %s starts on Claude, not on Antigravity as its main session: %v", wsID, errAgyUnavailable)
 		return ""
 	}
 	return store.SDKAntigravity

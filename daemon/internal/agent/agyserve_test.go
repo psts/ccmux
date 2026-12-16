@@ -31,6 +31,15 @@ func TestAgyLoggedIn(t *testing.T) {
 	if AgyLoggedIn(ctx, noBin) {
 		t.Error("expected AgyLoggedIn=false when signed out")
 	}
+	// A check that could not be made is no answer, and is not kept as one.
+	if brokenBin := mk("agy-broken", "kill -9 $$"); !AgyLoggedIn(ctx, brokenBin) {
+		t.Error("a killed check read as signed out")
+	}
+	gone, cancel := context.WithCancel(ctx)
+	cancel()
+	if !AgyLoggedIn(gone, mk("agy-ok2", "exit 0")) {
+		t.Error("a caller that went away read as signed out")
+	}
 	if !AgyLoggedIn(ctx, oldBin) {
 		t.Error("expected AgyLoggedIn=true fallback for older agy without login --status")
 	}

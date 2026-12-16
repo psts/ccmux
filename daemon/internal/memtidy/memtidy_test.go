@@ -78,6 +78,23 @@ func TestDigestAgyKeepsWordsAndToolsNotReasoningOrOutput(t *testing.T) {
 	if _, err := digestAgy(badFile); err == nil {
 		t.Error("expected error on unsupported version 0")
 	}
+	// A walled session can write its own cache file: a link or a huge file
+	// there is refused, not followed or loaded into the daemon.
+	link := filepath.Join(t.TempDir(), "link.transcript.json")
+	if err := os.Symlink(f, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := digestAgy(link); err == nil {
+		t.Error("a link was followed")
+	}
+	huge := filepath.Join(t.TempDir(), "huge.transcript.json")
+	_ = os.WriteFile(huge, nil, 0o644)
+	if err := os.Truncate(huge, 1<<40); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := digestAgy(huge); err == nil || !strings.Contains(err.Error(), "at most") {
+		t.Errorf("a 1 TB file was not refused by its size: %v", err)
+	}
 }
 
 func TestOnceTidiesOpenWalledAndLeftAntigravitySessions(t *testing.T) {

@@ -225,7 +225,7 @@ func (s *Server) checkPartSDK(sdk string) (string, int, error) {
 		return "", http.StatusBadRequest, fmt.Errorf("unknown sdk: %s", sdk)
 	}
 	if !s.sdkAvailable(sdk) {
-		return "", http.StatusConflict, errors.New("Antigravity (agy) is not installed on this host")
+		return "", http.StatusConflict, errAgyUnavailable
 	}
 	return sdk, 0, nil
 }

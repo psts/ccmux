@@ -711,6 +711,16 @@ test("AgyAgent restarts via session/resume with cached transcript and preserves 
   assert.equal(agent2.snapshot().messages[0].parts[0].text, "remember flamingo");
   assert.equal(agent2.snapshot().messages[1].parts[0].text, "Answer!");
 
+  // A restart where nothing is said leaves the cache file alone.
+  const idle = makeResumeAgent(files, makeResumableStub(true), statePath, "conv-r1");
+  await idle.preload();
+  const cachePath = statePath + ".transcript.json";
+  const before = files[cachePath];
+  files[cachePath] = "untouched";
+  await idle.shutdown();
+  assert.equal(files[cachePath], "untouched", "an idle restart must not rewrite the transcript cache");
+  files[cachePath] = before;
+
   // A follow-up prompt appends cleanly and updates the cache.
   agent2.prompt("what was the word?", "m2");
   await new Promise((r) => setTimeout(r, 30));
@@ -908,5 +918,33 @@ test("AgyAgent sets eagerMcpServers for claude-peers, uses real ACP auto mode fo
   });
   assert.deepEqual(autoRes, { outcome: { outcome: "selected", optionId: "allow1" } });
   assert.equal(builder.agent.pendingPermissions().length, 0);
+
+  // A person who switches the builder to another mode is asked from then on.
+  const ask = async (agent, stub) => {
+    const answer = stub.triggerRequest("session/request_permission", {
+      toolCall: { toolCallId: "t-x", kind: "execute", title: "git push --force", rawInput: { CommandLine: "git push --force" } },
+      options: [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }],
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const cards = agent.pendingPermissions();
+    for (const c of cards) agent.replyPermission(c.id, "once");
+    await answer;
+    return cards.length;
+  };
+  for (const mode of ["default", "plan", "acceptEdits"]) {
+    await builder.agent.setMode(mode);
+    assert.equal(await ask(builder.agent, builder.stub), 1, `a builder in ${mode} must ask`);
+  }
+  await builder.agent.setMode("auto");
+  assert.equal(await ask(builder.agent, builder.stub), 0, "back in auto it goes on by itself");
   await builder.agent.shutdown();
+
+  // A fenced session that is no builder: agy runs in "default" and asks about
+  // everything, so auto is the runner's to answer.
+  const fenced = mk(["--permission-mode", "auto", "--keep-out-files", "/elsewhere"], ["default", "accept-edits", "auto", "plan"]);
+  await fenced.agent.preload();
+  assert.equal(await ask(fenced.agent, fenced.stub), 0, "a fenced session in auto must not ask");
+  await fenced.agent.setMode("default");
+  assert.equal(await ask(fenced.agent, fenced.stub), 1);
+  await fenced.agent.shutdown();
 });

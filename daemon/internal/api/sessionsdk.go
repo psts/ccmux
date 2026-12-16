@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"ccmux.dev/ccmuxd/internal/agent"
@@ -27,6 +28,9 @@ type SDKCatalog interface {
 // SetSDKCatalog wires host SDK availability for /v1/sdks and SDK validation.
 func (s *Server) SetSDKCatalog(c SDKCatalog) { s.sdks = c }
 
+// errAgyUnavailable covers both reasons sdkAvailable says no to Antigravity.
+var errAgyUnavailable = errors.New("Antigravity (agy) is not installed on this host, or not signed in: run `agy login` there")
+
 func (s *Server) sdkAvailable(sdk string) bool {
 	if store.NormalizeSDK(sdk) == store.SDKClaude {
 		return true
@@ -40,7 +44,7 @@ func (s *Server) sdkTaken(w http.ResponseWriter, sdk string) bool {
 		return false
 	}
 	if !s.sdkAvailable(sdk) {
-		writeError(w, http.StatusConflict, "Antigravity (agy) is not installed on this host")
+		writeError(w, http.StatusConflict, errAgyUnavailable.Error())
 		return false
 	}
 	return true

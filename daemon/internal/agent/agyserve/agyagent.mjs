@@ -91,14 +91,15 @@ export class AgyAgent {
     this.rewound = false;
     this.rewinding = false;
     this.shells = 0;
-    this.autoApprove = !!o.autoApprove;
-    this.acceptEditsMode = o.permissionMode === "acceptEdits";
     this.availableModes = [];
     this.defaultEffort = "";
     this.canFork = false;
     this.limitCheckedAt = 0;
+    this.limitFailure = "";
+    this.savedTranscript = "";
     this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
     this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
+    this.answerFor(o.permissionMode);
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
     this.paneToken = deps.env.CCMUX_PANE_TOKEN || "";
@@ -143,6 +144,15 @@ export class AgyAgent {
     }
   }
 
+  // answerFor sets which permission requests the runner answers itself in
+  // mode. A builder has nobody to ask, and a fenced session runs agy in its
+  // "default" mode, which asks about everything: in auto both are answered
+  // here, after the fence. In any other mode a person is asked.
+  answerFor(mode) {
+    this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence);
+    this.acceptEditsMode = mode === "acceptEdits";
+  }
+
   transcriptPath() {
     return this.o.state ? `${this.o.state}.transcript.json` : "";
   }
@@ -151,9 +161,14 @@ export class AgyAgent {
     const path = this.transcriptPath();
     if (!path || !this.acpSessionId || !this.transcript.turns.length) return;
     try {
+      const text = JSON.stringify(this.transcript.serialize(this.acpSessionId));
+      // Nothing said since: the nightly memory tidy-up takes a newer file
+      // for a conversation that went on, so a restart must not touch it.
+      if (text === this.savedTranscript) return;
       const tmp = path + ".tmp";
-      this.sdk.writeFile(tmp, JSON.stringify(this.transcript.serialize(this.acpSessionId)));
+      this.sdk.writeFile(tmp, text);
       this.sdk.rename(tmp, path);
+      this.savedTranscript = text;
     } catch (err) {
       this.log("! transcript cache: " + (err && err.message ? err.message : String(err)));
     }
@@ -172,7 +187,9 @@ export class AgyAgent {
       return false;
     }
     try {
-      return this.transcript.restore(JSON.parse(text), acpSessionId);
+      const restored = this.transcript.restore(JSON.parse(text), acpSessionId);
+      if (restored) this.savedTranscript = text;
+      return restored;
     } catch (err) {
       this.log(`! transcript cache ${path} is not valid JSON: ${err.message}`);
       return false;
@@ -523,11 +540,21 @@ export class AgyAgent {
     const now = this.now();
     if (this.limitCheckedAt && now - this.limitCheckedAt < this.limitMinIntervalMs) return;
     this.limitCheckedAt = now;
-    fetchUsageLimit({ agyBin: this.o.agy || "agy", model: this.info.model || this.o.model || "", execFile: this.sdk.execFile })
+    fetchUsageLimit({ agyBin: this.o.agy || "agy", model: this.info.model || this.o.model || "", execFile: this.sdk.execFile, log: (line) => this.sayLimitFailure(line) })
       .then((limit) => {
-        if (!this.stopping && limit !== undefined) this.learn({ limit });
+        if (this.stopping || limit === undefined) return;
+        this.limitFailure = "";
+        this.learn({ limit });
       })
-      .catch(() => {});
+      .catch((err) => this.sayLimitFailure(err.message));
+  }
+
+  // sayLimitFailure logs why the quota is unknown, once while the reason
+  // stays the same: it is asked again after every turn.
+  sayLimitFailure(why) {
+    if (this.stopping || this.limitFailure === why) return;
+    this.limitFailure = why;
+    this.log(`! agy usage: ${why}; the limit shown stays as it was`);
   }
 
   async onAcpRequest(method, params) {
@@ -1034,9 +1061,9 @@ export class AgyAgent {
     if (!this.turns) throw refusal("only a session runner switches its mode");
     if (!MODES.includes(mode)) throw refusal(`not a mode to switch to: ${mode}`);
     await this.ensureReady();
-    this.acceptEditsMode = mode === "acceptEdits";
     const acpMode = this.hasFence && (mode === "acceptEdits" || mode === "auto") ? "default" : ccmuxToAcpMode(mode, this.availableModes);
     await this.acp.setMode(this.acpSessionId, acpMode);
+    this.answerFor(mode);
     this.learn({ permissionMode: mode });
   }
 

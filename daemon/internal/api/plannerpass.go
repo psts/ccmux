@@ -98,6 +98,7 @@ func (s *Server) replacePlanner(key string, line []store.Todo) {
 		log.Printf("todos: %s's last planner's model was not read, the new one starts on the default: %v", name, err)
 	}
 	if store.NormalizeSDK(sdkName) == store.SDKAntigravity && !s.sdkAvailable(store.SDKAntigravity) {
+		log.Printf("todos: %s's new planner starts on Claude, the last one ran Antigravity (%s): %v", name, modelName, errAgyUnavailable)
 		modelName, sdkName = "", ""
 	}
 	planner, made, err := s.ensurePlanner(ws, key, modelName, sdkName)

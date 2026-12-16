@@ -3,9 +3,11 @@ package memtidy
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"ccmux.dev/ccmuxd/internal/store"
 )
@@ -62,7 +64,7 @@ func agyTranscriptPaths(sessionsDir string, r store.RunnerSession) []string {
 // Antigravity text plus one short line per tool call, leaving out reasoning
 // and tool results.
 func digestAgy(path string) (string, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readCache(path)
 	if err != nil {
 		return "", err
 	}
@@ -78,6 +80,29 @@ func digestAgy(path string) (string, error) {
 		writeAgyTurn(&b, t)
 	}
 	return headTail(b.String(), convHead, convTail), nil
+}
+
+// maxCache is the largest transcript cache that is read: the file is read
+// whole, in the daemon.
+const maxCache = 64 << 20
+
+// readCache reads a cache file. A walled session can write its own, so it
+// is not followed if it is a link, and not read if it is too big or no
+// plain file.
+func readCache(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() || fi.Size() > maxCache {
+		return nil, fmt.Errorf("not a plain file of at most %d MB", maxCache>>20)
+	}
+	return io.ReadAll(io.LimitReader(f, maxCache))
 }
 
 func writeAgyTurn(b *strings.Builder, t agyTurn) {

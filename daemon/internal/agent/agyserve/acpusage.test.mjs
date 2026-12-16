@@ -62,8 +62,9 @@ test("usageLimitFromJSON marks rejected when remaining_fraction is 0 and prefers
   assert.equal(limit.resetsAt, Date.parse("2026-12-16T22:00:00Z"));
 });
 
-test("usageLimitFromJSON ignores malformed JSON and missing remaining_fraction", () => {
-  assert.equal(usageLimitFromJSON("not json", "gemini-4-neon"), null);
+test("usageLimitFromJSON ignores a bucket without remaining_fraction, and throws on an answer with no quota", () => {
+  assert.throws(() => usageLimitFromJSON("not json", "gemini-4-neon"));
+  assert.throws(() => usageLimitFromJSON({ status: "ERROR" }, "gemini-4-neon"), /no quota/);
   assert.equal(usageLimitFromJSON({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ window: "5h" }] }] } } }, "gemini-4-neon"), null);
 });
 
@@ -82,4 +83,8 @@ test("fetchUsageLimit runs agy usage --json and returns undefined on failure", a
     execFile: async () => { throw new Error("boom"); },
   });
   assert.equal(fail, undefined);
+  const said = [];
+  const unreadable = await fetchUsageLimit({ execFile: async () => "Not signed in.", log: (line) => said.push(line) });
+  assert.equal(unreadable, undefined, "an unreadable answer must not read as plenty left");
+  assert.equal(said.length, 1);
 });

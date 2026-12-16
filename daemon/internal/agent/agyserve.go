@@ -5,6 +5,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -214,34 +215,49 @@ var (
 
 const agyLoginTTL = 2 * time.Minute
 
+// AgyLoggedIn's answer is the whole host's, so a check that could not be
+// made (a timeout, a binary being replaced) is logged and never kept: the
+// last known answer stands, and with none agy counts as signed in, since
+// starting it says what is wrong. A caller that goes away ends nothing.
 func AgyLoggedIn(ctx context.Context, agyBin string) bool {
 	if agyBin == "" {
 		return false
 	}
 	agyLoginMu.Lock()
-	if agyLoginBin == agyBin && time.Since(agyLoginAt) < agyLoginTTL {
-		ok := agyLoginOK
-		agyLoginMu.Unlock()
+	known, ok, at := agyLoginBin == agyBin, agyLoginOK, agyLoginAt
+	agyLoginMu.Unlock()
+	if known && time.Since(at) < agyLoginTTL {
 		return ok
 	}
-	agyLoginMu.Unlock()
-
-	ok := probeAgyLogin(ctx, agyBin)
+	now, err := probeAgyLogin(context.WithoutCancel(ctx), agyBin)
+	if err != nil {
+		log.Printf("agy login --status could not be checked: %v", err)
+		return !known || ok
+	}
 	agyLoginMu.Lock()
-	agyLoginBin, agyLoginOK, agyLoginAt = agyBin, ok, time.Now()
+	agyLoginBin, agyLoginOK, agyLoginAt = agyBin, now, time.Now()
 	agyLoginMu.Unlock()
-	return ok
+	return now
 }
 
-func probeAgyLogin(ctx context.Context, agyBin string) bool {
+// probeAgyLogin asks agy: exit 0 is signed in, exit 1 is not (its --help).
+// Anything else is an error, not an answer.
+func probeAgyLogin(ctx context.Context, agyBin string) (bool, error) {
 	c, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	out, err := exec.CommandContext(c, agyBin, "login", "--status").CombinedOutput()
 	if err == nil {
-		return true
+		return true, nil
 	}
 	low := strings.ToLower(string(out))
-	return strings.Contains(low, "unknown command") || strings.Contains(low, "flag provided but not defined")
+	if strings.Contains(low, "unknown command") || strings.Contains(low, "flag provided but not defined") {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
 }
 
 func runAgyServe(ctx context.Context, root string, args ...string) ([]byte, error) {

@@ -54,16 +54,12 @@ function limitFromBucket(bucket) {
 
 // usageLimitFromJSON parses `agy usage --json` stdout for the given active model
 // and returns the tightest active warning/rejection, or null when far from limit.
+// Output without the quota in it throws: that is not "plenty left".
 export function usageLimitFromJSON(raw, model = "") {
-  let doc;
-  try {
-    doc = typeof raw === "string" ? JSON.parse(raw) : raw;
-  } catch {
-    return null;
-  }
+  const doc = typeof raw === "string" ? JSON.parse(raw) : raw;
   const groups = doc?.command?.data?.groups;
   const group = pickGroup(groups, model);
-  if (!group || !Array.isArray(group.buckets)) return null;
+  if (!group || !Array.isArray(group.buckets)) throw new Error("no quota in its answer");
   let worst = null;
   for (const b of group.buckets) {
     const cand = limitFromBucket(b);
@@ -76,14 +72,15 @@ export function usageLimitFromJSON(raw, model = "") {
 }
 
 // fetchUsageLimit runs `<agyBin> usage --json` via execFileAsync and returns
-// the parsed limit object, or undefined if the command fails (so callers can
-// keep any existing limit instead of clearing it on a transient error).
-export async function fetchUsageLimit({ agyBin = "agy", model = "", execFile }) {
+// the parsed limit object, or undefined if the command fails or says nothing
+// readable (so callers keep the limit they have); log gets the reason.
+export async function fetchUsageLimit({ agyBin = "agy", model = "", execFile, log = () => {} }) {
   if (typeof execFile !== "function") return undefined;
   try {
     const stdout = await execFile(agyBin, ["usage", "--json"], { encoding: "utf8", timeout: USAGE_TIMEOUT_MS });
     return usageLimitFromJSON(stdout, model);
-  } catch {
+  } catch (err) {
+    log(err && err.message ? err.message : String(err));
     return undefined;
   }
 }

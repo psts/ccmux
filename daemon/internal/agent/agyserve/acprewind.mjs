@@ -30,13 +30,15 @@ export function findRewindTarget(turns, to) {
   const dropped = list.slice(at).filter((t) => t && t.info && t.info.role === "user").length;
   const hasEarlierUser = list.slice(0, at).some((t) => t && t.info && t.info.role === "user");
   if (!hasEarlierUser) return { dropped, fresh: true, messageId: "" };
-  for (let i = at - 1; i >= 0; i--) {
+  // Only the answer to the prompt just before: going further back would drop
+  // that prompt too, which the person was not told.
+  for (let i = at - 1; i >= 0 && list[i]?.info?.role !== "user"; i--) {
     const t = list[i];
     if (t && t.info && t.info.role === "assistant" && t.info.acpMessageId) {
       return { dropped, fresh: false, messageId: String(t.info.acpMessageId) };
     }
   }
-  return { error: "this conversation has no message markers before that prompt; start over to edit it" };
+  return { error: "the prompt before that one has no message markers to go back to; edit that earlier prompt instead, or start over" };
 }
 
 // seedForkState writes the new conversation's ACP session mapping so the
@@ -45,16 +47,19 @@ export function findRewindTarget(turns, to) {
 // walled sessions reuse one <own>/state.json across conversations.
 export function seedForkState(agent, forkId) {
   if (!agent.o.state || !forkId) return;
+  // saveState throws, agent.persist only logs: a fork nobody can find again
+  // would start the session with nothing remembered.
+  const fs = { writeFile: agent.sdk.writeFile, rename: agent.sdk.rename };
   const openName = `${agent.sid}.state.json`;
   if (basename(agent.o.state) === openName) {
     const nextPath = join(dirname(agent.o.state), `${forkId}.state.json`);
     const next = new RunnerState();
     next.setAcpSession(forkId, forkId, agent.cwd);
-    saveState(nextPath, next, { writeFile: agent.sdk.writeFile, rename: agent.sdk.rename });
+    saveState(nextPath, next, fs);
     return;
   }
   agent.state.setAcpSession(forkId, forkId, agent.cwd);
-  agent.persist();
+  saveState(agent.o.state, agent.state, fs);
 }
 
 // agyRewind previews (dry) or executes a conversation-only rewind on agent.
