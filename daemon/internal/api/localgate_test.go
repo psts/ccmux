@@ -91,6 +91,8 @@ var gatedRoutes = []string{
 	"POST /v1/capabilities/import", "PUT /v1/windows/w1/slots",
 	"GET /v1/workspaces/w1/memory-tidy", "PUT /v1/workspaces/w1/memory-tidy",
 	"GET /v1/llm/accounts/main/key",
+	"GET /v1/workspaces/w1/keys", "POST /v1/workspaces/w1/keys", "GET /v1/workspaces/w1/keys/uses", "GET /v1/windows/w1/keys", "POST /v1/windows/w1/keys",
+	"GET /v1/keys", "POST /v1/keys", "GET /v1/keys/uses", "PATCH /v1/keys/1", "DELETE /v1/keys/1",
 	// Bus routes a session never calls: each hands out a token or a view.
 	"POST /v1/peers/pane-token", "POST /v1/peers/host-token", "PUT /v1/peers/local-groups", "GET /v1/peers/viewer", "GET /v1/peers/messages", "GET /v1/peers",
 	// A route nobody has written yet is gated too.

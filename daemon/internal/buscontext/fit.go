@@ -16,8 +16,10 @@ import (
 // The forms are tried in order and the first that fits is sent; each gives
 // up the least useful thing still left. What each agent does goes first,
 // then the agents' names, then the end of each owns line a step at a time,
-// then the owns lines, then the sessions' names. The reader's rule is in
-// every form. When not even the last one fits it is sent anyway, and the
+// then the owns lines and what each of the reader's keys is for, then the
+// sessions' names. The reader's rule and its keys' names are in every form:
+// list_peers has the keys too, but a session that was never told it has one
+// does not look. When not even the last one fits it is sent anyway, and the
 // carrier cuts a line that only points at list_peers.
 //
 // room is counted in bytes, which is never fewer than the characters a
@@ -28,7 +30,7 @@ func Fit(r Reader, sessions []Session, shared string, agents []Agent, room int) 
 		if len(out) <= room {
 			break
 		}
-		out = sessionsShort(r, sessions, f.owns) + sharedShort(shared) + agentsShort(agents, f.agentNames)
+		out = sessionsShort(r, sessions, f.owns) + keysParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
 	}
 	return out
 }
@@ -48,14 +50,15 @@ const (
 var shorterForms = []struct {
 	owns       int
 	agentNames bool
+	keyNotes   bool
 }{
-	{ownsAll, true},
-	{ownsAll, false},
-	{64, false},
-	{40, false},
-	{24, false},
-	{ownsNone, true},
-	{namesGone, false},
+	{ownsAll, true, true},
+	{ownsAll, false, true},
+	{64, false, true},
+	{40, false, true},
+	{24, false, true},
+	{ownsNone, true, false},
+	{namesGone, false, false},
 }
 
 // The rules of a shortened form. A repo session's leaves out how to report

@@ -46,15 +46,16 @@ func (s *Server) sessionsWithOwns(win manager.WindowInfo) []buscontext.Session {
 // readerOfPane is who a pane's session is: a role agent when its workspace
 // is an agent instance, else a repo session named after its workspace. A
 // pane this daemon does not host (another host's, or none) reads as a repo
-// session named fallback.
+// session named fallback, and is told of no keys.
 func (s *Server) readerOfPane(paneID, fallback string) buscontext.Reader {
 	if paneID != "" {
 		if ws := s.mgr.Workspace(s.mgr.WorkspaceForPane(paneID)); ws != nil {
+			list, can := s.keysToTell(ws)
 			if ws.Agent != "" {
-				return buscontext.Reader{Agent: true}
+				return buscontext.Reader{Agent: true, CanUseKeys: can, Keys: list}
 			}
 			info, _ := s.mgr.RunnerPane(paneID)
-			return buscontext.Reader{Self: repoBusName(ws.Name, ws.RepoPath), Main: s.mainSessionPane(paneID), Planner: info.Planner}
+			return buscontext.Reader{Self: repoBusName(ws.Name, ws.RepoPath), Main: s.mainSessionPane(paneID), Planner: info.Planner, CanUseKeys: can, Keys: list}
 		}
 	}
 	return buscontext.Reader{Self: fallback}

@@ -89,6 +89,9 @@ type Server struct {
 	// routes. todoKeys names the list a folder's items go on.
 	todos    *todos.Book
 	todoKeys *todos.Keys
+	// keys are the API keys sessions may use (keys.go); nil answers 503 on
+	// their routes, and sessions are told of none.
+	keys *keyring
 	// plannerMu serializes Make task and the planners' minute pass
 	// (planner.go): an item going into a line, the planner made for it and
 	// the message sent are one step. plannerDoors is what ends an idle
@@ -476,6 +479,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/tasks/{id}", s.deleteTask)
 	mux.HandleFunc("POST /v1/panes/{id}/tasks", s.paneTasks)
 	s.todoRoutes(mux)
+	s.keyRoutes(mux)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-signal", s.agentSignal)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-ask", s.agentAsk)
 	mux.HandleFunc("POST /v1/panes/{id}/notices", s.paneNotices)

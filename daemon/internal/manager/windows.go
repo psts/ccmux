@@ -259,9 +259,10 @@ func (m *Manager) AssignWorkspace(wsID, windowName string) error {
 }
 
 // pruneWindowIfAbandoned deletes a window that ended up with no members, no
-// open flags and no tasks in its queue — best-effort tidying, so errors are
-// logged, never returned. A window with tasks stays, empty: its Tasks row is
-// the only way to see, cancel or clear them.
+// open flags, no tasks in its queue and no keys — best-effort tidying, so
+// errors are logged, never returned. A window with tasks stays, empty: its
+// Tasks row is the only way to see, cancel or clear them. So does one with
+// keys of its own: moving its last repo out must not lose them.
 func (m *Manager) pruneWindowIfAbandoned(windowID string) {
 	if windowID == "" {
 		return
@@ -270,10 +271,7 @@ func (m *Manager) pruneWindowIfAbandoned(windowID string) {
 	if err != nil || len(opens[windowID]) > 0 {
 		return
 	}
-	if busy, err := m.store.WindowHasTasks(windowID); err != nil || busy {
-		if err != nil {
-			log.Printf("windows: not pruning empty window %s, its task queue is unreadable: %v", windowID, err)
-		}
+	if m.windowHolds(windowID, "task queue", m.store.WindowHasTasks) || m.windowHolds(windowID, "keys", m.store.WindowHasKeys) {
 		return
 	}
 	for _, wid := range members {
@@ -286,6 +284,16 @@ func (m *Manager) pruneWindowIfAbandoned(windowID string) {
 		return
 	}
 	m.invalidateWindows()
+}
+
+// windowHolds reports whether has finds something kept on the window;
+// unreadable counts as yes.
+func (m *Manager) windowHolds(windowID, what string, has func(string) (bool, error)) bool {
+	yes, err := has(windowID)
+	if err != nil {
+		log.Printf("windows: not pruning empty window %s, its %s could not be read: %v", windowID, what, err)
+	}
+	return yes || err != nil
 }
 
 // SeedWindowMembership is AssignWorkspace plus the import marker — the create

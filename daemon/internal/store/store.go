@@ -74,6 +74,8 @@ type Store interface {
 	// WindowHasTasks: the task queue still holds a task of that window
 	// (tasks.go), so tidying must not delete it.
 	WindowHasTasks(windowID string) (bool, error)
+	// WindowHasKeys: the window has keys of its own (keys.go).
+	WindowHasKeys(windowID string) (bool, error)
 	AllWindows() (map[string]string, error) // id → name
 	SetWindowMember(wsID, windowID string) error
 	RemoveWindowMember(wsID string) error
@@ -305,7 +307,7 @@ func Open(path string) (*SQLite, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + sessionsSchema + threadsSchema + capChoicesSchema + todosSchema + jobsSchema + taskNoticesSchema); err != nil {
+	if _, err := db.Exec(schema + sessionsSchema + threadsSchema + capChoicesSchema + todosSchema + jobsSchema + taskNoticesSchema + keysSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}

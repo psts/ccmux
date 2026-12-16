@@ -33,12 +33,23 @@ type Session struct {
 // side.go). A repo's planner (Planner: the session that plans the repo's
 // to-do items and files them as tasks) asks the same way, and never builds.
 // Self is the reader's own session name, marked in the list; "" for an
-// agent.
+// agent. CanUseKeys says the reader has `ccmuxd with-keys` (a ccmux pane
+// on a daemon that keeps keys), and Keys are the ones it may use now.
 type Reader struct {
 	Agent   bool   `json:"agent"`
 	Main    bool   `json:"main,omitempty"`
 	Planner bool   `json:"planner,omitempty"`
 	Self    string `json:"self,omitempty"`
+
+	CanUseKeys bool  `json:"canUseKeys,omitempty"`
+	Keys       []Key `json:"keys,omitempty"`
+}
+
+// Key is one API key the reader may use: what it is called and what it is
+// for. Its value is never here.
+type Key struct {
+	Name string `json:"name"`
+	Note string `json:"note,omitempty"`
 }
 
 // Agent is one base agent as seen from the window: absent (never added
@@ -50,26 +61,26 @@ type Agent struct {
 	State       string `json:"state"`
 }
 
-// Paragraph is the instructions form: sessions first, then the window's
-// shared folder (shared is its path, "" before any agent has started
-// there), then agents. Empty when there is nothing to say, so a caller
+// Paragraph is the instructions form: sessions first, then the reader's
+// keys, then the window's shared folder (shared is its path, "" before any
+// agent has started there), then agents. Empty when there is nothing to say, so a caller
 // outside any window appends nothing.
 func Paragraph(r Reader, sessions []Session, shared string, agents []Agent) string {
-	return sessionsParagraph(r, sessions) + sharedParagraph(shared) + agentsParagraph(agents)
+	return sessionsParagraph(r, sessions) + keysParagraph(r, true) + sharedParagraph(r, shared) + agentsParagraph(agents)
 }
 
 // Section is the list_peers footer: the same lists, tool-shaped.
 func Section(r Reader, sessions []Session, shared string, agents []Agent) string {
-	return sessionsSection(r, sessions) + sharedSection(shared) + agentsSection(agents)
+	return sessionsSection(r, sessions) + keysSection(r) + sharedSection(shared) + agentsSection(agents)
 }
 
-func sharedParagraph(dir string) string {
+func sharedParagraph(r Reader, dir string) string {
 	if dir == "" {
 		return ""
 	}
 	return "\n\nSHARED FOLDER of this window: " + dir + ". Every agent here reads every folder in it and writes only its own: put what another agent in this project needs there, " +
 		"as dated files with frontmatter inside the folder named after you (the shared folder's own README.md has the layout). " +
-		"Its .env is loaded into every agent's environment at its next start: one KEY=VALUE per line, the value taken as-is (surrounding quotes stripped, no shell syntax, nothing runs); an agent's own folder may hold a .env too, and that one wins. Secrets go in .env, never in notes or memory.\n"
+		"Its .env is loaded into every agent's environment at its next start: one KEY=VALUE per line, the value taken as-is (surrounding quotes stripped, no shell syntax, nothing runs); an agent's own folder may hold a .env too, and that one wins. " + secretsRule(r) + "\n"
 }
 
 func sharedSection(dir string) string {

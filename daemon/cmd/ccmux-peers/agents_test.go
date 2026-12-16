@@ -108,6 +108,21 @@ func TestTaskQueueRuleOnlyWhereFilingWorks(t *testing.T) {
 	}
 }
 
+// The keys a session may use reach its instructions by name and note, in a
+// window or not, and nothing is said when there are none.
+func TestKeysReachTheInstructions(t *testing.T) {
+	reader, sessions := `{"self":"app","canUseKeys":true,"keys":[{"name":"STRIPE_KEY","note":"Test mode"}]}`, `[]`
+	srv := sessionsServer(t, &reader, &sessions)
+	a := &app{daemon: newDaemonClient(srv.URL, "t"), id: "p1", paneID: "pane-1"}
+	if got := a.instructions(); !strings.Contains(got, "- STRIPE_KEY: Test mode\n") || !strings.Contains(got, "ccmuxd with-keys NAME") {
+		t.Fatalf("the keys are missing:\n%s", got)
+	}
+	reader = `{"self":"app","canUseKeys":true}`
+	if strings.Contains(a.instructions(), "KEYS") {
+		t.Fatal("keys are spoken of where there are none")
+	}
+}
+
 // The to-do rule is what makes sessions add to their repo's list unasked.
 // It goes to every session with a repo's list behind it: a ccmux pane's
 // own, in a window or not. A role agent has no repo and a Claude outside

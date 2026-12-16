@@ -131,7 +131,7 @@ func TestAPI_Soak_TwoClientsFourPanes(t *testing.T) {
 	for len(want) > 0 {
 		var m wsMsg
 		if err := conn.ReadJSON(&m); err != nil {
-			t.Fatalf("post-soak read (still missing %v): %v", keys(want), err)
+			t.Fatalf("post-soak read (still missing %v): %v", mapKeys(want), err)
 		}
 		if m.T != "output" && m.T != "snapshot" {
 			continue
@@ -148,7 +148,7 @@ func TestAPI_Soak_TwoClientsFourPanes(t *testing.T) {
 	}
 }
 
-func keys(m map[string]bool) []string {
+func mapKeys(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
 		out = append(out, k)

@@ -99,6 +99,7 @@ var paneOwn = map[string]bool{
 	"POST agent-ask":  true,
 	"POST notices":    true,
 	"POST page":       true,
+	"POST keys":       true, // the keys the pane's session may use, values included: the handler checks the token again
 }
 
 // keyParam is the query field a link carries the API token in, and

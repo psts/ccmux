@@ -239,6 +239,7 @@ func runDaemon() {
 	apiSrv.SetSchedules(st, 6*time.Hour)
 	apiSrv.SetTasks(st)
 	apiSrv.SetTodos(st)
+	apiSrv.SetKeys(st)
 	// Each repo's "owns" line for the bus: Haiku's summary of its
 	// CLAUDE.md and README, on the subscription accounts.
 	apiSrv.SetOwns(repoowns.New(st, llmSvc.Complete), st)
