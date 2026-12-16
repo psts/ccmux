@@ -148,7 +148,7 @@ async function boot(opts = {}) {
     book.calls.push({ method, url: String(url), body });
     const hit = routes.find(([re]) => re.test(method + " " + url));
     const out = hit ? await hit[1](body) : {};
-    if (out && out.fail) return { ok: false, status: out.fail, json: async () => ({ error: out.error }) };
+    if (out && out.fail) return { ok: false, status: out.fail, json: async () => ({ error: out.error, code: out.code }) };
     return { ok: true, status: 200, json: async () => out };
   };
   const ctx = {
@@ -2207,6 +2207,244 @@ test("the Settings window has a Keys tab for the ones everywhere, and a group it
   itemNamed(p.$("caps-menu"), "Keys…").click();
   await p.settle();
   assert.deepEqual(p.$("keys-sheet").querySelectorAll(".keys-tabs .seg-opt").map((b) => b.textContent), ["ChartLabs (1)", "Everywhere (1)"]);
+});
+
+// --- Copy and Show, behind a passkey ---
+
+// keeper is the daemon's side of it: locked until a touch, like the real one
+// (api/passkeys.go), over a device that says yes unless told otherwise.
+const SECRET = "made-up-value-5521";
+const buf = (text) => new Uint8Array(Buffer.from(text)).buffer;
+async function keyPage(opts = {}) {
+  const at = { open: false, devices: [{ id: "d1", label: "Mac", createdAt: 1, lastUsedAt: 0 }], origin: "https://d.example.invalid", clipboard: [], device: [], ...opts.at };
+  const locked = { fail: 401, code: "locked", error: "Touch your passkey first." };
+  const touch = async () => { if (at.no) throw Object.assign(new Error("no"), { name: "NotAllowedError" }); return { id: "Y3JlZA", rawId: buf("cred"), type: "public-key", response: { clientDataJSON: buf("c"), authenticatorData: buf("a"), signature: buf("s"), attestationObject: buf("o") } }; };
+  const challenge = { challenge: "AQID", rpId: "d.example.invalid" };
+  const routes = [
+    ...(opts.routes || []),
+    [/^GET \/v1\/passkeys$/, () => at.refused || { login: "pat@example.invalid", origin: at.origin, device: "iPhone", devices: at.devices, msLeft: at.open ? 300000 : 0 }],
+    [/register\/start$/, () => (at.devices.length && !at.open ? locked : { publicKey: { ...challenge, user: { id: "AQ", name: "pat" } } })],
+    [/register\/finish$/, (b) => { at.devices.push({ id: "d" + (at.devices.length + 1), label: b.label, createdAt: 2 }); return {}; }],
+    [/unlock\/start$/, () => (at.devices.length ? { publicKey: challenge } : { fail: 409, code: "no-passkey", error: "none" })],
+    [/unlock\/finish$/, () => { at.open = true; return { msLeft: 300000 }; }],
+    [/passkeys\/lock$/, () => { at.open = false; return {}; }],
+    [/^DELETE \/v1\/passkeys\//, () => { if (!at.open) return locked; at.devices.pop(); return {}; }],
+    [/^POST \/v1\/keys\/\d+\/reveal$/, async () => { if (at.wait) await at.wait; return at.open ? { value: SECRET } : locked; }],
+    ...keyRoutes(opts.keys || twoKeys(), []),
+  ];
+  const p = await boot({ routes, globals: {
+    Date: class extends Date { static now() { return Date.now() + (at.later || 0); } },
+    Uint8Array, atob, btoa, PublicKeyCredential: function () {}, ClipboardItem: at.plain ? undefined : function (parts) { this.parts = parts; },
+    location: { search: "", protocol: "https:", host: "d", href: "", origin: opts.here || "https://d.example.invalid" },
+    navigator: {
+      credentials: { get: (o) => { at.device.push(["get", o.publicKey]); return touch(); }, create: (o) => { at.device.push(["create", o.publicKey]); return touch(); } },
+      clipboard: {
+        write: async ([item]) => { if (at.stiff) throw new Error("not in a press"); at.clipboard.push(await (await item.parts["text/plain"]).text()); },
+        writeText: async (text) => { if (at.stiff) throw new Error("not in a press"); at.clipboard.push(text); },
+      },
+    },
+  } });
+  if (opts.settings) p.$("open-settings").click(); else itemNamed(menuOf(p, "app"), "Keys…").click();
+  await p.settle();
+  const sheet = opts.settings ? p.doc.querySelector(".keys-tab") : p.$("keys-sheet"), ask = p.$("passkey-sheet");
+  const asks = () => !p.$("passkey-overlay").classList.contains("hidden");
+  const tap = async (box, text) => { press(box, text); await p.settle(); };
+  const go = async () => { ask.querySelector(".pk-go").click(); await p.settle(); };
+  const reveals = () => p.book.calls.filter((c) => c.url.endsWith("/reveal")).map((c) => [c.url, c.body.for]);
+  return { p, at, sheet, ask, asks, tap, go, reveals, names: () => sheet.querySelectorAll("button").map((b) => b.textContent), note: () => (sheet.querySelector(".cap-note") || {}).textContent };
+}
+const hide = (p) => { p.doc.visibilityState = "hidden"; p.doc.handlers.visibilitychange(); };
+
+test("Copy asks for a touch, then copies without showing the value, and five minutes need no other", async () => {
+  const k = await keyPage();
+  await k.tap(k.sheet, "Copy");
+  assert.ok(k.asks());
+  assert.match(k.ask.textContent, /Use your passkey to copy STRIPE/);
+  assert.deepEqual([k.reveals(), k.at.clipboard], [[], []], "nothing before the touch");
+  await k.go();
+  assert.ok(!k.asks());
+  assert.deepEqual([k.at.clipboard, k.reveals()], [[SECRET], [["/v1/keys/1/reveal", "copy"]]]);
+  assert.equal(k.note(), "STRIPE is copied.");
+  assert.ok(!k.p.doc.body.textContent.includes(SECRET), "a copy never draws the value");
+  assert.match(k.sheet.querySelector(".pk-chip").textContent, /^Unlocked [45]:\d\d · Lock now$/);
+  await k.tap(k.sheet, "Copy");
+  assert.equal(k.at.device.length, 1, "one touch was enough");
+  assert.equal(k.at.clipboard.length, 2);
+});
+
+test("Show puts the value on screen and drops it: after 30 seconds, on Hide, another tab, a hidden page, closing, and Lock now", async () => {
+  const k = await keyPage({ at: { open: true } });
+  const shown = () => k.p.doc.body.textContent.includes(SECRET);
+  const show = async () => { await k.tap(k.sheet, "Show"); assert.ok(shown()); };
+  await show();
+  k.p.book.timers.filter((t) => t.ms === 30000).pop().fn();
+  assert.ok(!shown(), "30 seconds");
+  const ways = { hide: () => press(k.sheet, "Hide"), level: () => press(k.sheet, "ChartLabs (1)"), log: () => press(k.sheet, "Use log"), hidden: () => hide(k.p) };
+  for (const [name, way] of Object.entries(ways)) {
+    await show();
+    way();
+    assert.ok(!shown(), name);
+    k.p.doc.visibilityState = "visible";
+    await k.tap(k.sheet, "Keys");
+    press(k.sheet, "app (1)");
+  }
+  await show();
+  await k.tap(k.sheet, k.sheet.querySelector(".pk-chip").textContent);
+  assert.ok(!shown(), "Lock now");
+  assert.equal(k.at.open, false);
+  assert.equal(k.sheet.querySelector(".pk-chip"), null);
+  k.at.open = true;
+  k.p.doc.handlers.keydown({ key: "Escape", target: k.p.doc.body, preventDefault() {} });
+  itemNamed(menuOf(k.p, "app"), "Keys…").click();
+  await k.p.settle();
+  await show();
+  k.p.doc.handlers.keydown({ key: "Escape", target: k.p.doc.body, preventDefault() {} });
+  assert.ok(!shown(), "closing");
+});
+
+test("a timer from an earlier Show does not hide a later one early", async () => {
+  const k = await keyPage({ at: { open: true } });
+  await k.tap(k.sheet, "Show");
+  const first = k.p.book.timers.filter((t) => t.ms === 30000).pop();
+  await k.tap(k.sheet, "Hide");
+  await k.tap(k.sheet, "Show");
+  first.fn();
+  assert.ok(k.sheet.textContent.includes(SECRET));
+});
+
+test("a value that comes back to a page out of sight, or to a closed dialog, is dropped", async () => {
+  for (const leave of [(k) => hide(k.p), (k) => k.p.doc.handlers.keydown({ key: "Escape", target: k.p.doc.body, preventDefault() {} })]) {
+    let answer;
+    const k = await keyPage({ at: { open: true, wait: new Promise((r) => { answer = r; }) } });
+    await k.tap(k.sheet, "Show");
+    leave(k);
+    answer();
+    await k.p.settle();
+    assert.equal(k.reveals().length, 1);
+    assert.ok(!k.p.doc.body.textContent.includes(SECRET));
+  }
+});
+
+test("a copy the browser refuses is said, with a button that copies at once", async () => {
+  const k = await keyPage({ at: { open: true, stiff: true } });
+  await k.tap(k.sheet, "Copy");
+  assert.equal(k.note(), undefined, "never says copied of a copy that was not made");
+  assert.match(k.sheet.textContent, /Not copied yet/);
+  assert.ok(!k.sheet.textContent.includes(SECRET));
+  await k.tap(k.sheet, "Copy now");
+  assert.match(k.sheet.querySelector(".cap-error").textContent, /still refuses/);
+  k.at.stiff = false;
+  await k.tap(k.sheet, "Copy now");
+  assert.deepEqual([k.at.clipboard, k.note(), k.reveals().length], [[SECRET], "STRIPE is copied.", 1], "the second press asks the daemon for nothing");
+  assert.ok(!k.names().includes("Copy now"));
+});
+
+test("a lock the daemon never heard of is said on both views, and one it took says nothing", async () => {
+  for (const view of ["Keys", "Use log"]) {
+    for (const down of [true, false]) {
+      const k = await keyPage({ at: { open: true }, routes: down ? [[/passkeys\/lock$/, () => ({ fail: 500, error: "boom" })]] : [] });
+      await k.tap(k.sheet, view);
+      k.sheet.querySelector(".pk-chip").click();
+      await k.p.settle();
+      assert.equal(/could not be told to lock: boom/.test(k.sheet.textContent), down, `${view}, ${down}`);
+      assert.equal(k.sheet.querySelector(".pk-chip"), null, "the page itself forgets at once");
+    }
+  }
+});
+
+test("a daemon that forgot the unlock is asked again, and what was pressed goes on", async () => {
+  const k = await keyPage({ at: { open: true } });
+  k.at.open = false;
+  await k.tap(k.sheet, "Show");
+  assert.ok(k.asks());
+  assert.ok(!k.sheet.querySelector(".pk-chip"));
+  await k.go();
+  assert.ok(k.sheet.textContent.includes(SECRET));
+});
+
+test("no touch, no value: the dialog says it and takes another try, and Escape closes only the dialog", async () => {
+  const k = await keyPage({ at: { no: true } });
+  await k.tap(k.sheet, "Show");
+  await k.go();
+  assert.match(k.ask.querySelector(".cap-error").textContent, /Nothing was confirmed/);
+  assert.deepEqual(k.reveals(), []);
+  assert.ok(!k.ask.querySelector(".pk-go").disabled);
+  k.p.doc.handlers.keydown({ key: "Escape", target: k.p.doc.body, preventDefault() {} });
+  assert.ok(!k.asks());
+  assert.ok(!k.p.$("keys-overlay").classList.contains("hidden"));
+});
+
+test("a touch that comes after Cancel does nothing", async () => {
+  const k = await keyPage();
+  await k.tap(k.sheet, "Copy");
+  k.ask.querySelector(".pk-go").click();
+  press(k.ask, "Cancel");
+  await k.p.settle();
+  assert.deepEqual([k.at.open, k.reveals(), k.at.clipboard], [false, [], []]);
+});
+
+test("a person with no passkey sets one up first, then goes on to what they pressed", async () => {
+  const k = await keyPage({ at: { devices: [] } });
+  await k.tap(k.sheet, "Copy");
+  assert.match(k.ask.textContent, /Set up this device.*To copy STRIPE you need a passkey.*Everyone in ccmux gets a notice/);
+  assert.equal(k.ask.querySelector(".pk-label").value, "iPhone");
+  type(k.ask, ".pk-label", "My phone");
+  await k.go();
+  assert.equal(k.at.devices[0].label, "My phone");
+  assert.match(k.ask.textContent, /One touch more: use your passkey to copy STRIPE/);
+  await k.go();
+  assert.deepEqual([k.at.device.map((d) => d[0]), k.at.clipboard], [["create", "get"], [SECRET]]);
+});
+
+test("where Copy and Show cannot work there are no such buttons, and one line says why", async () => {
+  const cases = [
+    [{ at: { refused: { fail: 403, code: "this-machine", error: "no" } } }, /open ccmux on another device/],
+    [{ at: { refused: { fail: 503, code: "no-address", error: "no" } } }, /need an https address/],
+    [{ here: "https://ccmux.dev.example.invalid" }, /work only at https:\/\/d\.example\.invalid$/],
+  ];
+  for (const [opts, says] of cases) {
+    const k = await keyPage(opts);
+    assert.match(k.sheet.querySelector(".pk-off").textContent, says);
+    assert.ok(k.names().includes("Edit"));
+    assert.ok(!k.names().includes("Copy") && !k.names().includes("Show"));
+  }
+});
+
+test("Settings lists the person's devices; removing one wants a second press and a touch, and so does adding one", async () => {
+  const k = await keyPage({ settings: true, at: { devices: [{ id: "d1", label: "Mac", createdAt: 1 }, { id: "d2", label: "Old phone", createdAt: 1 }] } });
+  const listed = () => k.sheet.querySelectorAll(".pk-name").map((n) => n.textContent);
+  assert.deepEqual(listed(), ["Mac", "Old phone"]);
+  const remove = (n) => k.sheet.querySelector(".pk-block").querySelectorAll("button")[n].click();
+  remove(1);
+  assert.ok(!k.asks());
+  remove(1);
+  await k.p.settle();
+  assert.match(k.ask.textContent, /to remove Old phone/);
+  await k.go();
+  assert.deepEqual(listed(), ["Mac"]);
+  k.at.open = false; // the daemon restarted: the page finds out, and asks again
+  await k.tap(k.sheet, "+ Add a device");
+  assert.match(k.ask.textContent, /Is it you\?/);
+  await k.go();
+  assert.match(k.ask.textContent, /Set up this device/);
+  await k.go();
+  assert.deepEqual(listed(), ["Mac", "iPhone"]);
+  assert.ok(!k.asks());
+});
+
+test("the end of the five minutes drops the value and keeps what is being typed", async () => {
+  const k = await keyPage({ at: { open: true } });
+  await k.tap(k.sheet, "Show");
+  press(k.sheet, "+ Add key");
+  type(k.sheet, ".key-name", "HALF");
+  k.sheet.querySelector(".key-name").focus();
+  k.sheet.querySelector(".key-name").setSelectionRange(2, 2);
+  k.at.later = 301000;
+  k.p.book.timers.filter((t) => t.ms === 1000).pop().fn();
+  assert.ok(!k.sheet.textContent.includes(SECRET));
+  assert.equal(k.sheet.querySelector(".pk-chip"), null);
+  const now = k.p.doc.activeElement;
+  assert.deepEqual([now.className.includes("key-name"), now.value, now.selectionStart], [true, "HALF", 2]);
 });
 
 // --- a repo's Hostnames ---

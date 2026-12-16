@@ -60,3 +60,9 @@ test("the use log says who did what, with the command", () => {
   ], levels, ago).map((u) => [u.when, u.name, u.level, u.text, u.command]), [["1 ago", "A", "Shop", "used by app-task-7", "curl [A]"], ["2 ago", "B", "", "added by pat", ""], ["3 ago", "C", "", "moved someone", ""]]);
   assert.equal(K.uses([{ at: 1, scope: "global", name: "A", action: "added", who: "pat" }], levels.slice(2), ago)[0].level, "", "one level needs no name");
 });
+
+test("a copy and a show are in the use log with the device", () => {
+  assert.deepEqual(K.uses([
+    { at: 1, name: "A", action: "copied", who: "pat", device: "iPhone, passkey Mac" }, { at: 2, name: "A", action: "shown", who: "", device: "" },
+  ], [], ago).map((u) => u.text), ["copied by pat on iPhone, passkey Mac", "shown to someone"]);
+});

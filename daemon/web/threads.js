@@ -65,8 +65,12 @@
     ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id)).map((l) => [l.label, () => window.open(l.url, "_blank")])];
   // The keys sessions may use (threadkeysctl.js): a repo's and a group's
   // "Keys…", and the Settings window's Keys tab for the ones everywhere.
+  // Copy and Show there want a passkey (threadpasskeysctl.js).
+  const Passkeys = window.ccmuxThreadPasskeysCtl.create({
+    call, overlay: () => $("passkey-overlay"), sheet: () => $("passkey-sheet"), later: (fn, ms) => setTimeout(fn, ms),
+  });
   const Keys = window.ccmuxThreadKeysCtl.create({
-    call, windowName: (id) => (S.windows.find((w) => w.id === id) || {}).name || "", settings: Settings,
+    call, passkeys: Passkeys, windowName: (id) => (S.windows.find((w) => w.id === id) || {}).name || "", settings: Settings,
     overlay: () => $("keys-overlay"), sheet: () => $("keys-sheet"),
   });
   const Caps = window.ccmuxThreadCapsCtl.create({
@@ -178,7 +182,7 @@
     else if (body !== undefined) { init.headers["Content-Type"] = "application/json"; init.body = JSON.stringify(body); }
     const r = await fetch(path, init);
     const data = r.status === 204 ? {} : await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status });
+    if (!r.ok) throw Object.assign(new Error(data.error || `HTTP ${r.status}`), { status: r.status, code: data.code });
     return data;
   }
 
@@ -1390,7 +1394,7 @@
   const editable = (t) => !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
   function onKey(e) {
-    if (e.key === "Escape" && (Notes.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
+    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || editable(e.target)) return; // a digit typed into the composer is a digit
     if ("1234".includes(e.key) && View.pressKey($("cards"), e.key)) e.preventDefault();
@@ -1483,7 +1487,7 @@
     wireHead();
     Follow.wire();
     document.addEventListener("keydown", onKey);
-    document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); });
+    document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); if (document.visibilityState === "hidden") Keys.hidden(); });
     window.addEventListener("popstate", () => select(R.parseThread(location.search), false));
     // A notification tap that lands on this page names where to go.
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });

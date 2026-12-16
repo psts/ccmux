@@ -663,7 +663,22 @@ a:hover { color: var(--blue-d); }
 .key-form .cap-error:empty { display: none; }
 .key-use { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
 .key-cmd { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.key-btns { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.key-shown { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; font-size: 12.5px; color: var(--muted); }
+.key-shown code { max-width: 100%; font-family: var(--mono); font-size: 13px; color: var(--fg); background: var(--soft); border-radius: 6px; padding: 7px 10px; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
+/* Passkeys (threadpasskeysctl.js): the unlocked chip, the person's devices and the dialog. */
+.pk-chip { border: 0; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--green); background: var(--green-bg); font-variant-numeric: tabular-nums; }
+.pk-off a { overflow-wrap: anywhere; }
+.pk-block { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.pk-name { font-weight: 600; overflow-wrap: anywhere; }
+#passkey-overlay { z-index: 40; align-items: center; padding: 16px; }
+#passkey-sheet { max-width: 400px; min-height: 0; border-radius: 12px; } /* a small box on a phone too */
+.pk-body { gap: 14px; }
+.pk-text { margin: 0; color: var(--fg2); overflow-wrap: anywhere; }
 @media (max-width: 560px) {
+  .key-row { grid-template-columns: minmax(0, 1fr); }
+  .key-btns { justify-content: flex-start; }
+  .pk-chip { min-height: 40px; }
   .key-field .nr-input, .key-field .nr-select { height: 42px; font-size: 16px; } /* 16px: iOS zooms into a smaller one */
   .key-row .plain.small, .key-acts button, .keys-tools button, .keys-tabs .seg-opt { min-height: 40px; }
   .key-use { grid-template-columns: minmax(0, 1fr); }

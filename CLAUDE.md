@@ -409,9 +409,11 @@ Keys. Apps' own `.env.local` files are not part of this.
   keys are on its main folder (`todos.Keys`), so worktrees share them; a role
   agent gets its window's and the ones everywhere only. A window with keys
   is kept when its last repo leaves it.
-- **One route answers with values:** `POST /v1/panes/{id}/keys`
-  (`api/keys_pane.go`), from this machine, on that pane's own token, while the
-  pane is there. The API token is not enough. Every other answer, error, log
+- **Two routes answer with values:** `POST /v1/panes/{id}/keys`
+  (`api/keys_pane.go`), for a session: from this machine, on that pane's own
+  token, while the pane is there; and `POST /v1/keys/{id}/reveal`
+  (`api/passkeys.go`), for a person after a passkey (next section). The API
+  token is enough for neither. Every other answer, error, log
   line and use-log row is without them (`store.Secret` prints as `[hidden]`;
   `TestKeys_AValueIsInNoAnswerLogOrUseRow` in `api/keys_test.go` looks for a marker value
   everywhere). Keep both true for a new route.
@@ -434,6 +436,57 @@ Keys. Apps' own `.env.local` files are not part of this.
     address on this machine, so `with-keys` cannot reach the daemon.
   - `GET /v1/panes/{id}/bus-context` takes no token, so any local process that
     names a pane reads its keys' names and notes.
+
+## Copy and Show want a passkey
+
+Since task #347 a person can copy or see a stored key on the Keys page after
+a touch (Touch ID, Face ID) on a passkey of their own. One touch is good for
+5 minutes, in that browser only. Rules: `internal/passkeys`; routes:
+`api/passkeys.go`; page: `threadpasskeysctl.js` (the dialog, the devices),
+`threadkeysvalue.js` (the value on a row), `threadclipboard.js`.
+
+- **Who: anyone the tailnet vouches for, on another machine than this one.**
+  Both are asked (`Server.away`): the tailnet vouches for this host's own
+  address too, and sessions here hold the API token. So the token, loopback
+  and this host's own addresses are refused, and the page in a browser on the
+  server has no Copy or Show. The owner setting plays no part. A daemon that
+  cannot read its own addresses refuses everyone.
+- **Only at the daemon's own https tailnet name** (`siteOf` in
+  `cmd/ccmuxd/main.go`, from the tsnet certificate's name). A passkey
+  belongs to a name. The lens under a dev hostname
+  (`ccmux.dev.sanlabs.io`) shows the Keys page without Copy and Show, with a
+  link to the right address: anything that can serve that domain could ask
+  for the touch there. Every route that changes or reveals wants exactly
+  that `Origin`. No https name: off, and the page says so.
+- **A first passkey needs only the login; each later one, and a removal,
+  needs an unlock by the same login.** So until a person has their first,
+  whatever calls from another machine as them could add one. Every passkey
+  added or removed is a push to everyone subscribed and a log line
+  (`passkeys:`), and that is the notice. A push that fails blocks nothing.
+- **`ccmuxd passkeys reset LOGIN`** on the server removes all of a login's
+  passkeys, for a lost device (same push). It wants the API token, so a
+  session that is not walled could run it too, and after it the login's next
+  passkey is a first one again.
+- **The unlock is in the daemon's memory** under a hash of a random cookie
+  (`__Host-ccmux_unlock`: HttpOnly, Secure, SameSite=Strict). Use does not
+  extend it. "Lock now" ends this browser's; a daemon restart ends all.
+  Challenges are random, used once, good for 2 minutes, and tied to the login
+  and to adding or unlocking.
+- **The use-log row is written before the value is sent**, in one
+  transaction; if it cannot be written there is no value. It names the
+  login, the kind of browser and the passkey ("iPhone, passkey Mac": Apple
+  shares one passkey between a person's devices, so the two can differ).
+- **The page holds a value only while it is on screen** (30 seconds), or
+  while a copy the browser refused waits for "Copy now". Closing, another
+  tab, a hidden page and the end of the unlock drop it. A copy is started
+  inside the press with a promise of the text, since Safari refuses one that
+  comes later. Never write "copied" of a copy the browser did not confirm.
+- **What it does not do:** it guards the page, not the disk: the values are
+  plain text in the database. It does not stop a session either: that can
+  use, and so print, every key of its own scope with no touch. And what was
+  copied is on that device's clipboard.
+- go-webauthn is pinned at v0.17.4: v0.18 moves shared libraries the LLM
+  proxy also builds with, which changes its code hash and restarts it.
 
 ## A queued task's builders are sessions (Linux)
 

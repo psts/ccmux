@@ -1,8 +1,8 @@
 // threadkeys.js: the rules of the Keys dialog on the thread page, with no
 // page in them (threadkeysctl.js draws it). A key is kept on a level: a
 // repo, a window (the sidebar calls it a group) or everywhere, and the
-// closest level that has a name wins. The daemon never sends a value, so
-// nothing here has one but what the person is typing.
+// closest level that has a name wins. The only value here is the one the
+// person is typing: lists and the use log have none.
 (() => {
   "use strict";
   const enc = encodeURIComponent;
@@ -72,14 +72,14 @@
   // what was copied. One at the end is only how it was copied.
   const pasteProblem = (text) => (/[\r\n]/.test(String(text || "").replace(/[\r\n]+$/, "")) ? "That text has more than one line. A key here is one line." : "");
 
-  const DID = { added: "added by", changed: "changed by", deleted: "deleted by", used: "used by" };
+  const DID = { added: "added by", changed: "changed by", deleted: "deleted by", used: "used by", copied: "copied by", shown: "shown to" };
 
   // uses are the use log's lines: when, which key and (with more than one
   // level) whose, who did what, and the command a session ran (the daemon
   // has taken every value out of it).
   function uses(list, lv, ago) {
     const of = (u) => (lv.length > 1 && (lv.find((l) => l.scope === u.scope) || {}).name) || "";
-    return (list || []).map((u) => ({ when: ago(u.at), at: u.at, name: u.name, level: of(u), text: `${DID[u.action] || u.action} ${u.who || "someone"}`, command: u.command || "" }));
+    return (list || []).map((u) => ({ when: ago(u.at), at: u.at, name: u.name, level: of(u), text: `${DID[u.action] || u.action} ${u.who || "someone"}${u.device ? ` on ${u.device}` : ""}`, command: u.command || "" }));
   }
 
   const api = { basePath, levels, tabs, rows, check, body, pasteProblem, uses, MAX_NOTE };

@@ -3,7 +3,7 @@
 // Settings window for the ones everywhere. Both are the same panel: tabs
 // for the levels, a row per key, a form to add or change one, and the use
 // log. What things mean is threadkeys.js. A value goes from the form to the
-// daemon and is never shown again: no answer has one.
+// daemon; Copy and Show (threadkeysvalue.js) get one back after a passkey.
 (() => {
   "use strict";
   const K = window.ccmuxThreadKeys;
@@ -34,10 +34,20 @@
   // panel draws one target's keys into box(); d.call is the page's fetch and
   // d.windowName(id) a group's name.
   function panel(d, box) {
+    const passkeys = d.passkeys;
     const st = { gen: 0, target: null, levels: [], keys: null, uses: null, view: "keys", tab: "", form: null, sure: false, busy: false, error: "", said: "" };
+
+    const values = window.ccmuxThreadKeysValue.create({
+      passkeys, redraw,
+      done: (said) => { Object.assign(st, { said, error: "" }); redraw(); },
+      fail: (error) => { Object.assign(st, { said: "", error }); redraw(); },
+    });
+    passkeys.watch({ changed: redraw, ended: () => { values.forget(); redraw(); } });
 
     function open(target) {
       st.gen++;
+      values.forget();
+      passkeys.load(true);
       Object.assign(st, { target, levels: [], keys: null, uses: null, view: "keys", tab: "", form: null, sure: false, busy: false, error: "", said: "" });
       draw();
       return load();
@@ -46,6 +56,7 @@
     // close forgets what was typed with the rest.
     function close() {
       st.gen++;
+      values.forget();
       Object.assign(st, { target: null, keys: null, uses: null, form: null });
       box().textContent = "";
     }
@@ -69,6 +80,7 @@
     const loadUses = () => ask("/uses", (got) => { st.uses = got.uses || []; });
 
     function show(view) {
+      values.forget();
       Object.assign(st, { view, form: null, error: "", said: "", uses: null });
       draw();
       return view === "log" ? loadUses() : load();
@@ -95,6 +107,7 @@
     async function send(method, path, body, said) {
       if (st.busy) return;
       const gen = st.gen;
+      values.forget(); // it may be the key this changes
       Object.assign(st, { busy: true, error: "" });
       draw();
       const error = await d.call(method, path, body).then(() => "", (e) => e.message);
@@ -132,23 +145,39 @@
       return b;
     }
 
+    // redraw is a draw nobody on this screen asked for (an unlock's time is
+    // up, a value hides): a half-typed form keeps its place.
+    function redraw() {
+      if (!st.target) return;
+      const at = document.activeElement;
+      const typing = st.form && at && box().contains(at) && at.className;
+      const from = typing && at.selectionStart, to = typing && at.selectionEnd;
+      draw();
+      const input = typing && [...box().querySelectorAll("input")].find((i) => i.className === typing);
+      if (!input) return;
+      input.focus();
+      input.setSelectionRange(from, to);
+    }
+
     function draw() {
       if (!st.target) return;
       const root = box();
       root.textContent = "";
       const about = "Sessions are told the names and notes, not the values." + (st.levels.length > 1 ? " If a name is in two places, the closest one is used." : "");
       add(root, el("p", "keys-about", about),
-        add(el("div", "keys-tools"), addButton(), segment([["keys", "Keys"], ["log", "Use log"]], st.view, show)),
+        add(el("div", "keys-tools"), addButton(), segment([["keys", "Keys"], ["log", "Use log"]], st.view, show), passkeys.chip()),
+        passkeys.line(),
         st.view === "log" ? null : levelTabs(),
         st.form && !st.form.id ? form() : null,
         st.error && !st.form ? el("div", "cap-error", st.error) : null,
         st.said ? el("div", "cap-note", st.said) : null,
-        st.view === "log" ? logList() : keyList());
+        st.view === "log" ? logList() : keyList(),
+        st.view === "keys" && st.target.kind === "all" ? passkeys.block() : null);
     }
 
     function levelTabs() {
       if (st.levels.length < 2) return null;
-      const pick = (scope) => { Object.assign(st, { tab: scope, form: null, sure: false, error: "", said: "" }); draw(); };
+      const pick = (scope) => { values.forget(); Object.assign(st, { tab: scope, form: null, sure: false, error: "", said: "" }); draw(); };
       const tabs = K.tabs(st.levels, st.keys);
       const tab = tabs.find((t) => t.scope === st.tab);
       return add(el("div", "keys-levels"), segment(tabs.map((t) => [t.scope, `${t.name} (${t.count})`]), st.tab, pick, "keys-tabs"), el("span", "keys-hint", tab ? tab.hint : ""));
@@ -172,7 +201,7 @@
       const b = button("Edit", "plain small", () => edit(r), `Edit ${r.name}`);
       b.setAttribute("aria-label", `Edit ${r.name}`);
       b.setAttribute("aria-expanded", String(open));
-      return add(item, text, b, open ? form() : null);
+      return add(item, text, add(el("div", "key-btns"), ...values.buttons(r), b), values.box(r), open ? form() : null);
     }
 
     function logList() {
@@ -229,11 +258,12 @@
       return add(el("label", "key-field"), el("span", "", "Who can use it"), pick);
     }
 
-    return { open, close, cancel, typing: () => !!st.form };
+    return { open, close, cancel, typing: () => !!st.form, forget: () => { if (values.forget()) redraw(); } };
   }
 
   // create wires both screens to the page: d.call is its fetch,
-  // d.windowName(id) a group's name, d.overlay() and d.sheet() the dialog's
+  // d.windowName(id) a group's name, d.passkeys what Copy and Show need
+  // (threadpasskeysctl.js), d.overlay() and d.sheet() the dialog's
   // elements, and d.settings the Settings window, which gets the Keys tab.
   function create(d) {
     let body = null;
@@ -262,7 +292,9 @@
     // ones everywhere. The group with no id is the repos in none.
     const repoItems = (r) => (r.agent ? [] : [["Keys…", () => open({ kind: "repo", id: r.id, name: r.name })]]);
     const groupItems = (g) => (g && g.id ? [["Keys…", () => open({ kind: "window", id: g.id, name: g.name })]] : []);
-    return { open, close, escape, repoItems, groupItems };
+    // hidden is the page going out of sight: no value stays on it.
+    const hidden = () => { dialog.forget(); everywhere.forget(); };
+    return { open, close, escape, hidden, repoItems, groupItems };
   }
 
   window.ccmuxThreadKeysCtl = { create };
