@@ -131,18 +131,26 @@ func pageSender(paneID string, ws *model.Workspace) string {
 // it matters even if the human is at a screen. Its own tag and topic, so it
 // neither replaces nor is replaced by the session's attention alerts.
 func (s *Server) pushPage(ctx context.Context, wsID, from string, req pageReq) int {
+	audience, bounded := s.alertAudience(wsID)
+	body, _ := json.Marshal(pushPayload{Title: from + " pages you", Body: req.Message,
+		Tag: "page-" + req.Incident, URL: "/?ws=" + wsID, State: "page"})
+	return s.pushToAll(ctx, wsID, body, pageTopic(wsID, req.Incident), "page "+req.Incident, func(login string) bool {
+		return !bounded || audience[login]
+	})
+}
+
+// pushToAll sends one payload to every subscribed device whose login want
+// takes (nil is everyone's), and says how many took it. wsID and what are
+// for the trace.
+func (s *Server) pushToAll(ctx context.Context, wsID string, body []byte, topic, what string, want func(login string) bool) int {
 	subs, err := s.pushStore.ListPushSubscriptions()
 	if err != nil {
 		tracePage(wsID, "no-push", "", "list subscriptions: "+err.Error())
 		return 0
 	}
-	audience, bounded := s.alertAudience(wsID)
-	body, _ := json.Marshal(pushPayload{Title: from + " pages you", Body: req.Message,
-		Tag: "page-" + req.Incident, URL: "/?ws=" + wsID, State: "page"})
-	topic := pageTopic(wsID, req.Incident)
 	sent := 0
 	for _, sub := range subs {
-		if bounded && !audience[sub.Login] {
+		if want != nil && !want(sub.Login) {
 			continue
 		}
 		status, err := s.sender.Send(ctx, sub.Address, body, topic)
@@ -157,7 +165,7 @@ func (s *Server) pushPage(ctx context.Context, wsID, from string, req pageReq) i
 			tracePage(wsID, "rejected", sub.Login, fmt.Sprintf("push service answered %d", status))
 		default:
 			sent++
-			tracePage(wsID, "sent", sub.Login, "page "+req.Incident)
+			tracePage(wsID, "sent", sub.Login, what)
 		}
 	}
 	return sent

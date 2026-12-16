@@ -36,10 +36,11 @@ CREATE TABLE IF NOT EXISTS key_uses (
   scope        TEXT NOT NULL,
   scope_id     TEXT NOT NULL,
   at           INTEGER NOT NULL,
-  action       TEXT NOT NULL, -- added, changed, deleted or used
+  action       TEXT NOT NULL, -- added, changed, deleted, used, copied or shown
   who          TEXT NOT NULL DEFAULT '',
   workspace_id TEXT NOT NULL DEFAULT '',
-  command      TEXT NOT NULL DEFAULT ''
+  command      TEXT NOT NULL DEFAULT '',
+  device       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS key_uses_by_at ON key_uses (at);
 `
@@ -57,6 +58,8 @@ const (
 	KeyChanged = "changed"
 	KeyDeleted = "deleted"
 	KeyUsed    = "used"
+	KeyCopied  = "copied" // by a person on the page, after a passkey
+	KeyShown   = "shown"  // the same
 )
 
 // ErrKeyTaken is a second key of one name on one level.
@@ -97,7 +100,7 @@ type KeyValue struct {
 }
 
 // KeyUse is one thing done with a key. Who is a person's login or a
-// session's name.
+// session's name; Device is where a person copied or showed it.
 type KeyUse struct {
 	ID   int64  `json:"id"`
 	Name string `json:"name"`
@@ -107,6 +110,7 @@ type KeyUse struct {
 	Who         string `json:"who"`
 	WorkspaceID string `json:"workspaceId,omitempty"`
 	Command     string `json:"command,omitempty"`
+	Device      string `json:"device,omitempty"`
 }
 
 const keyCols = "id, scope, scope_id, name, note, created_at, updated_at, last_used_at"
@@ -243,6 +247,24 @@ func (s *SQLite) UseKeys(list []Key, use KeyUse) ([]KeyValue, error) {
 	return out, nil
 }
 
+// RevealKey hands a person one key's value, with use as the record of it.
+// The record is written first and in the same step: what could not be
+// recorded is not handed out. It is no use by a session, so when the key was
+// last used stays. A key that went away meanwhile is sql.ErrNoRows.
+func (s *SQLite) RevealKey(id int64, use KeyUse) (Secret, error) {
+	var value string
+	err := s.inTx(func(tx *sql.Tx) error {
+		if err := addKeyUse(tx, use); err != nil {
+			return err
+		}
+		return tx.QueryRow(`SELECT value FROM keys WHERE id=?`, id).Scan(&value)
+	})
+	if err != nil {
+		return "", err
+	}
+	return Secret(value), nil
+}
+
 // KeyValues is every key's value, of every level: what must never be
 // written down (a logged command, a memory note).
 func (s *SQLite) KeyValues() ([]KeyValue, error) {
@@ -265,7 +287,7 @@ func (s *SQLite) KeyValues() ([]KeyValue, error) {
 // KeyUses is what was done with the keys of these levels, newest first.
 func (s *SQLite) KeyUses(scopes []KeyScope, limit int) ([]KeyUse, error) {
 	where, args := scopeWhere(scopes)
-	rows, err := s.db.Query(`SELECT id, name, scope, scope_id, at, action, who, workspace_id, command FROM key_uses WHERE `+where+` ORDER BY at DESC, id DESC LIMIT ?`, append(args, limit)...)
+	rows, err := s.db.Query(`SELECT id, name, scope, scope_id, at, action, who, workspace_id, command, device FROM key_uses WHERE `+where+` ORDER BY at DESC, id DESC LIMIT ?`, append(args, limit)...)
 	if err != nil {
 		return nil, err
 	}
@@ -273,7 +295,7 @@ func (s *SQLite) KeyUses(scopes []KeyScope, limit int) ([]KeyUse, error) {
 	out := []KeyUse{}
 	for rows.Next() {
 		var u KeyUse
-		if err := rows.Scan(&u.ID, &u.Name, &u.Scope, &u.ScopeID, &u.At, &u.Action, &u.Who, &u.WorkspaceID, &u.Command); err != nil {
+		if err := rows.Scan(&u.ID, &u.Name, &u.Scope, &u.ScopeID, &u.At, &u.Action, &u.Who, &u.WorkspaceID, &u.Command, &u.Device); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -296,8 +318,8 @@ func (s *SQLite) WindowHasKeys(windowID string) (bool, error) {
 }
 
 func addKeyUse(tx *sql.Tx, u KeyUse) error {
-	_, err := tx.Exec(`INSERT INTO key_uses (name, scope, scope_id, at, action, who, workspace_id, command) VALUES (?,?,?,?,?,?,?,?)`,
-		u.Name, u.Scope, u.ScopeID, u.At, u.Action, u.Who, u.WorkspaceID, u.Command)
+	_, err := tx.Exec(`INSERT INTO key_uses (name, scope, scope_id, at, action, who, workspace_id, command, device) VALUES (?,?,?,?,?,?,?,?,?)`,
+		u.Name, u.Scope, u.ScopeID, u.At, u.Action, u.Who, u.WorkspaceID, u.Command, u.Device)
 	return err
 }
 

@@ -149,6 +149,7 @@ type Store interface {
 	ChangeKey(id int64, note *string, value *store.Secret, use store.KeyUse) error
 	DeleteKey(id int64, use store.KeyUse) error
 	UseKeys(list []store.Key, use store.KeyUse) ([]store.KeyValue, error)
+	RevealKey(id int64, use store.KeyUse) (store.Secret, error)
 	KeyValues() ([]store.KeyValue, error)
 	KeyUses(scopes []store.KeyScope, limit int) ([]store.KeyUse, error)
 	DropKeyUses(before int64) error
@@ -274,6 +275,22 @@ func (b *Book) get(id int64) (*store.Key, error) {
 func (b *Book) Uses(scopes []store.KeyScope) ([]store.KeyUse, error) {
 	b.forget()
 	return b.Store.KeyUses(scopes, maxUses)
+}
+
+// Reveal hands a person one key's value and records it. how is what they do
+// with it, "copy" or "show"; who is their login and device what they hold.
+// Whether they may is the caller's to check (api/passkeys.go).
+func (b *Book) Reveal(id int64, how, who, device string) (store.Secret, error) {
+	action, ok := map[string]string{"copy": store.KeyCopied, "show": store.KeyShown}[how]
+	if !ok {
+		return "", invalid(`say what it is for: "copy" or "show"`)
+	}
+	k, err := b.get(id)
+	if err != nil {
+		return "", err
+	}
+	b.forget()
+	return b.Store.RevealKey(id, store.KeyUse{Name: k.Name, KeyScope: k.KeyScope, At: b.now(), Action: action, Who: who, Device: device})
 }
 
 // Caller is the session that uses a key, as the use log names it, and what

@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -123,9 +126,28 @@ func cmdLensURL([]string) error {
 	return nil
 }
 
-// lensLink asks the running daemon for a one-use key (POST /v1/lens-key,
-// with the API token) and makes the link that carries it.
+// lensLink asks the running daemon for a one-use key (POST /v1/lens-key)
+// and makes the link that carries it.
 func lensLink(client *http.Client) (string, error) {
+	var out struct{ Key string }
+	base, err := askDaemon(client, "/v1/lens-key", nil, &out)
+	if err == nil && out.Key == "" {
+		err = errors.New("its answer has none")
+	}
+	if err != nil {
+		return "", fmt.Errorf("the daemon gave no key for a link: %w", err)
+	}
+	link := lensURL(base, out.Key)
+	if link == "" {
+		return "", fmt.Errorf("the daemon's address %q is not one a link can be made from", base)
+	}
+	return link, nil
+}
+
+// askDaemon posts in to the running daemon on this machine, with the API
+// token, and reads its answer into out. It also returns the daemon's
+// address.
+func askDaemon(client *http.Client, path string, in, out any) (string, error) {
 	token, err := readPrivate(apiTokenFile())
 	if err != nil {
 		return "", err
@@ -134,25 +156,31 @@ func lensLink(client *http.Client) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequest(http.MethodPost, base+"/v1/lens-key", nil)
+	body, err := json.Marshal(in)
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("the daemon at %s did not answer: %w", base, err)
 	}
 	defer resp.Body.Close()
-	var out struct{ Key, Error string }
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil || resp.StatusCode != http.StatusOK || out.Key == "" {
-		return "", fmt.Errorf("the daemon at %s gave no key for a link (HTTP %d %s)", base, resp.StatusCode, out.Error)
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("the daemon at %s: %w", base, err)
 	}
-	link := lensURL(base, out.Key)
-	if link == "" {
-		return "", fmt.Errorf("the daemon's address %q is not one a link can be made from", base)
+	if resp.StatusCode != http.StatusOK {
+		var said struct{ Error string }
+		_ = json.Unmarshal(raw, &said)
+		return "", fmt.Errorf("the daemon at %s refused (HTTP %d %s)", base, resp.StatusCode, said.Error)
 	}
-	return link, nil
+	return base, json.Unmarshal(raw, out)
 }
 
 // readPrivate reads one of the daemon's private files, trimmed.

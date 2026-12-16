@@ -4,7 +4,8 @@ package api
 // the rules). A key belongs to its level (a repo, a window, everywhere) and
 // to nobody: whoever may call these manages them all. No answer, error or
 // log line here ever carries a value; a session gets them on its pane's own
-// route (keys_pane.go).
+// route (keys_pane.go), and a person one at a time after a passkey
+// (passkeys.go).
 //
 //	GET    /v1/workspaces/{id}/keys       {scopes, keys}: the repo's, its window's and the ones everywhere
 //	POST   /v1/workspaces/{id}/keys       {name, note, value} -> {key}, on the repo

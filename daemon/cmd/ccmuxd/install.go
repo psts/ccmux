@@ -86,6 +86,7 @@ var subcommands = map[string]func(args []string) error{
 	"job-exec":      cmdJobExec,    // a job's systemd unit (internal/jobs)
 	walls.ProbeVerb: cmdWallsProbe, // the trial unit that tells whether this host walls one (internal/walls)
 	"api-token":     cmdAPIToken,   // the token a script on this machine sends the daemon (apitoken.go)
+	"passkeys":      cmdPasskeys,   // for a lost device: a person's passkeys away (passkeys.go)
 	"lens-url":      cmdLensURL,    // the link a browser on this machine opens the lens with
 }
 
@@ -100,6 +101,7 @@ Usage:
   ccmuxd version        print the build version
   ccmuxd lens-url       print the link a browser on this machine opens ccmux with
   ccmuxd api-token      print the token a script on this machine sends the daemon
+  ccmuxd passkeys reset LOGIN  for a lost device: remove a person's passkeys for the Keys page (LOGIN is their tailnet login)
   ccmuxd with-keys A -- cmd  in a ccmux session: run cmd with the key A in its environment (-list names the keys)
 `)
 }

@@ -28,6 +28,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/meridian"
 	"ccmux.dev/ccmuxd/internal/model"
+	"ccmux.dev/ccmuxd/internal/passkeys"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/repoowns"
 	"ccmux.dev/ccmuxd/internal/store"
@@ -92,6 +93,9 @@ type Server struct {
 	// keys are the API keys sessions may use (keys.go); nil answers 503 on
 	// their routes, and sessions are told of none.
 	keys *keyring
+	// passkeys is what a person unlocks Copy and Show on the Keys page with
+	// (passkeys.go); nil answers 503 on its routes.
+	passkeys *passkeys.Desk
 	// plannerMu serializes Make task and the planners' minute pass
 	// (planner.go): an item going into a line, the planner made for it and
 	// the message sent are one step. plannerDoors is what ends an idle
@@ -480,6 +484,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/panes/{id}/tasks", s.paneTasks)
 	s.todoRoutes(mux)
 	s.keyRoutes(mux)
+	s.passkeyRoutes(mux)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-signal", s.agentSignal)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-ask", s.agentAsk)
 	mux.HandleFunc("POST /v1/panes/{id}/notices", s.paneNotices)

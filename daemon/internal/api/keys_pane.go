@@ -1,8 +1,8 @@
 package api
 
 // A session's own way to its keys: `ccmuxd with-keys` calls it from the
-// session's shell, with the session's pane token. It is the one route that
-// answers with values.
+// session's shell, with the session's pane token. It and the page's reveal
+// (passkeys.go) are the only routes that answer with a value.
 
 import (
 	"log"

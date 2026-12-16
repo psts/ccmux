@@ -483,6 +483,16 @@ func (o *ownAddrs) local(remoteAddr string) bool {
 	return false
 }
 
+// known reports whether this host's own addresses could ever be read. When
+// not, local knows loopback only and takes a caller from one of them for
+// another machine's.
+func (o *ownAddrs) known() bool {
+	o.list()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return !o.failed || len(o.ips) > 0
+}
+
 // list is this host's own addresses, read at most every ownAddrsFor. When
 // they cannot be read the last list stands, and the log says so once.
 func (o *ownAddrs) list() []net.IP {

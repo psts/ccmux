@@ -40,6 +40,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/manager"
+	"ccmux.dev/ccmuxd/internal/passkeys"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/push"
 	"ccmux.dev/ccmuxd/internal/repoowns"
@@ -290,6 +291,7 @@ func runDaemon() {
 		}
 		defer ts.Close()
 	}
+	apiSrv.SetPasskeys(st, httpsSite(ts))
 
 	// Web push: generate + persist a VAPID keypair on first run, then wire the
 	// push endpoints + attention notifier. Non-fatal — the daemon still serves
@@ -680,6 +682,28 @@ func mintHubPaneToken(client *http.Client, hubURL, paneID string) (string, error
 		return "", fmt.Errorf("hub returned empty token")
 	}
 	return out.Token, nil
+}
+
+// httpsSite is the address passkeys belong to: the node's own https name.
+// The lens's name under the dev domain is another address, and not one
+// passkeys take. Without a tailnet node, or https in its tailnet, there is
+// none.
+func httpsSite(ts *tsnet.Server) func() passkeys.Site {
+	return func() passkeys.Site {
+		if ts == nil {
+			return passkeys.Site{}
+		}
+		return siteOf(ts.CertDomains())
+	}
+}
+
+// siteOf is the site of the names a node may serve https under, its own
+// first.
+func siteOf(names []string) passkeys.Site {
+	if len(names) == 0 {
+		return passkeys.Site{}
+	}
+	return passkeys.HTTPS(strings.ToLower(strings.TrimSuffix(names[0], ".")))
 }
 
 // firstLabel returns the first DNS label of a MagicDNS FQDN (trailing-dot safe).

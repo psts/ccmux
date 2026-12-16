@@ -307,7 +307,7 @@ func Open(path string) (*SQLite, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + sessionsSchema + threadsSchema + capChoicesSchema + todosSchema + jobsSchema + taskNoticesSchema + keysSchema); err != nil {
+	if _, err := db.Exec(schema + sessionsSchema + threadsSchema + capChoicesSchema + todosSchema + jobsSchema + taskNoticesSchema + keysSchema + passkeysSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
@@ -373,6 +373,8 @@ func Open(path string) (*SQLite, error) {
 	// pushed: 1 while it waits, 2 once it rode along with a later delivery.
 	// Older rows were all ordinary messages.
 	_, _ = db.Exec(`ALTER TABLE peer_events ADD COLUMN quiet INTEGER DEFAULT 0`)
+	// Which device a key was copied or shown on (keys.go).
+	_, _ = db.Exec(`ALTER TABLE key_uses ADD COLUMN device TEXT NOT NULL DEFAULT ''`)
 	// The registry holds peer message history and workspace state; SQLite creates
 	// it with the process umask (typically 0644), but the config dir is 0700 and
 	// the peers secret/info files are 0600 (see internal/peers/token.go) — keep the

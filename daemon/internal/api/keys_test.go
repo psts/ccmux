@@ -15,6 +15,7 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
+	"ccmux.dev/ccmuxd/internal/passkeys"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/tmux"
@@ -77,6 +78,7 @@ func newKeysRig(t *testing.T) *keysRig {
 	s := NewServer(mgr)
 	s.peersSvc = peers.NewService(st, mgr, testSecret)
 	s.SetKeys(st)
+	s.SetPasskeys(st, func() passkeys.Site { return passkeys.HTTPS(passkeySite) })
 	s.SetAPIToken(gateToken)
 	s.own.addrs = func() ([]net.Addr, error) {
 		return []net.Addr{&net.IPNet{IP: net.ParseIP("100.99.0.1"), Mask: net.CIDRMask(32, 32)}}, nil
