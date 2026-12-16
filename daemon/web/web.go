@@ -65,6 +65,11 @@ func Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Header().Set("ETag", etag)
+		// No page may show the lens in a frame: a session could lay its own page
+		// over "Allow once" and have a person's click there answer its ask. The
+		// answer's Origin check does not see that, since the click is the lens's.
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
+		w.Header().Set("X-Frame-Options", "DENY")
 		if r.URL.Path == "/build.js" {
 			http.ServeContent(w, r, "build.js", time.Time{}, strings.NewReader(buildJS))
 			return

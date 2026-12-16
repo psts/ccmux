@@ -44,6 +44,18 @@ func TestBuildJSSaysTheBuild(t *testing.T) {
 	}
 }
 
+// A framed lens would let another page steal a click on "Allow once".
+func TestNoPageMayFrameTheLens(t *testing.T) {
+	for _, path := range []string{"/", "/threads.html", "/nothing-here"} {
+		for _, etag := range []string{"", `"` + Build + `"`} {
+			h := get(t, path, etag).Header
+			if h.Get("Content-Security-Policy") != "frame-ancestors 'none'" || h.Get("X-Frame-Options") != "DENY" {
+				t.Errorf("GET %s (If-None-Match %q): headers %v", path, etag, h)
+			}
+		}
+	}
+}
+
 // A browser that already holds this build is told so in a 304, on the shell
 // files, the page itself and build.js alike; one holding another build gets
 // the bytes.

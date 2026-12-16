@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -62,7 +63,22 @@ func runMasked(path string, argv []string, values []store.KeyValue, stdout, stde
 		s.commandEnded()
 	}
 	copying.Wait()
-	return exitCode(cmd, err), nil
+	return lostOutput(streams, exitCode(cmd, err), stderr), nil
+}
+
+// lostOutput says so when output did not reach its end (a full disk, say),
+// and then never answers 0: the command wrote into our pipe and cannot know.
+func lostOutput(streams []*maskedStream, code int, stderr io.Writer) int {
+	for _, s := range streams {
+		if s.failed == nil {
+			continue
+		}
+		fmt.Fprintln(stderr, "ccmuxd with-keys: the command ran, but not all of its output could be written:", s.failed)
+		if code == 0 {
+			code = 1 // not exitKeysFailed, which says it was not run
+		}
+	}
+	return code
 }
 
 // passSignals hands every signal to the command until it has ended.
@@ -98,6 +114,7 @@ type maskedStream struct {
 	to          *keys.Masker
 	mu          sync.Mutex
 	ended       bool
+	failed      error // the first write that did not go out; read when copy is done
 }
 
 func newMaskedStream(to *keys.Masker) (*maskedStream, error) {
@@ -117,13 +134,18 @@ func (s *maskedStream) close() {
 // command ended: all that was written is copied, however slowly it is read
 // at the other end.
 func (s *maskedStream) copy() {
-	defer s.to.Flush()
+	defer func() {
+		if err := s.to.Flush(); err != nil && s.failed == nil {
+			s.failed = err
+		}
+	}()
 	buf := make([]byte, 32<<10)
 	for {
 		s.waitOn()
 		n, err := s.read.Read(buf)
 		if n > 0 {
 			if _, werr := s.to.Write(buf[:n]); werr != nil {
+				s.failed = werr
 				s.read.Close() // nobody reads it: the command is told by its next write
 				return
 			}

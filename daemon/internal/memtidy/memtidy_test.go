@@ -540,6 +540,19 @@ func TestAnAnswerWithASecretIsLeftOutOfTheLog(t *testing.T) {
 	}
 }
 
+// A run that fails quotes what Claude said last, so the same holds for it.
+func TestAFailureWithASecretIsLeftOutOfTheLog(t *testing.T) {
+	f := newNight(t, func(context.Context, string, string) (string, error) {
+		return "", errors.New("claude: it said a-stored-key-value")
+	})
+	f.t.Secrets = func() ([]string, error) { return []string{"a-stored-key-value"}, nil }
+	f.t.Once(context.Background())
+	logs := readLog(t, f.t.StateDir)
+	if len(logs) != 1 || logs[0].Result != "failed" || strings.Contains(logs[0].Why, "a-stored-key-value") || !strings.Contains(logs[0].Why, "left out") {
+		t.Fatalf("log: %+v", logs)
+	}
+}
+
 func TestPruneBackupsKeepsTheNewest(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{"2026-11-01T0300", "2026-11-02T0300", "2026-11-03T0300", "2026-11-04T0300"} {

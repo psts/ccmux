@@ -119,6 +119,27 @@ func TestWithKeysExitCodes(t *testing.T) {
 	}
 }
 
+// Output that cannot be written is said, and is never a 0: the command has
+// ended well and knows nothing of it. "made-" starts like the key's value, so
+// it is held back and written only at the end.
+func TestWithKeysSaysWhenOutputIsLost(t *testing.T) {
+	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+	if err != nil {
+		t.Skip("no /dev/full here")
+	}
+	defer full.Close()
+	url, _ := keyDaemon(t)
+	for script, want := range map[string]int{"echo hello": 1, "printf made-": 1, "echo hello; exit 7": 7} {
+		var errs strings.Builder
+		cmd := withKeysCmd(t, url, "A", "--", "sh", "-c", script)
+		cmd.Stdout, cmd.Stderr = full, &errs
+		_ = cmd.Run()
+		if code := cmd.ProcessState.ExitCode(); code != want || !strings.Contains(errs.String(), "not all of its output") {
+			t.Errorf("%s: code %d, want %d; said %q", script, code, want, errs.String())
+		}
+	}
+}
+
 func TestWithKeysList(t *testing.T) {
 	url, _ := keyDaemon(t)
 	code, out, errs := finish(t, withKeysCmd(t, url, "-list"))

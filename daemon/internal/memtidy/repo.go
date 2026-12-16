@@ -104,7 +104,7 @@ func (t *Tidier) tidy(ctx context.Context, r repo, convs []conversation, until t
 	}
 	answer, err := t.Claude(ctx, work, prompt(r.Path, b.n))
 	if err != nil {
-		counts.Result, counts.Why, counts.CostUSD = "failed", err.Error(), answer.CostUSD
+		counts.Result, counts.Why, counts.CostUSD = "failed", sayable(err.Error(), secrets), answer.CostUSD
 		return counts, until
 	}
 	o := t.settle(r, live, read, filepath.Join(work, "memory"), secrets)
@@ -123,8 +123,8 @@ func (t *Tidier) secrets() ([]string, error) {
 	return t.Secrets()
 }
 
-// sayable is Claude's answer as the night's log keeps it: its start, or
-// why it is left out.
+// sayable is what Claude said, its answer or the error that quotes it, as
+// the night's log keeps it: its start, or why it is left out.
 func sayable(answer string, secrets []string) string {
 	if s := newSecret(nil, []byte(answer), secrets); s != "" {
 		return "(left out: it holds " + s + ")"
