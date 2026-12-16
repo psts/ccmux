@@ -187,8 +187,14 @@
   }
 
   // live is the line at the end of a running turn ("Thinking…",
-  // "Working…"; threadwork.js liveLine), a pulsing dot before it.
+  // "Working…"; threadwork.js liveLine), a pulsing dot before it. With
+  // nothing to say it is an empty line that keeps the place.
   function live(b) {
+    if (!b.text) {
+      const gap = el("div", "b-live-gap", "\u00a0");
+      gap.setAttribute("aria-hidden", "true");
+      return gap;
+    }
     const line = add(el("div", "b-live"), el("span", "live-dot"), el("span", "", b.text));
     line.setAttribute("role", "status");
     return line;

@@ -18,13 +18,17 @@
     windows: [], workspaces: [], sessions: [], threads: [], detail: null, listed: false,
     sel: R.parseThread(location.search), // what is on screen: a session, a draft, or nothing
     stream: Stream.fresh(), sock: null, retry: window.ccmuxRetry.backoff(), feedRetry: window.ccmuxRetry.backoff(),
-    drawn: new Map(), drawnFor: "", cardsSig: "", pinned: true, open: new Set(), dirty: false, jump: false,
+    drawn: new Map(), drawnFor: "", cardsSig: "", open: new Set(), dirty: false, jump: false,
     win: Win.fresh(), // how much of a long earlier conversation is drawn (threadwindow.js)
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
     draftSDK: "claude", draftModel: "", draftAdvisor: "", sdks: [], picked: "", later: new Set(), awaitBoot: null, restarted: false,
     cmds: Cmds.load(storage()), cmdsFrom: null, // each repo's last command list, for its drafts (threadcmds.js)
   };
+
+  // The conversation stays at its newest words until the reader scrolls up
+  // (threadfollow.js).
+  const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards")] });
 
   // The Settings window is the one the lens has (settingsmodal.js and the
   // tab files threads.html loads); it owns the Settings button. This page
@@ -105,7 +109,7 @@
   // An agent's earlier conversations (threadpast.js): one picked takes the
   // conversation's place, read only, until Back to now or another pick.
   const Past = window.ccmuxThreadPast.create({
-    call, sessionId: () => (S.sel.kind === "session" ? S.sel.id : ""), changed: () => { S.pinned = true; drawAll(); },
+    call, sessionId: () => (S.sel.kind === "session" ? S.sel.id : ""), changed: () => { Follow.pin(); drawAll(); },
     fail: (text) => { S.error = text; drawAll(); }, snapshot: (frame) => Stream.fromSnapshot(frame, Date.now()),
     menu: (items, ev) => {
       const box = $("caps-menu");
@@ -683,18 +687,11 @@
     return null;
   }
 
-  // pastEnd is how far the conversation's end is below what is on screen.
-  function pastEnd() {
-    const box = $("stream");
-    return box.scrollHeight - box.scrollTop - box.clientHeight;
-  }
-  const nearBottom = () => pastEnd() <= 80;
-
   // drawStream draws the blocks that changed, in place: a long conversation
   // is not rebuilt for every word that streams in.
   function drawStream() {
     const ctx = viewCtx();
-    const follow = S.pinned || S.jump;
+    const follow = Follow.pinned() || S.jump;
     S.jump = false;
     // What every block is drawn with (whose words, which session's images,
     // which of its conversations, whether Edit is offered) changed: draw anew.
@@ -731,7 +728,7 @@
     show("empty", !said.length && !S.stream.cards.length);
     $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
       : S.sel.kind === "draft" ? "Nothing here yet. Your first message starts the session." : "No messages yet.";
-    if (follow) pinToEnd();
+    if (follow) Follow.pin();
     Older.watch(past ? null : box.querySelector(".b-more"), $("stream"));
   }
 
@@ -764,7 +761,7 @@
     if (!Past.turns()) { Older.load(); return; }
     keepPlace(() => {
       S.win = Win.grow(S.win, Past.turns());
-      S.pinned = false;
+      Follow.release();
     });
   }
 
@@ -781,11 +778,12 @@
     const was = mark && mark.getBoundingClientRect().top;
     change();
     S.jump = false;
-    const pinned = S.pinned;
+    const pinned = Follow.pinned();
     drawStream();
     if (pinned) return;
     if (mark && mark.isConnected) box.scrollTop += mark.getBoundingClientRect().top - was;
     else box.scrollTop = box.scrollHeight - below;
+    Follow.mark();
   }
 
   // topBlock is the first drawn block the reader sees in box, past the
@@ -803,11 +801,12 @@
   // liveBlock is the "Thinking…" or "Working…" line (or the step an
   // Antigravity session is on) at the end of a turn that runs, as a block of
   // its own; none while a card waits on the human or an earlier
-  // conversation is on screen.
+  // conversation is on screen. While a run of tool calls says it itself the
+  // block is an empty line of the same height: without it the end of the
+  // conversation moved down and up again at every command.
   function liveBlock(past, said, step) {
     if (past || !S.stream.busy || S.stream.cards.length) return [];
-    const text = Work.liveLine(S.stream.turns, said, step);
-    return text ? [{ kind: "live", id: "now", text }] : [];
+    return [{ kind: "live", id: "now", text: Work.liveLine(S.stream.turns, said, step) }];
   }
 
   // settlePending drops the sent messages the stream now holds, and gives
@@ -818,22 +817,6 @@
     landed.forEach((p) => p.urls.forEach((u) => URL.revokeObjectURL(u)));
     S.pending = left;
     return left;
-  }
-
-  // pinToEnd keeps the newest of the conversation on screen. The page stays
-  // pinned while the reader is at the end, through words streaming in and
-  // through a picture that loads late and pushes the end down; scrolling up
-  // lets go.
-  function pinToEnd() {
-    $("stream").scrollTop = $("stream").scrollHeight;
-    S.pinned = true;
-  }
-
-  function wireStream() {
-    const scroller = $("stream");
-    const heard = () => { S.pinned = nearBottom(); };
-    scroller.addEventListener("scroll", heard);
-    scroller.addEventListener("load", () => { if (S.pinned) pinToEnd(); }, true); // an image's load does not bubble: heard on the way down
   }
 
   // drawCards rebuilds the cards only when the set of them changed, so a
@@ -1498,7 +1481,7 @@
   async function boot() {
     wireComposer();
     wireHead();
-    wireStream();
+    Follow.wire();
     document.addEventListener("keydown", onKey);
     document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); });
     window.addEventListener("popstate", () => select(R.parseThread(location.search), false));

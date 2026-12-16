@@ -262,8 +262,13 @@ a:hover { color: var(--blue-d); }
 .cards { margin-top: 18px; }
 /* Off-screen blocks of a long conversation skip layout and paint. The last
    few are always laid out, so the end the page pins to is measured, not
-   guessed (threads.js pinToEnd). */
-.blocks > :nth-last-child(n+6) { content-visibility: auto; contain-intrinsic-size: auto 120px; }
+   guessed (threadfollow.js pin). */
+/* Every block has the intrinsic size, not only those that skip: "auto"
+   keeps the height a block was last drawn with, and a browser notes that
+   only where the rule is already on. Without it a tall block fell to 120px
+   when it stopped being one of the last few, and the page jumped. */
+.blocks > * { contain-intrinsic-size: auto 120px; }
+.blocks > :nth-last-child(n+6) { content-visibility: auto; }
 .b-more { align-self: center; display: flex; align-items: center; gap: 10px; font-size: 12.5px; color: var(--muted); }
 .b-more-btn { border: 1px solid var(--line2); background: var(--card); color: var(--fg); font: inherit; padding: 4px 12px; border-radius: 999px; cursor: pointer; }
 .b-more-btn:hover { background: var(--soft); }
@@ -360,6 +365,7 @@ a:hover { color: var(--blue-d); }
 .b-bus { margin-left: 34px; display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: var(--blue-bg); border: 1px solid var(--bus-line); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .b-bus .dot { background: var(--blue); }
 .b-live { margin-left: 34px; display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted); }
+.b-live-gap { font-size: 12.5px; }
 .b-live .live-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--wait); flex: none; }
 @media (prefers-reduced-motion: no-preference) {
   .b-live .live-dot { animation: live-pulse 1.4s ease-in-out infinite; }

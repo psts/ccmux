@@ -369,6 +369,7 @@ test("a running turn ends in a live line: Thinking while thoughts stream, Workin
   assert.deepEqual(live(), ["Thinking…"]);
   await p.frame({ t: "event", seq: 8, data: { type: "message.part.updated", properties: { part: { id: "m1.1", messageID: "m1", type: "tool", tool: "run_command", callID: "c1", state: { status: "running", input: { CommandLine: "go test ./..." } } } } } });
   assert.deepEqual(live(), [], "a run still going says working… itself");
+  assert.equal(p.$("blocks").querySelectorAll(".b-live-gap").length, 1, "and its line keeps its place, so the end does not move");
   assert.equal(p.$("blocks").querySelector(".work-out").textContent, "working…");
   await p.frame({ t: "event", seq: 9, data: { type: "message.part.updated", properties: { part: { id: "m1.1", messageID: "m1", type: "tool", tool: "run_command", callID: "c1", state: { status: "completed", input: { CommandLine: "go test ./..." }, output: "ok" } } } } });
   assert.deepEqual(live(), ["Working…"], "between steps");

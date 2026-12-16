@@ -70,3 +70,24 @@ test("a message queued behind a command says what it waits on and that Stop ends
   const t = [{ id: "agy-c1", type: "local_bash", description: "Poll", since: 1 }];
   assert.notEqual(L.trayKey(t, false, "queued"), L.trayKey(t, false, ""), "the notice coming or going redraws the tray");
 });
+
+test("a shell command shows in the tray once it has run a while, so a short one never opens it", () => {
+  const seen = new Map();
+  const sh = { id: "c1", type: "local_bash", description: "go test", since: 10000 };
+  assert.deepEqual(L.settled([sh], seen, 10100, false), { tasks: [], wait: 1900 });
+  assert.deepEqual(L.settled([], seen, 10400, false), { tasks: [], wait: 0 }, "over before it showed");
+  assert.equal(seen.size, 0);
+  L.settled([sh], seen, 10000, false);
+  assert.deepEqual(L.settled([sh], seen, 12000, false).tasks, [sh]);
+  assert.deepEqual(L.settled([{ ...sh, id: "c2" }], new Map(), 99000, false).tasks.length, 1, "a page just opened shows an old one at once");
+  const ahead = { ...sh, since: 50000 }; // the daemon's clock is ahead of the page's
+  const s2 = new Map();
+  L.settled([ahead], s2, 10000, false);
+  assert.equal(L.settled([ahead], s2, 12000, false).tasks.length, 1);
+});
+
+test("a sub-agent, a task with no time, and any command a message waits behind show at once", () => {
+  const list = [{ id: "a", type: "local_agent", since: 10000 }, { id: "b", type: "local_bash" }];
+  assert.equal(L.settled(list, new Map(), 10000, false).tasks.length, 2);
+  assert.equal(L.settled([{ id: "c", type: "local_bash", since: 10000 }], new Map(), 10000, true).tasks.length, 1);
+});

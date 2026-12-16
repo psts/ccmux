@@ -61,6 +61,33 @@
     return Math.floor(m / 60) + "h" + (m % 60 ? " " + (m % 60) + "m" : "");
   }
 
+  // SETTLE_MS is how long a shell command runs before the tray shows it. An
+  // Antigravity session lists every command it runs, and most are over
+  // within a second: the tray opened and shut over the message box at each,
+  // and the conversation above it jumped.
+  const SETTLE_MS = 2000;
+
+  // settled is the tasks the tray shows now, and in how long another is due
+  // (0: none). A command that started over SETTLE_MS ago by its own time
+  // shows at once (a page just opened), else SETTLE_MS after this page
+  // first saw it, in case the two clocks differ. Anything that is not a
+  // shell command, or came with no time, shows at once; so does all of it
+  // while a message waits behind a command (now). seen is the page's
+  // memory: id → when first seen; ids that are gone are dropped from it.
+  function settled(tasks, seen, at, now) {
+    for (const id of [...seen.keys()]) if (!tasks.some((t) => t.id === id)) seen.delete(id);
+    let wait = 0;
+    const shown = tasks.filter((t) => {
+      if (!seen.has(t.id)) seen.set(t.id, at);
+      if (now || t.type !== "local_bash" || !t.since) return true;
+      const left = SETTLE_MS - Math.max(at - t.since, at - seen.get(t.id));
+      if (left <= 0) return true;
+      wait = wait ? Math.min(wait, left) : left;
+      return false;
+    });
+    return { tasks: shown, wait };
+  }
+
   // trayLine is the folded tray's words for several tasks: the first two,
   // then how many more.
   function trayLine(tasks) {
@@ -195,7 +222,12 @@
     // request is on its way. In between, tick moves its minutes on.
     let trayOpen = false;
     let drawnKey = null;
-    function drawTasks(tasks, queued) {
+    let settleTimer = 0;
+    const firstSeen = new Map();
+    function drawTasks(all, queued) {
+      const { tasks, wait } = settled(all, firstSeen, Date.now(), !!queued);
+      clearTimeout(settleTimer);
+      if (wait) settleTimer = setTimeout(draw, wait);
       const key = trayKey(tasks, trayOpen, queued);
       if (key === drawnKey) return tick();
       drawnKey = key;
@@ -276,7 +308,7 @@
     return { draw, tick };
   }
 
-  const api = { create, MODES, EFFORTS, effortOptions, taskParts, ranFor, trayLine, trayKey, limitLine, queuedLine };
+  const api = { create, MODES, EFFORTS, effortOptions, taskParts, ranFor, SETTLE_MS, settled, trayLine, trayKey, limitLine, queuedLine };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.ccmuxThreadLive = api;
 })();
