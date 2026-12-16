@@ -9,6 +9,7 @@ import {
   buildSystemPromptAppend,
   LONG_COMMAND_RULE,
   PROGRESS_RULE,
+  PROACTIVE_FIX_RULE,
   STANDING_RULES,
   claudeProjectSlug,
   commandToSkill,
@@ -132,4 +133,16 @@ test("every Antigravity session is told to write short progress lines as it work
   assert.match(PROGRESS_RULE, /find the cause or finish one phase/);
   assert.match(PROGRESS_RULE, /under 15 words/);
   assert.match(PROGRESS_RULE, /'No preamble' in CLAUDE\.md applies to final answers/);
+});
+
+test("every Antigravity session is told to propose concrete fixes when it finds a problem, brief or not", () => {
+  const none = { readFile: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; } };
+  for (const brief of ["", "Thread brief"]) {
+    const text = buildSystemPromptAppend({ brief, cwd: "/nowhere", home: "/nohome", fs: none });
+    assert.ok(text.includes(PROACTIVE_FIX_RULE), `the rule is there with brief ${JSON.stringify(brief)}`);
+    const tail = text.split("\n\n---\n\n").pop();
+    assert.ok(tail.includes(LONG_COMMAND_RULE) && tail.includes(PROGRESS_RULE) && tail.includes(PROACTIVE_FIX_RULE), "one standing-rules block");
+  }
+  assert.match(PROACTIVE_FIX_RULE, /briefly state the concrete fix/);
+  assert.match(PROACTIVE_FIX_RULE, /'no closing offer of help' in CLAUDE\.md forbids generic filler/);
 });

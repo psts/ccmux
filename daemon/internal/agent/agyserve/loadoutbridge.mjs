@@ -223,14 +223,24 @@ export const PROGRESS_RULE = `## Progress lines (ccmux)
 - During multi-step work, write short visible progress lines in message text (not only in thoughts) alongside your tool calls: (1) with your first tool call, one short sentence saying what you are checking or doing; (2) whenever you find the cause or finish one phase and start the next, one short sentence stating the finding and the next step.
 - Keep each line under 15 words, plain words, no file-by-file narration. 'No preamble' in CLAUDE.md applies to final answers, not to these brief in-progress lines.`;
 
+// PROACTIVE_FIX_RULE is said to every Antigravity session beside
+// PROGRESS_RULE. When a question turns up a real bug, gap or mismatch,
+// Gemini reads CLAUDE.md's "no closing offer of help" literally and stops
+// after describing the problem, where Claude proposes the fix and asks
+// whether to do it (noted live 2026-12-16).
+export const PROACTIVE_FIX_RULE = `## Propose fixes when you find a problem (ccmux)
+
+- When answering a question uncovers a real bug, gap, or mismatch, do not stop at describing it: briefly state the concrete fix (what it changes, rough minutes, and any caveat) and ask clearly if the person wants you to make it.
+- 'no closing offer of help' in CLAUDE.md forbids generic filler ("Let me know if you need anything else"), not proposing a specific fix for a problem you just found.`;
+
 // STANDING_RULES is ccmux's own block at the end of every Antigravity
-// session's prompt, brief or not: one block, so the two rules stay together.
-export const STANDING_RULES = `${LONG_COMMAND_RULE}\n\n${PROGRESS_RULE}`;
+// session's prompt, brief or not: one block, so the rules stay together.
+export const STANDING_RULES = `${LONG_COMMAND_RULE}\n\n${PROGRESS_RULE}\n\n${PROACTIVE_FIX_RULE}`;
 
 // buildSystemPromptAppend combines ccmux's session brief with CLAUDE.md and
 // the repo's shared MEMORY.md so Antigravity follows the same repo rules and
 // Claude-curated memory as Claude sessions, and ends with ccmux's standing
-// rules (STANDING_RULES: long commands, progress lines).
+// rules (STANDING_RULES: long commands, progress lines, proactive fixes).
 export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
   const parts = [];
   const agentsMd = cwd ? readIfPresent(fs, join(cwd, "AGENTS.md")).trim() : "";
