@@ -1065,7 +1065,7 @@ test("a right-click on a repo opens its menu, and Skills and plugins its panel; 
   p.$("tree").querySelector(".row").oncontextmenu({ preventDefault: () => { prevented = true; }, clientX: 40, clientY: 80 });
   assert.equal(prevented, true, "the browser's own menu stays shut");
   assert.equal(p.$("caps-menu").classList.contains("hidden"), false);
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Hostnames…", "Move to group›", "No group (Other)", "New group…"], "a repo in the only group can leave it or make a new one");
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Keys…", "Hostnames…", "Move to group›", "No group (Other)", "New group…"], "a repo in the only group can leave it or make a new one");
   p.$("caps-menu").querySelector(".ctx-item").click();
   await p.settle();
   assert.equal(p.$("caps-menu").classList.contains("hidden"), true);
@@ -1107,7 +1107,7 @@ test("a right-click on a thread row opens its own actions, a line, then its repo
     const items = menuItems(p);
     assert.deepEqual(items.slice(0, 9), ["Merge thread", "Close thread", "Restart", "Start over", "Rename", "Put to sleep", "End this session", "—", "Skills and plugins…"], title);
     assert.match(items[9], /^Nightly memory: on/, "the repo's switch, read after the menu opened");
-    assert.equal(items[10], "Hostnames…");
+    assert.deepEqual(items.slice(10, 12), ["Keys…", "Hostnames…"]);
     assert.ok(items.some((t) => t.startsWith("Move to group")));
     assert.equal(p.$("caps-menu").querySelector(".ctx-sep").attrs.role, "separator");
   }
@@ -1332,7 +1332,7 @@ test("Notifications on this page: Enable files the device under the page's own n
 test("the Settings window is the lens's, whole, with this page's tab in front", async () => {
   const p = await boot({ sessions: [lead], routes: capRoutes({}) });
   const tabs = p.$("settings-tabs").querySelectorAll(".settings-tab");
-  assert.deepEqual(tabs.map((t) => t.textContent), ["Skills and plugins", "Accounts", "Harnesses", "Agents", "Tasks", "Sandbox", "Notifications"]);
+  assert.deepEqual(tabs.map((t) => t.textContent), ["Skills and plugins", "Accounts", "Harnesses", "Agents", "Tasks", "Sandbox", "Notifications", "Keys"]);
   p.$("open-settings").click();
   await p.settle();
   const reads = p.book.calls.filter((c) => c.method === "GET").map((c) => c.url);
@@ -1811,14 +1811,14 @@ test("a group's menu moves it and opens it alone; Other has none of that", async
   const p = await boot({ ...twoGroups(), workspaces: [...twoGroups().workspaces, { id: "ws3", name: "loose", repoPath: "/p/loose" }] });
   p.$("tree").querySelectorAll(".group-head .side-more")[0].click();
   const items = () => p.$("caps-menu").querySelectorAll(".ctx-item");
-  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Move down", "Open alone in a new window", "Add a repo here…"]);
-  items()[1].click();
+  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move down", "Open alone in a new window", "Add a repo here…"]);
+  items()[2].click();
   await p.settle();
   assert.deepEqual(puts(p), [["/v1/me/sidebar/order?user=Pat", { windowIds: ["w2", "w1"] }]]);
   assert.deepEqual(groupNames(p), ["dasha", "ChartLabs", "Other"], "moved at once");
   p.$("tree").querySelectorAll(".group-head .side-more")[1].click();
-  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Move up", "Open alone in a new window", "Add a repo here…"]);
-  items()[2].click();
+  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move up", "Open alone in a new window", "Add a repo here…"]);
+  items()[3].click();
   assert.deepEqual(p.book.opened, [["/threads.html?g=w1", "_blank"]]);
   assert.deepEqual(groupNames(p), ["dasha", "ChartLabs", "Other"], "Other stays last");
   assert.equal(p.$("tree").querySelectorAll(".group-fold").length, 2, "Other has no chevron");
@@ -1832,7 +1832,7 @@ test("a page opened for one group shows it alone, unfolded, and keeps to it", as
   assert.equal(p.$("tree").querySelectorAll(".row").length, 1, "its repos show though the person folded it");
   assert.equal(p.$("tree").querySelector(".side-alone").href, "/threads.html");
   p.$("tree").querySelector(".group-head .side-more").click();
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Add a repo here…"]);
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Add a repo here…"]);
   p.$("tree").querySelector(".row").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?s=d1&g=w2");
@@ -1853,7 +1853,7 @@ test("a repo moves to another group from its menu, after the person says yes, an
   const p = await boot({ ...twoGroups(), confirm: (q) => { asked.push(q); return answer; },
     routes: [[/^PUT \/v1\/workspaces\/ws1\/group$/, (body) => { moved.push(body); return {}; }]] });
   const box = menuOf(p, "app");
-  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Hostnames…", "Move to group›", "dasha", "No group (Other)", "New group…"]);
+  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Keys…", "Hostnames…", "Move to group›", "dasha", "No group (Other)", "New group…"]);
   const sub = box.querySelector(".ctx-sub");
   assert.ok(sub.classList.contains("hidden"), "its groups wait behind the arrow");
   itemNamed(box, "Move to group›").click();
@@ -2071,6 +2071,143 @@ test("Notes opens the repo's own notes in the pop-up, saves on Esc, and a save e
   assert.equal(area.value, "dasha's", "nothing unsaved here, so the change is taken");
 });
 
+// --- keys ---
+
+// keyRoutes answer as the daemon does, over a list the case can look at.
+function keyRoutes(list, sent) {
+  const scopes = [{ scope: "repo", scopeId: "/p/app" }, { scope: "window", scopeId: "w1" }, { scope: "global", scopeId: "" }];
+  const note = (method) => (body) => { sent.push([method, body]); return {}; };
+  return [
+    [/^GET \/v1\/workspaces\/ws1\/keys$/, () => ({ scopes, keys: list })],
+    [/^GET \/v1\/windows\/w1\/keys$/, () => ({ scopes: scopes.slice(1), keys: list.filter((k) => k.scope !== "repo") })],
+    [/^GET \/v1\/keys$/, () => ({ scopes: scopes.slice(2), keys: list.filter((k) => k.scope === "global") })],
+    [/^GET \/v1\/workspaces\/ws1\/keys\/uses$/, () => ({ uses: [{ id: 1, scope: "repo", at: Date.now() - 120000, name: "STRIPE", action: "used", who: "app-task-7", command: "<b>pay</b> [STRIPE]" }] })],
+    [/^POST .*\/keys$/, note("POST")], [/^PATCH \/v1\/keys\//, note("PATCH")], [/^DELETE \/v1\/keys\//, note("DELETE")],
+  ];
+}
+const twoKeys = () => [
+  { id: 1, scope: "repo", name: "STRIPE", note: "Own account", lastUsedAt: 0 },
+  { id: 2, scope: "window", name: "STRIPE", note: "Test mode", lastUsedAt: 0, replacedBy: "repo" },
+];
+const type = (sheet, cls, text) => { const i = sheet.querySelector(cls); i.value = text; i.oninput(); };
+const press = (box, text) => box.querySelectorAll("button").find((b) => b.textContent === text).click();
+
+test("Keys on a repo's menu has a tab per level with counts, and strikes out what a closer level replaces", async () => {
+  const p = await boot({ routes: keyRoutes(twoKeys(), []) });
+  itemNamed(menuOf(p, "app"), "Keys…").click();
+  await p.settle();
+  const sheet = p.$("keys-sheet");
+  assert.ok(!p.$("keys-overlay").classList.contains("hidden"));
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "app · keys");
+  assert.deepEqual(sheet.querySelectorAll(".keys-tabs .seg-opt").map((b) => b.textContent), ["app (1)", "ChartLabs (1)", "Everywhere (0)"]);
+  const rows = () => sheet.querySelectorAll(".key-row").map((r) => [r.classList.contains("off"), r.querySelector(".key-text").children.map((c) => c.textContent)]);
+  assert.deepEqual(rows(), [[false, ["STRIPE", "Own account", "Never used"]]]);
+  press(sheet, "ChartLabs (1)");
+  assert.deepEqual(rows(), [[true, ["STRIPE", "Test mode", "Not used here: app has its own."]]]);
+  press(sheet, "Use log");
+  await p.settle();
+  assert.equal(sheet.querySelector(".key-use").textContent, "2 min agoSTRIPE (app) used by app-task-7<b>pay</b> [STRIPE]", "a command is text");
+  p.doc.handlers.keydown({ key: "Escape", target: p.doc.body, preventDefault() {} });
+  assert.ok(p.$("keys-overlay").classList.contains("hidden"));
+});
+
+test("a key is added on the level picked, its value never drawn again, and the form outlives a refusal", async () => {
+  const sent = [], list = twoKeys();
+  let refuse = true;
+  const routes = keyRoutes(list, sent);
+  const p = await boot({ routes: [[/^POST \/v1\/windows\/w1\/keys$/, (body) => {
+    if (refuse) throw new Error("PATH is not a name a key may have");
+    sent.push(body);
+    return {};
+  }], ...routes] });
+  itemNamed(menuOf(p, "app"), "Keys…").click();
+  await p.settle();
+  const sheet = p.$("keys-sheet");
+  press(sheet, "+ Add key");
+  const submit = async () => { await sheet.querySelector(".key-form").onsubmit({ preventDefault() {} }); await p.settle(); };
+  assert.equal(sheet.querySelector(".key-value").type, "password");
+  await submit();
+  assert.equal(sheet.querySelector(".key-form .cap-error").textContent, "Give it a name.");
+  let stopped = false;
+  sheet.querySelector(".key-value").onpaste({ clipboardData: { getData: () => "a\nb" }, preventDefault: () => { stopped = true; } });
+  assert.ok(stopped, "a paste of two lines does not go in as one");
+  type(sheet, ".key-name", "NEW_KEY");
+  type(sheet, ".key-value", "made-up-value");
+  type(sheet, ".key-about", "For tests");
+  const level = sheet.querySelector(".key-level");
+  level.value = "window";
+  level.onchange();
+  await submit();
+  assert.equal(sheet.querySelector(".key-name").value, "NEW_KEY", "what was typed stays after a refusal");
+  p.$("keys-overlay").onclick({ target: p.$("keys-overlay") });
+  assert.ok(!p.$("keys-overlay").classList.contains("hidden"), "a click beside a half-typed key keeps it");
+  refuse = false;
+  await submit();
+  assert.deepEqual(sent, [{ name: "NEW_KEY", note: "For tests", value: "made-up-value" }]);
+  assert.equal(sheet.querySelector(".key-form"), null);
+  assert.match(sheet.querySelector(".cap-note").textContent, /^NEW_KEY is saved/);
+  assert.equal(sheet.querySelector(".keys-tabs .seg-opt.on").textContent, "ChartLabs (1)", "the tab it was saved on");
+});
+
+test("Edit changes the note or the value, and Delete wants a second press", async () => {
+  const sent = [];
+  const p = await boot({ routes: keyRoutes(twoKeys(), sent) });
+  itemNamed(menuOf(p, "app"), "Keys…").click();
+  await p.settle();
+  const sheet = p.$("keys-sheet");
+  press(sheet, "Edit");
+  assert.equal(sheet.querySelector(".key-value").value, "", "the value is never filled in");
+  type(sheet, ".key-about", "Live");
+  await sheet.querySelector(".key-form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  press(sheet, "Edit");
+  press(sheet, "Delete");
+  assert.equal(sent.length, 1, "one press deletes nothing");
+  press(sheet, "Really delete?");
+  await p.settle();
+  assert.deepEqual(sent, [["PATCH", { note: "Live" }], ["DELETE", undefined]]);
+  press(sheet, "Edit");
+  p.doc.handlers.keydown({ key: "Escape", target: p.doc.body, preventDefault() {} });
+  assert.ok(!p.$("keys-overlay").classList.contains("hidden"), "Escape closes the form first");
+});
+
+test("a key cannot be added before the levels are read; Keys reads them again after a failure", async () => {
+  let down = true;
+  const p = await boot({ routes: [[/^GET \/v1\/keys$/, () => { if (down) throw new Error("db gone"); return { scopes: [{ scope: "global", scopeId: "" }], keys: [] }; }], ...keyRoutes([], [])] });
+  p.$("open-settings").click();
+  await p.settle();
+  const tab = p.doc.querySelector(".keys-tab");
+  press(tab, "+ Add key");
+  assert.equal(tab.querySelector(".key-form"), null);
+  assert.match(tab.querySelector(".cap-error").textContent, /could not be read: .*db gone/, "the reason stays on screen");
+  down = false;
+  press(tab, "Keys");
+  await p.settle();
+  press(tab, "+ Add key");
+  type(tab, ".key-name", "A_KEY");
+  type(tab, ".key-value", "made-up-value");
+  await tab.querySelector(".key-form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.deepEqual(p.book.calls.filter((c) => c.method === "POST" && c.url.endsWith("/keys")).map((c) => [c.url, c.body]), [["/v1/keys", { name: "A_KEY", note: "", value: "made-up-value" }]]);
+});
+
+test("the Settings window has a Keys tab for the ones everywhere, and a group its own dialog", async () => {
+  const list = [...twoKeys(), { id: 3, scope: "global", name: "GITHUB", note: "", lastUsedAt: 0 }];
+  const p = await boot({ routes: keyRoutes(list, []) });
+  p.$("open-settings").click();
+  await p.settle();
+  const tab = p.doc.querySelector(".keys-tab");
+  assert.deepEqual(tab.querySelectorAll(".key-title").map((n) => n.textContent), ["GITHUB"]);
+  assert.equal(tab.querySelector(".keys-tabs"), null, "one level needs no tabs");
+  const group = p.$("tree").querySelector(".group-name") || p.$("tree").querySelector(".group");
+  let node = group;
+  while (node && !node.oncontextmenu) node = node.parentNode;
+  node.oncontextmenu({ preventDefault() {}, clientX: 1, clientY: 1 });
+  itemNamed(p.$("caps-menu"), "Keys…").click();
+  await p.settle();
+  assert.deepEqual(p.$("keys-sheet").querySelectorAll(".keys-tabs .seg-opt").map((b) => b.textContent), ["ChartLabs (1)", "Everywhere (1)"]);
+});
+
 // --- a repo's Hostnames ---
 
 test("Hostnames opens from a repo's menu with what listens, maps a port, saves the names and reads the lists again", async () => {
@@ -2081,7 +2218,7 @@ test("Hostnames opens from a repo's menu with what listens, maps a port, saves t
     [/^PUT \/v1\/workspaces\/ws1\/hostnames$/, (body) => { saved.push(body); return {}; }],
   ] });
   const box = menuOf(p, "app");
-  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent).slice(0, 4), ["Skills and plugins…", "Nightly memory: …", "Hostnames…", "● app : 3000"], "a saved name opens from the menu");
+  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent).slice(0, 5), ["Skills and plugins…", "Nightly memory: …", "Keys…", "Hostnames…", "● app : 3000"], "a saved name opens from the menu");
   itemNamed(box, "● app : 3000").click();
   assert.deepEqual(p.book.opened.at(-1), ["https://app.example.invalid", "_blank"]);
   menuOf(p, "app");

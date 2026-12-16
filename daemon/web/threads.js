@@ -59,10 +59,16 @@
   });
   const hostItems = (r) => [["Hostnames…", () => Hosts.open(r)],
     ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id)).map((l) => [l.label, () => window.open(l.url, "_blank")])];
+  // The keys sessions may use (threadkeysctl.js): a repo's and a group's
+  // "Keys…", and the Settings window's Keys tab for the ones everywhere.
+  const Keys = window.ccmuxThreadKeysCtl.create({
+    call, windowName: (id) => (S.windows.find((w) => w.id === id) || {}).name || "", settings: Settings,
+    overlay: () => $("keys-overlay"), sheet: () => $("keys-sheet"),
+  });
   const Caps = window.ccmuxThreadCapsCtl.create({
     call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q), settings: Settings,
     fail: (text) => { S.error = text; drawAll(); },
-    groupItems: (g) => [...Side.menuItems(g), ...Groups.groupItems(g)], repoItems: (r) => [...hostItems(r), ...Groups.repoItems(r)],
+    groupItems: (g) => [...Keys.groupItems(g), ...Side.menuItems(g), ...Groups.groupItems(g)], repoItems: (r) => [...Keys.repoItems(r), ...hostItems(r), ...Groups.repoItems(r)],
     threadItems: (sess) => threadItems(sess),
   });
 
@@ -1401,7 +1407,7 @@
   const editable = (t) => !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
   function onKey(e) {
-    if (e.key === "Escape" && (Notes.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Settings.escape())) return;
+    if (e.key === "Escape" && (Notes.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
     if (e.metaKey || e.ctrlKey || e.altKey || editable(e.target)) return; // a digit typed into the composer is a digit
     if ("1234".includes(e.key) && View.pressKey($("cards"), e.key)) e.preventDefault();

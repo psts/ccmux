@@ -391,6 +391,50 @@ host's network, so without it `PUT /v1/sandbox` switched the walls off and
 - The LLM proxy (`/llm/pane/...`, its own port) is not gated: sessions need
   it, and it starts and configures nothing.
 
+## Keys
+
+Since task #346 ccmux keeps the API keys sessions use, at three levels: a
+repo, a window (the sidebar's group) and everywhere. **The closest level
+wins.** A session is told names and notes, never values, and uses one with
+`ccmuxd with-keys NAME -- command` (`-list` names them). People manage them
+on the thread page: "Keys…" in the menu of a repo or a group, and Settings >
+Keys. Apps' own `.env.local` files are not part of this.
+
+- **A key belongs to its level, never to a person.** Anyone the tailnet
+  vouches for manages them all; the use log (90 days) is a record of who did
+  what. The daemon's owner setting plays no part.
+- **Where:** the tables `keys` and `key_uses` (`store/keys.go`), the values in
+  plain text: the file is 0600 in the daemon's config folder, which the walls
+  hide. The rules are `internal/keys`, the routes `api/keys.go`. A repo's
+  keys are on its main folder (`todos.Keys`), so worktrees share them; a role
+  agent gets its window's and the ones everywhere only. A window with keys
+  is kept when its last repo leaves it.
+- **One route answers with values:** `POST /v1/panes/{id}/keys`
+  (`api/keys_pane.go`), from this machine, on that pane's own token, while the
+  pane is there. The API token is not enough. Every other answer, error, log
+  line and use-log row is without them (`store.Secret` prints as `[hidden]`;
+  `TestKeys_AValueIsInNoAnswerLogOrUseRow` in `api/keys_test.go` looks for a marker value
+  everywhere). Keep both true for a new route.
+- **`with-keys` uses only the pane's environment** (`CCMUX_DAEMON_URL`,
+  `CCMUX_PANE_ID`, `CCMUX_PANE_TOKEN`), so it can work behind the walls. It
+  replaces a value of 8 characters or more in the command's output by
+  `[NAME]`. `$NAME` must be expanded inside the command: `with-keys A -- sh -c
+  'curl -H "Authorization: Bearer $A" URL'`.
+- **What sessions read is `buscontext`** (`keys.go`): names outlast notes when
+  room runs out. It is made at a session's start; a new key works at once.
+- **The nightly memory tidy-up** refuses a stored value like the API token. A
+  night that cannot read the keys fails before its Claude runs.
+- **What it does not protect:**
+  - Any session can print a key of its own scope. The masking stops an
+    accident, not a command that encodes the value or writes it to a file.
+  - Any program a session runs inherits its pane token, and could fetch those
+    keys itself.
+  - With the sandbox off a session can read the database file.
+  - With Claude Code's own shell sandbox on (`shellBox`) a command reaches no
+    address on this machine, so `with-keys` cannot reach the daemon.
+  - `GET /v1/panes/{id}/bus-context` takes no token, so any local process that
+    names a pane reads its keys' names and notes.
+
 ## A queued task's builders are sessions (Linux)
 
 Since task #176 the Claude that builds one part of a queued task is a runner

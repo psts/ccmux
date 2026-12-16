@@ -634,6 +634,35 @@ a:hover { color: var(--blue-d); }
 .hn-actions { display: flex; justify-content: flex-end; }
 .hn-actions .primary { height: 32px; min-width: 88px; }
 
+/* The Keys dialog and its Settings tab (threadkeysctl.js). */
+.keys-tab { gap: 12px; font-size: 13.5px; }
+.keys-about { margin: 0; font-size: 12.5px; color: var(--muted); }
+.keys-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
+.keys-levels { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.keys-tabs { max-width: 100%; }
+.keys-tabs .seg-opt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.keys-hint, .key-note, .key-state, .key-when { font-size: 12.5px; color: var(--muted); }
+.key-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; align-items: start; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+.key-row:last-child, .key-use:last-child { border-bottom: 0; }
+.key-row .plain.small, .key-acts .plain.small { margin-top: 0; }
+.key-text, .key-did { min-width: 0; overflow-wrap: anywhere; }
+.key-title { font-family: var(--mono); font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.key-note { color: var(--fg2); }
+.key-row.off .key-title { text-decoration: line-through; color: var(--muted); }
+.key-form { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--line3); border-radius: 8px; padding: 12px; }
+.key-field { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; }
+.key-field .nr-input, .key-field .nr-select { width: 100%; flex: none; height: 34px; font-weight: 400; background: var(--main); }
+.key-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.key-acts .key-delete { margin-left: auto; color: var(--red); }
+.key-form .cap-error:empty { display: none; }
+.key-use { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 12px; padding: 8px 12px; border-bottom: 1px solid var(--line); font-size: 13px; }
+.key-cmd { font-family: var(--mono); font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 560px) {
+  .key-field .nr-input, .key-field .nr-select { height: 42px; font-size: 16px; } /* 16px: iOS zooms into a smaller one */
+  .key-row .plain.small, .key-acts button, .keys-tools button, .keys-tabs .seg-opt { min-height: 40px; }
+  .key-use { grid-template-columns: minmax(0, 1fr); }
+}
+
 .overlay { position: fixed; inset: 0; z-index: 20; background: var(--scrim); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 16px 16px; overflow-y: auto; }
 .sheet { background: var(--card); color: var(--fg); border-radius: 12px; box-shadow: 0 8px 30px var(--shadow); width: 100%; max-width: 760px; display: flex; flex-direction: column; }
 .sheet.narrow { max-width: 620px; }
@@ -644,11 +673,11 @@ a:hover { color: var(--blue-d); }
 .caps-tab { display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; }
 /* The Settings window on this page. Its look is settings.css, the same on
    the lens; these are the two places this page needs room the lens does
-   not: it has a sixth tab, so on a phone the bar scrolls instead of
-   squeezing its names, and its font is wider, so the agent editor's
+   not: it has two tabs more, so they stand closer, and on a phone the bar
+   scrolls instead of squeezing its names, and its font is wider, so the agent editor's
    longest one-line tick wraps instead of running past the sheet. */
 .ccmux-settings .settings-tabs { overflow-x: auto; scrollbar-width: none; }
-.ccmux-settings .settings-tab { flex: none; white-space: nowrap; }
+.ccmux-settings .settings-tabs .settings-tab { flex: none; white-space: nowrap; padding: 7px 10px; }
 .ccmux-settings .agent-modal-body .hx-confirm { white-space: normal; }
 .sheet-body { padding: 16px 18px 18px; display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; }
 .cap-label { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }

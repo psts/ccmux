@@ -221,6 +221,11 @@
     <div id="hosts-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Hostnames"></div>
   </div>
 
+  <!-- The keys of a repo or a group (threadkeysctl.js). -->
+  <div id="keys-overlay" class="overlay hidden">
+    <div id="keys-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Keys"></div>
+  </div>
+
   <!-- A repo's Notes (threadnotesctl.js): the old lens's Scratchpad, big. -->
   <div id="notes-overlay" class="overlay notes-overlay hidden">
     <div id="notes-sheet" class="sheet notes-sheet" role="dialog" aria-modal="true" aria-label="Notes"></div>
@@ -228,7 +233,8 @@
 
   <!-- The Settings window (settingsmodal.js) makes its own markup, and each
        tab is its own file; the lens loads the same block. This page's own
-       tab, Skills and plugins, joins it from threadcapsctl.js. -->
+       tabs join it from threadcapsctl.js (Skills and plugins) and
+       threadkeysctl.js (Keys). -->
   <script src="/dom.js"></script>
   <script src="/identity.js"></script>
   <script src="/settingsmodal.js"></script>
@@ -286,6 +292,8 @@
   <script src="/threadlive.js"></script>
   <script src="/threadmention.js"></script>
   <script src="/threadhostnamesctl.js"></script>
+  <script src="/threadkeys.js"></script>
+  <script src="/threadkeysctl.js"></script>
   <script src="/notes.js"></script>
   <script src="/threadnotesctl.js"></script>
   <script src="/drawerswipe.js"></script>
