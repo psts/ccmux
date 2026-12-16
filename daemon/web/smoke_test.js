@@ -1104,6 +1104,12 @@ async function pageWindowCases() {
   check("the window that takes a tap by message clears the stash",
     owner.cacheDeletes.includes("/__ccmux_pending_nav") && attachedTo(owner).includes("ws-2"),
     `deletes ${owner.cacheDeletes.join()}, attached ${attachedTo(owner).join()}`);
+  // A tap that names another page (an ask for a key, on the thread page) goes there.
+  const other = run({ windowsReply: twoWindows, search: "?w=win-a", withPush: true });
+  await settle();
+  for (const fn of other.swListeners) fn({ data: { type: "ccmux-navigate", url: "/threads.html?s=s1" } });
+  await settle();
+  check("a tap for another page opens that page", other.ctx.location.href === "/threads.html?s=s1", `at ${other.ctx.location.href}`);
   // Only a missed message leaves a stash to read, and the window that reads it
   // is the one the tap brought back: an iPhone's single window showing Mixed
   // must still open a ChartLabs session it was tapped for.

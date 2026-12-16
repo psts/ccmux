@@ -131,7 +131,7 @@ const lead = { id: "lead1", workspaceId: "ws1", kind: "lead", cwd: "/p/app", mod
 
 async function boot(opts = {}) {
   const doc = page();
-  const book = { calls: [], sockets: [], timers: [], intervals: [], frames: [], pushed: [], opened: [] };
+  const book = { calls: [], sockets: [], timers: [], intervals: [], frames: [], pushed: [], opened: [], stash: opts.stash };
   const workspaces = opts.workspaces || [repo];
   const lists = { windows: opts.windows || [{ id: "w1", name: "ChartLabs", workspaceIds: workspaces.map((w) => w.id) }], workspaces, sessions: opts.sessions || [] };
   const routes = [
@@ -190,7 +190,7 @@ async function boot(opts = {}) {
 // notification tap waits in). Made once per boot and kept on the book.
 function pushBrowser(book) {
   if (book.push) return book.push;
-  Object.assign(book, { swMessage: [], cacheOpens: 0, subscription: null });
+  Object.assign(book, { swMessage: [], cacheOpens: 0, stash: book.stash || "", subscription: null });
   const made = { endpoint: "https://push.example.invalid/abc", toJSON: () => ({ endpoint: made.endpoint, keys: { p256dh: "k", auth: "a" } }), unsubscribe: async () => { book.subscription = null; } };
   const reg = { pushManager: { getSubscription: async () => book.subscription, subscribe: async () => { book.subscription = made; return made; } } };
   book.push = {
@@ -198,7 +198,7 @@ function pushBrowser(book) {
     globals: {
       PushManager: function () {}, Notification: { permission: "default", requestPermission: async () => "granted" },
       atob: (x) => Buffer.from(x, "base64").toString("binary"), Uint8Array,
-      caches: { open: async () => { book.cacheOpens++; return { match: async () => undefined, delete: async () => true }; } },
+      caches: { open: async () => { book.cacheOpens++; return { match: async () => (book.stash ? { text: async () => book.stash } : undefined), delete: async () => { book.stash = ""; return true; } }; } },
     },
   };
   return book.push;
@@ -1297,7 +1297,7 @@ test("a folded source stays folded on the next visit, and a stored value that is
 
 test("Notifications on this page: Enable files the device under the page's own name, and a tap stays the page's to follow", async () => {
   const vapid = [/^GET \/v1\/push\/vapid/, () => ({ key: "QUJD" })];
-  const p = await boot({ sessions: [lead], push: true, routes: [vapid, ...capRoutes({})] });
+  const p = await boot({ sessions: [lead], push: true, stash: "/?ws=ws1&t=1", routes: [vapid, ...capRoutes({})] });
   p.$("open-settings").click();
   await p.settle();
   assert.equal(p.$("notif-status").textContent, "Get a push when a session needs you — even with ccmux closed.");
@@ -1319,7 +1319,9 @@ test("Notifications on this page: Enable files the device under the page's own n
   p.book.swMessage[0]({ data: { type: "ccmux-navigate", url: "/?ws=ws1" } });
   await p.settle();
   assert.equal(p.where(), "/?ws=ws1");
-  assert.equal(p.book.cacheOpens, 0, "the stashed tap is left for a lens to take");
+  assert.equal(p.book.stash, "/?ws=ws1&t=1", "the stashed tap is left for a lens to take");
+  // A tap for this page is spent once it has loaded, or a lens would follow it too.
+  assert.equal((await boot({ sessions: [lead], push: true, stash: "/threads.html?s=lead1&t=1", routes: [vapid, ...capRoutes({})] })).book.stash, "");
   // A daemon that cannot vouch: the stored name, as on the events socket.
   const plain = await boot({ sessions: [lead], push: true, routes: [vapid, [/^GET \/v1\/whoami/, () => ({ vouched: false, login: "stored-name" })], ...capRoutes({})] });
   plain.$("open-settings").click();
@@ -3097,4 +3099,189 @@ test("a long conversation's left conversations are read and drawn only once it i
   assert.equal(blocks.querySelector(".b-more"), null, "read whole: no line");
   assert.deepEqual(blocks.children.slice(0, 3).map((b) => b.className), ["b-user", "b-divider", "b-user"]);
   assert.equal(blocks.children[0].querySelector(".bubble").textContent, "earlier words");
+});
+
+// --- keys that ask a person first ---
+
+const D = "https://d.example.invalid";
+const keyAsk = (over) => ({ id: 7, sessionId: "lead1", workspaceId: "ws1", project: "app", who: "app", keys: [{ name: "PROD", note: "Live payments", ask: true }], command: "./deploy <b>now</b>", createdAt: 1, endsAt: 3600001, ...over });
+// askPage is the page over a daemon with these asks; state is what it answers.
+async function askPage(asks, opts = {}) {
+  const state = { asks, cannot: "", origin: D, sent: [], ...opts.state };
+  const p = await boot({
+    sessions: [{ ...lead, attention: "idle" }, { ...lead, attention: "idle", paneId: "pane2", id: "t2", kind: "", title: "Other", createdAt: 2 }], search: opts.search || "?s=lead1",
+    routes: [
+      [/^GET \/v1\/key-asks$/, () => { if (state.down) throw new Error("gone"); return { asks: state.asks, cannot: state.cannot, origin: state.origin }; }],
+      [/^POST \/v1\/key-asks\/7$/, (body) => { state.sent.push(body); if (state.refuse) return { fail: 409, error: state.refuse }; state.asks = state.asks.filter((a) => a.id !== 7); return { state: "allowed" }; }],
+      ...keyRoutes([], []),
+    ],
+    globals: { location: { search: opts.search || "?s=lead1", protocol: "https:", host: "d", href: "", origin: opts.here || D } },
+  });
+  const changed = async () => { p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "key-asks-changed" }) }); await p.settle(); };
+  const row = (name) => p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes(name));
+  return { p, state, changed, row, box: p.$("key-asks"), card: () => p.$("key-asks").querySelector(".key-ask") };
+}
+const waits = (row) => row.classList.contains("att-waiting");
+
+test("an ask for a key is a card in its own session's conversation, marks its row, and is allowed once", async () => {
+  const k = await askPage([]);
+  assert.equal(k.card(), null);
+  k.state.asks = [keyAsk()];
+  await k.changed();
+  const text = k.card().textContent;
+  for (const want of ["app wants to use PROD", "Live payments", "./deploy <b>now</b>"]) assert.ok(text.includes(want), want);
+  assert.ok(waits(k.row("app")) && !waits(k.row("Other")));
+  assert.equal(k.p.$("state").textContent, "Needs you");
+  // The session's own signal does not take the mark away.
+  k.p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "attention", pane: "pane1", state: "running" }) });
+  await k.p.settle();
+  assert.ok(waits(k.row("app")));
+  // A digit answers the runner's cards, never this one.
+  k.p.doc.handlers.keydown({ key: "1", target: k.p.doc.body, preventDefault() {} });
+  await k.p.settle();
+  assert.deepEqual(k.state.sent, []);
+  k.row("Other").click();
+  await k.p.settle();
+  assert.equal(k.card(), null, "not in another conversation");
+  k.row("app").click();
+  await k.p.settle();
+  press(k.box, "Allow once");
+  await k.p.settle();
+  assert.deepEqual(k.state.sent, [{ allow: true }]);
+  assert.equal(k.card(), null);
+  assert.ok(!waits(k.row("app")));
+});
+
+test("an answer that came too late stays on screen with why until it is dismissed, in the conversation and in Settings", async () => {
+  const k = await askPage([keyAsk(), keyAsk({ id: 8, command: "./other" })]);
+  // As the daemon does: the ask is no longer open, and the answer is refused.
+  k.state.refuse = "pat has answered this already: allowed";
+  k.state.asks = [k.state.asks[1]];
+  press(k.box, "Deny");
+  await k.p.settle();
+  await k.changed();
+  const tab = k.p.doc.querySelector(".keys-tab");
+  k.p.$("open-settings").click();
+  await k.p.settle();
+  for (const box of [k.box, tab]) {
+    const cards = box.querySelectorAll(".key-ask");
+    assert.equal(cards.length, 2);
+    assert.match(cards[0].textContent, /Not sent: pat has answered this already: allowed/);
+    assert.deepEqual(cards.map((c) => c.querySelectorAll("button").map((b) => b.textContent)), [["OK"], ["Allow once", "Deny"]], "the one that waits can still be answered");
+    assert.deepEqual(cards.map((c) => c.querySelector(".ask-label").textContent), ["Over", "Needs you"]);
+  }
+  press(k.box, "OK");
+  await k.p.settle();
+  assert.deepEqual([k.box, tab].map((b) => b.querySelectorAll(".key-ask").length), [1, 1]);
+  assert.ok(waits(k.row("app")), "the other one still waits");
+  Object.assign(k.state, { asks: [] });
+  await k.changed();
+  assert.equal(k.card(), null);
+  assert.ok(!waits(k.row("app")));
+});
+
+test("Deny says no, a failure leaves the ask to be answered again, and somebody else's answer takes it away", async () => {
+  const k = await askPage([keyAsk({ cut: 40 })], { state: { refuse: "the keys could not be read" } });
+  assert.match(k.card().textContent, /40 more characters are not shown/);
+  press(k.box, "Deny");
+  await k.p.settle();
+  assert.deepEqual(k.state.sent, [{ allow: false }]);
+  assert.match(k.card().querySelector(".ask-error").textContent, /^Not sent: the keys could not be read/);
+  k.state.refuse = "";
+  k.state.asks = [keyAsk({ id: 9 })];
+  await k.changed();
+  assert.equal(k.box.querySelectorAll(".key-ask").length, 2, "what was not sent is still told beside a new one");
+  press(k.box, "OK");
+  await k.p.settle();
+  k.state.down = true;
+  await k.changed();
+  assert.ok(k.card(), "a read that fails keeps the card");
+  Object.assign(k.state, { down: false, asks: [] });
+  await k.changed();
+  assert.equal(k.card(), null);
+});
+
+test("a page that may not answer has no buttons, but says where to", async () => {
+  for (const [opts, want] of [[{ state: { cannot: "this-machine" } }, /open ccmux on another device/], [{ here: "https://dev.example.invalid" }, /only at https:\/\/d\.example\.invalid\/threads\.html\?s=lead1/]]) {
+    const k = await askPage([keyAsk()], opts);
+    assert.deepEqual(k.card().querySelectorAll("button"), []);
+    assert.match(k.card().textContent, want);
+  }
+});
+
+test("the Keys tab has every open ask, also of a session with no conversation, and a notification opens it", async () => {
+  const k = await askPage([keyAsk(), keyAsk({ id: 8, sessionId: undefined, who: "shop", project: "shop" })], { search: "?settings=keys" });
+  assert.ok(!k.p.$("settings-modal").classList.contains("hidden"));
+  const tab = k.p.doc.querySelector(".keys-tab");
+  assert.ok(!tab.classList.contains("hidden"), "the Keys tab is the one on show");
+  const cards = () => tab.querySelectorAll(".key-ask");
+  assert.deepEqual(cards().map((c) => (c.querySelector(".key-ask-open") || {}).href), ["/threads.html?s=lead1", undefined]);
+  press(cards()[0], "Allow once");
+  await k.p.settle();
+  assert.equal(cards().length, 1, "the answered one is gone from the open tab");
+});
+
+test("Ask me first: a tick on the form, a tag on the row, and a touch to take it off", async () => {
+  const sent = [];
+  let open = false;
+  const list = [{ id: 1, scope: "repo", name: "PROD", note: "", lastUsedAt: 0, ask: true }];
+  const k = await keyPage({ keys: list, routes: [
+    [/^PATCH \/v1\/keys\/1$/, (body) => { sent.push(body); return open ? {} : { fail: 401, code: "locked", error: "use your passkey" }; }],
+    [/unlock\/finish$/, () => { open = true; return { msLeft: 300000 }; }],
+  ] });
+  assert.equal(k.sheet.querySelector(".key-tag").textContent, "Asks first");
+  const save = async () => { await k.sheet.querySelector(".key-form").onsubmit({ preventDefault() {} }); await k.p.settle(); };
+  await k.tap(k.sheet, "Edit");
+  type(k.sheet, ".key-about", "Live");
+  const tick = k.sheet.querySelector(".key-ask-first");
+  assert.equal(tick.checked, true);
+  tick.checked = false;
+  tick.onchange();
+  await save();
+  assert.ok(k.asks(), "the touch comes first");
+  assert.deepEqual(sent, []);
+  k.at.no = true;
+  await k.go();
+  assert.deepEqual(sent, [], "no touch, no change");
+  assert.equal(k.sheet.querySelector(".key-about.nr-input").value, "Live", "and the form is as it was typed");
+  k.at.no = false;
+  await k.go();
+  assert.deepEqual(sent, [{ note: "Live", ask: false }]);
+  assert.equal(k.note(), "PROD is changed.");
+  // The daemon was restarted: its unlock is gone, though this page counts on.
+  open = false;
+  await k.tap(k.sheet, "Edit");
+  type(k.sheet, ".key-value", "made-up-value");
+  await save();
+  assert.ok(k.asks(), "a refused unlock asks for another touch");
+  await k.go();
+  assert.deepEqual(sent.slice(1), [{ value: "made-up-value" }, { value: "made-up-value" }]);
+  assert.equal(k.sheet.querySelector(".key-form"), null);
+});
+
+test("asks that cannot be read are said on the page and in Settings, not taken for none", async () => {
+  const k = await askPage([keyAsk()], { search: "?settings=keys", state: { down: true } });
+  const tab = k.p.doc.querySelector(".keys-tab");
+  const said = /Whether a session waits for a key could not be read: gone/;
+  assert.match(tab.textContent, said);
+  assert.match(k.p.doc.body.textContent.replace(tab.textContent, ""), said, "the page's own bar");
+  k.state.down = false;
+  await k.changed();
+  assert.doesNotMatch(k.p.doc.body.textContent, said);
+  assert.equal(tab.querySelectorAll(".key-ask").length, 1);
+});
+
+test("Restart on the row of a session that waits for a key asks first, and an idle one does not", async () => {
+  const asked = [];
+  const p = await boot({
+    sessions: [{ ...lead, attention: "idle" }, { ...threadLead, attention: "running", state: "running" }, { ...plainThread, attention: "idle", state: "running" }], search: "?s=lead1",
+    confirm: (q) => { asked.push(q); return false; },
+    routes: [[/^GET \/v1\/key-asks$/, () => ({ asks: [keyAsk({ sessionId: threadLead.id })], cannot: "", origin: D })], ...capRoutes({})],
+  });
+  const restart = async (title) => { itemNamed(menuOf(p, title), "Restart").click(); await p.settle(); };
+  const sent = () => p.posts().filter((c) => c.url.endsWith("/restart")).map((c) => c.url);
+  await restart(threadLead.title);
+  assert.deepEqual([asked.length, sent()], [1, []]);
+  await restart(plainThread.title);
+  assert.deepEqual([asked.length, sent()], [1, [`/v1/sessions/${plainThread.id}/restart`]]);
 });

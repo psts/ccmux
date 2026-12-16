@@ -666,6 +666,23 @@ a:hover { color: var(--blue-d); }
 .key-btns { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
 .key-shown { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 6px; align-items: flex-start; font-size: 12.5px; color: var(--muted); }
 .key-shown code { max-width: 100%; font-family: var(--mono); font-size: 13px; color: var(--fg); background: var(--soft); border-radius: 6px; padding: 7px 10px; overflow-wrap: anywhere; white-space: pre-wrap; user-select: all; }
+.key-tag { display: inline-block; margin-left: 8px; padding: 1px 7px; border-radius: 999px; font-family: var(--sans, inherit); font-size: 11px; font-weight: 600; color: var(--amber); background: var(--amber-bg); border: 1px solid var(--amber-line); white-space: nowrap; }
+.key-tick { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; color: var(--fg2); cursor: pointer; }
+.key-tick input { width: 16px; height: 16px; margin: 1px 0 0; flex: none; }
+.key-tick b { color: var(--fg); }
+/* A session that waits for a person to allow a key (threadkeyasksctl.js):
+   in its conversation, and on the Settings tab. */
+.key-asks-all { display: flex; flex-direction: column; gap: 10px; }
+.key-asks-all:empty { display: none; }
+.key-ask-title { font-size: 14.5px; font-weight: 500; overflow-wrap: anywhere; }
+.key-ask-keys { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.key-ask-keys li { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
+.key-ask-cmd { margin: 0; max-height: 260px; overflow: auto; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--ask-line); background: var(--card); color: var(--fg); font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.key-ask-cut { font-size: 12.5px; font-weight: 600; color: var(--amber); }
+.key-ask .ac-perm-actions { align-items: center; }
+.key-ask .ac-perm-btn, .key-ask .ask-label { white-space: nowrap; }
+.key-ask-off { overflow-wrap: anywhere; }
+.key-ask-open { font-size: 12.5px; color: var(--blue); }
 /* Passkeys (threadpasskeysctl.js): the unlocked chip, the person's devices and the dialog. */
 .pk-chip { border: 0; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--green); background: var(--green-bg); font-variant-numeric: tabular-nums; }
 .pk-off a { overflow-wrap: anywhere; }
@@ -679,6 +696,9 @@ a:hover { color: var(--blue-d); }
   .key-row { grid-template-columns: minmax(0, 1fr); }
   .key-btns { justify-content: flex-start; }
   .pk-chip { min-height: 40px; }
+  .key-ask .ac-perm-btn { height: 44px; flex: 1; justify-content: center; }
+  .key-ask .key-ask-open { flex-basis: 100%; padding: 6px 0; text-align: center; }
+  .key-tick { min-height: 40px; }
   .key-field .nr-input, .key-field .nr-select { height: 42px; font-size: 16px; } /* 16px: iOS zooms into a smaller one */
   .key-row .plain.small, .key-acts button, .keys-tools button, .keys-tabs .seg-opt { min-height: 40px; }
   .key-use { grid-template-columns: minmax(0, 1fr); }

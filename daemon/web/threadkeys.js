@@ -42,7 +42,7 @@
     return keys.filter((k) => k.scope === scope).map((k) => {
       const by = k.replacedBy && lv.find((l) => l.scope === k.replacedBy);
       const used = k.lastUsedAt ? `Last used ${ago(k.lastUsedAt)}` : "Never used";
-      return { id: k.id, name: k.name, note: k.note || "", off: !!by, state: by ? `Not used here: ${by.name} has its own.` : used };
+      return { id: k.id, name: k.name, note: k.note || "", ask: !!k.ask, off: !!by, state: by ? `Not used here: ${by.name} has its own.` : used };
     });
   }
 
@@ -60,19 +60,26 @@
   }
 
   // body is what a form sends. An edit leaves out what did not change; an
-  // empty value means the one that is there stays.
+  // empty value means the one that is there stays. ask is "Ask me first",
+  // asked how it was.
   function body(form) {
     const note = form.note.trim();
-    if (!form.id) return { name: form.name.trim(), note, value: form.value };
-    return { ...(note !== form.was ? { note } : {}), ...(form.value ? { value: form.value } : {}) };
+    if (!form.id) return { name: form.name.trim(), note, value: form.value, ...(form.ask ? { ask: true } : {}) };
+    return { ...(note !== form.was ? { note } : {}), ...(form.value ? { value: form.value } : {}), ...(!!form.ask !== !!form.asked ? { ask: !!form.ask } : {}) };
   }
+
+  // needsTouch says whether a change wants the person's passkey: a key that
+  // asks first must not be made to stop asking, or get another value, by
+  // whoever merely reaches this page. The daemon judges it again.
+  const needsTouch = (form) => !!form.id && !!form.asked && (!form.ask || !!form.value);
 
   // pasteProblem is why a pasted text cannot be a value here: a password
   // field drops line breaks without a word, so what was saved would not be
   // what was copied. One at the end is only how it was copied.
   const pasteProblem = (text) => (/[\r\n]/.test(String(text || "").replace(/[\r\n]+$/, "")) ? "That text has more than one line. A key here is one line." : "");
 
-  const DID = { added: "added by", changed: "changed by", deleted: "deleted by", used: "used by", copied: "copied by", shown: "shown to" };
+  const DID = { added: "added by", changed: "changed by", deleted: "deleted by", used: "used by", copied: "copied by", shown: "shown to",
+    "ask-on": "set to ask first by", "ask-off": "set to ask no more by", asked: "asked for by", allowed: "allowed once by", denied: "denied by", expired: "no longer waits: the ask ended unused, from" };
 
   // uses are the use log's lines: when, which key and (with more than one
   // level) whose, who did what, and the command a session ran (the daemon
@@ -82,7 +89,7 @@
     return (list || []).map((u) => ({ when: ago(u.at), at: u.at, name: u.name, level: of(u), text: `${DID[u.action] || u.action} ${u.who || "someone"}${u.device ? ` on ${u.device}` : ""}`, command: u.command || "" }));
   }
 
-  const api = { basePath, levels, tabs, rows, check, body, pasteProblem, uses, MAX_NOTE };
+  const api = { basePath, levels, tabs, rows, check, body, needsTouch, pasteProblem, uses, MAX_NOTE };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.ccmuxThreadKeys = api;
 })();

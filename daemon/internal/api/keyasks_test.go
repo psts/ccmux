@@ -325,6 +325,7 @@ func TestKeyAsks_AValueIsInNoAsk(t *testing.T) {
 	}
 	pat := k.browser("pat@example.com")
 	run := runBody(0, "PROD", "sh", "-c", "echo '"+keyValueMark+"' x"+keyValueMark, keyValueMark)
+	_, events := k.mgr.SubscribeEvents()
 	see := func(rec *httptest.ResponseRecorder) { seen.WriteString(rec.Body.String()) }
 	see(k.pane("p-main", run))
 	seen.WriteString(<-out.bodies)
@@ -339,6 +340,13 @@ func TestKeyAsks_AValueIsInNoAsk(t *testing.T) {
 	see(pat.answer(2, false))
 	see(k.pane("p-main", run))
 	see(pat.send("GET", "/v1/keys/uses", ""))
+	for len(events) > 0 {
+		e, _ := json.Marshal(<-events)
+		seen.Write(e)
+	}
+	if !strings.Contains(seen.String(), "key-asks-changed") {
+		t.Error("no event said that an ask changed")
+	}
 	if !strings.Contains(seen.String(), "[PROD]") || !strings.Contains(seen.String(), `"action":"denied"`) {
 		t.Fatalf("the steps were not read: %s", seen.String())
 	}

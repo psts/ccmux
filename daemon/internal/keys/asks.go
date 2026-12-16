@@ -139,7 +139,11 @@ func alreadySaid(a store.KeyAsk) string {
 }
 
 // hashCommand stands for exactly this argument list: each argument goes in
-// with its length, so "a b" and "a", "b" differ.
+// with its length, so "a b" and "a", "b" differ. It is the command line a
+// person approves and no more: a file it names (a script) can be changed
+// between the ask and the run, as can the folder, the environment and stdin.
+// And the list is the caller's word: a program that calls the route with the
+// pane's token, instead of with-keys, can name one command and do another.
 func hashCommand(argv [][]byte) string {
 	h := sha256.New()
 	for _, a := range argv {

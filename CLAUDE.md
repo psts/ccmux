@@ -411,7 +411,8 @@ Keys. Apps' own `.env.local` files are not part of this.
   is kept when its last repo leaves it.
 - **Two routes answer with values:** `POST /v1/panes/{id}/keys`
   (`api/keys_pane.go`), for a session: from this machine, on that pane's own
-  token, while the pane is there; and `POST /v1/keys/{id}/reveal`
+  token, while the pane is there (a key marked "Ask me first" also wants a
+  person's yes, below); and `POST /v1/keys/{id}/reveal`
   (`api/passkeys.go`), for a person after a passkey (next section). The API
   token is enough for neither. Every other answer, error, log
   line and use-log row is without them (`store.Secret` prints as `[hidden]`;
@@ -436,6 +437,54 @@ Keys. Apps' own `.env.local` files are not part of this.
     address on this machine, so `with-keys` cannot reach the daemon.
   - `GET /v1/panes/{id}/bus-context` takes no token, so any local process that
     names a pane reads its keys' names and notes.
+
+## Keys that ask a person first
+
+Since task #348 a key can be marked "Ask me first". A `with-keys` run that
+names one waits until a person allows it, on a card in the session's
+conversation. Rules: `internal/keys/asks.go`; rows: `store/keyasks.go`
+(`key_asks`); routes: `api/keyasks.go`; the command's side:
+`cmd/ccmuxd/withkeys_wait.go`; page: `threadkeyasks.js`,
+`threadkeyasksctl.js`.
+
+- **No value of any named key leaves before the yes**, also when only one of
+  them asks. The store refuses too (`UseKeys`, `ErrKeyAsks`), whatever the
+  rules above it made of the key.
+- **One yes is for that pane, those keys and that exact argument list, once,
+  within 15 minutes.** Using it up and handing out the values is one
+  transaction. An ask nobody answers ends after an hour; a no holds for 10
+  minutes for the same command; any change of a key, its note too, or its
+  removal ends its asks and approvals. At most 5 open asks per session.
+- **`with-keys` waits 100 seconds**, because Claude Code's shell stops a
+  command at 2 minutes, then exits 125 and says to run the same command
+  again. That run finds the same ask, with no second push. The ask is a row,
+  so it outlives a daemon restart, and the command keeps trying through one.
+- **Who may answer: any person, whoever added the key**, as for Copy and Show
+  (next section: vouched for by the tailnet, on another machine, at the
+  daemon's own https page) but with no passkey. So not the API token,
+  loopback, this host's own addresses or a session, and the bus's permission
+  relay has no part in it. Never open another way in. `GET /v1/key-asks`
+  says with `cannot` and `origin` why a page has no buttons.
+- **Switching the mark off, or a new value for such a key, wants a passkey
+  touch** (`ChangeKey`, `Unlocked`), or a session holding the API token
+  could do it first. Switching it on, the note and deleting do not.
+- **The card is not one of the runner's** (`settleCards` would end it): it is
+  drawn from the open asks, on `key-asks-changed`. The sidebar's "Needs you"
+  comes from them too (`session.keyAsk`, `stateOf`), since the agent's own
+  signals overwrite an attention mark. Settings > Keys has every open ask,
+  for a session with no conversation here.
+- **One push per ask**, to everyone who has the session's window open (to
+  everyone subscribed when nobody has), whatever page has focus. It names the
+  project, session and keys, never the command, and has no Allow button.
+- **What a yes does not cover:** the command line is approved, not what it
+  leads to. A script it names can be changed between the ask and the run, and
+  so can the folder, the environment and stdin. The card shows the first
+  2,000 characters and says when there is more; the hash is over all of it.
+  The list is also the caller's word: a program that calls the route with the
+  pane's token itself can name one command and do another with the value.
+- **It stops mistakes, not a determined program.** With the sandbox off a
+  session can read the database file itself, and a program that was given a
+  key once can keep it.
 
 ## Copy and Show want a passkey
 

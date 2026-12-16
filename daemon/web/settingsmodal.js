@@ -81,9 +81,12 @@
     }
   }
 
-  // open shows the window on the tab it was left on.
-  function open() {
+  // open shows the window on the tab called page, or the one it was left on.
+  function open(page) {
+    const tab = tabs.find((t) => t.page === page);
+    if (tab) show(page);
     $("settings-modal").classList.remove("hidden");
+    if (tab && tab.btn.scrollIntoView) tab.btn.scrollIntoView({ block: "nearest", inline: "nearest" }); // a phone's bar is longer than the screen
     tell("opened");
   }
 
@@ -135,7 +138,7 @@
   // The one opener. The page's own Settings button is the frame's: no other
   // script hangs a handler on it.
   const opener = $("open-settings");
-  if (opener) opener.onclick = open;
+  if (opener) opener.onclick = () => open();
 
-  window.ccmuxSettings = { addTab, addEditor, escape, read, put };
+  window.ccmuxSettings = { addTab, addEditor, open, escape, read, put };
 })();

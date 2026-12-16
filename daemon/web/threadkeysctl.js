@@ -88,7 +88,7 @@
 
     function edit(key) {
       const same = st.form && key && st.form.id === key.id;
-      st.form = same ? null : key ? { id: key.id, name: key.name, note: key.note, was: key.note, value: "" } : { name: "", note: "", value: "", level: st.tab };
+      st.form = same ? null : key ? { id: key.id, name: key.name, note: key.note, was: key.note, value: "", ask: key.ask, asked: key.ask } : { name: "", note: "", value: "", ask: false, level: st.tab };
       Object.assign(st, { view: "keys", sure: false, error: "", said: "" });
       draw();
       const first = st.form && box().querySelector(key ? ".key-value" : ".key-name");
@@ -103,17 +103,19 @@
     }
 
     // send does one change and reads the list again. The form stays as it
-    // was typed when the daemon refuses it.
-    async function send(method, path, body, said) {
+    // was typed when the daemon refuses it. After a touch (touched) a
+    // refusal because the unlock has ended is thrown, and asks for another.
+    async function send(method, path, body, said, touched) {
       if (st.busy) return;
       const gen = st.gen;
       values.forget(); // it may be the key this changes
       Object.assign(st, { busy: true, error: "" });
       draw();
-      const error = await d.call(method, path, body).then(() => "", (e) => e.message);
+      const error = await d.call(method, path, body).then(() => null, (e) => e);
       if (gen !== st.gen) return;
       st.busy = false;
-      if (error) { st.error = error; st.sure = false; draw(); return; }
+      if (touched && error && error.code === "locked") { draw(); throw error; }
+      if (error) { st.error = error.message; st.sure = false; draw(); return; }
       if (st.form && st.form.level) st.tab = st.form.level;
       Object.assign(st, { form: null, sure: false, said });
       await load();
@@ -126,7 +128,14 @@
       const body = K.body(f);
       if (!f.id) return send("POST", st.levels.find((l) => l.scope === f.level).path, body, `${body.name} is saved. Sessions can use it right away.`);
       if (!Object.keys(body).length) { cancel(); return undefined; }
-      return send("PATCH", `/v1/keys/${enc(f.id)}`, body, `${f.name} is changed.`);
+      const change = (touched) => send("PATCH", `/v1/keys/${enc(f.id)}`, body, `${f.name} is changed.`, touched);
+      // Where this page can ask for no touch, the daemon says what is wrong.
+      if (!K.needsTouch(f) || !passkeys.can()) return change();
+      return passkeys.withTouch({
+        what: `change ${f.name}`,
+        fail: (error) => { st.error = error; redraw(); },
+        go: (ready) => ready.then(() => change(true)),
+      });
     }
 
     // remove asks for a second press first.
@@ -156,7 +165,7 @@
       const input = typing && [...box().querySelectorAll("input")].find((i) => i.className === typing);
       if (!input) return;
       input.focus();
-      input.setSelectionRange(from, to);
+      if (typeof from === "number") input.setSelectionRange(from, to); // a tick box has no place in its text
     }
 
     function draw() {
@@ -167,6 +176,7 @@
       add(root, el("p", "keys-about", about),
         add(el("div", "keys-tools"), addButton(), segment([["keys", "Keys"], ["log", "Use log"]], st.view, show), passkeys.chip()),
         passkeys.line(),
+        st.target.kind === "all" ? d.asks.block() : null,
         st.view === "log" ? null : levelTabs(),
         st.form && !st.form.id ? form() : null,
         st.error && !st.form ? el("div", "cap-error", st.error) : null,
@@ -197,7 +207,7 @@
     function row(r) {
       const open = !!st.form && st.form.id === r.id;
       const item = el("div", "key-row" + (r.off ? " off" : ""));
-      const text = add(el("div", "key-text"), el("div", "key-title", r.name), r.note ? el("div", "key-note", r.note) : null, el("div", "key-state", r.state));
+      const text = add(el("div", "key-text"), add(el("div", "key-title", r.name), r.ask ? el("span", "key-tag", "Asks first") : null), r.note ? el("div", "key-note", r.note) : null, el("div", "key-state", r.state));
       const b = button("Edit", "plain small", () => edit(r), `Edit ${r.name}`);
       b.setAttribute("aria-label", `Edit ${r.name}`);
       b.setAttribute("aria-expanded", String(open));
@@ -246,8 +256,16 @@
         f.id || st.levels.length < 2 ? null : levelPick(),
         value.box,
         field("What it is for (sessions read this)", "key-about", "note", { maxLength: K.MAX_NOTE }).box,
+        askBox(),
         error,
         add(el("div", "key-acts"), submit, button("Cancel", "plain small", cancel), gone));
+    }
+
+    function askBox() {
+      const tick = el("input", "key-ask-first");
+      Object.assign(tick, { type: "checkbox", checked: st.form.ask });
+      tick.onchange = () => { st.form.ask = tick.checked; };
+      return add(el("label", "key-tick"), tick, add(el("span", ""), el("b", "", "Ask me first."), el("span", "", " A person must allow each use. Good for production keys.")));
     }
 
     function levelPick() {
@@ -263,7 +281,8 @@
 
   // create wires both screens to the page: d.call is its fetch,
   // d.windowName(id) a group's name, d.passkeys what Copy and Show need
-  // (threadpasskeysctl.js), d.overlay() and d.sheet() the dialog's
+  // (threadpasskeysctl.js), d.asks the cards of sessions that wait for a
+  // key (threadkeyasksctl.js), d.overlay() and d.sheet() the dialog's
   // elements, and d.settings the Settings window, which gets the Keys tab.
   function create(d) {
     let body = null;

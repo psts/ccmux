@@ -47,6 +47,7 @@
         console.warn("[ccmux] service worker registration failed", e);
       }
       if (window.ccmux) takeTaps();
+      else dropOwnTap();
     }
   }
 
@@ -64,10 +65,26 @@
     consumePendingNav();
   }
 
-  // Attach to the workspace named by a deep-link URL (/?ws=<id>).
+  // dropOwnTap: the worker stashes every tap, and a tap for the thread page
+  // ends with that page loading. Left in the stash, it would move the next
+  // lens window that is looked at. A tap for the lens is left for the lens.
+  async function dropOwnTap() {
+    if (!window.caches) return;
+    try {
+      const stashed = await (await caches.open(NAV_CACHE)).match(PENDING_NAV);
+      if (stashed && !(await stashed.text()).startsWith("/?")) await clearPendingNav();
+    } catch (e) {
+      console.warn("ccmux: could not read the stashed notification tap:", e);
+    }
+  }
+
+  // Attach to the workspace named by a deep-link URL (/?ws=<id>), or go to
+  // the page it names when that is another one (a session on the thread page).
   async function navToURL(url) {
     if (!url) return;
-    const ws = new URL(url, location.origin).searchParams.get("ws");
+    const to = new URL(url, location.origin);
+    if (to.pathname !== "/") { location.href = to.pathname + to.search; return; }
+    const ws = to.searchParams.get("ws");
     if (!ws || !window.ccmux) return;
     await identityReady();
     window.ccmux.attach(ws, null);
