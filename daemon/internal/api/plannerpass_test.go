@@ -144,3 +144,52 @@ func TestReaderOfPane_APlannerIsAPlanner(t *testing.T) {
 		t.Fatalf("a terminal pane's reader = %+v", plain)
 	}
 }
+
+func TestPlanner_AntigravityExplicitInheritedAndReplaced(t *testing.T) {
+	s, sup, st, repo := plannerServer(t)
+	s.SetSDKCatalog(stubSDKCatalog{agy: false})
+	id := addItem(t, s, repo, "Build Antigravity planner")
+	makeTask(t, s, id, `{"workspaceId":"ws-app","sdk":"antigravity","model":"gemini-4-neon"}`, http.StatusConflict)
+
+	s.SetSDKCatalog(stubSDKCatalog{agy: true})
+	makeTask(t, s, id, `{"workspaceId":"ws-app","sdk":"antigravity","model":"gemini-4-neon"}`, http.StatusOK)
+	got := planners(t, st)
+	if len(got) != 1 || got[0].SDK != store.SDKAntigravity || got[0].Model != "gemini-4-neon" {
+		t.Fatalf("explicit antigravity planner = %+v", got)
+	}
+
+	// Ending the planner lets PlannerPass replace it on the same SDK and model.
+	if err := sup.SetWanted(got[0].ID, store.SessionDone); err != nil {
+		t.Fatal(err)
+	}
+	s.PlannerPass()
+	replaced := planners(t, st)
+	if len(replaced) != 1 || replaced[0].SDK != store.SDKAntigravity || replaced[0].Model != "gemini-4-neon" {
+		t.Fatalf("replaced antigravity planner = %+v", replaced)
+	}
+
+	// If Antigravity becomes unavailable, PlannerPass falls back to default Claude cleanly.
+	if err := sup.SetWanted(replaced[0].ID, store.SessionDone); err != nil {
+		t.Fatal(err)
+	}
+	s.SetSDKCatalog(stubSDKCatalog{agy: false})
+	s.PlannerPass()
+	fallback := planners(t, st)
+	if len(fallback) != 1 || fallback[0].SDKName() != store.SDKClaude || fallback[0].Model != "" {
+		t.Fatalf("fallback planner = %+v", fallback)
+	}
+
+	// Inheriting Antigravity from the repo's main session when sdk/model are omitted.
+	s2, _, st2, repo2 := plannerServer(t)
+	s2.SetSDKCatalog(stubSDKCatalog{agy: true})
+	lead := store.RunnerSession{ID: "lead-agy", PaneID: "pane-lead-agy", Cwd: repo2, SDK: store.SDKAntigravity, Wanted: store.SessionRunning, WorkspaceID: "ws-app", Kind: store.SessionLead}
+	if err := st2.AddRunnerSession(lead); err != nil {
+		t.Fatal(err)
+	}
+	id2 := addItem(t, s2, repo2, "Follow lead SDK")
+	makeTask(t, s2, id2, `{"workspaceId":"ws-app"}`, http.StatusOK)
+	inh := planners(t, st2)
+	if len(inh) != 1 || inh[0].SDK != store.SDKAntigravity {
+		t.Fatalf("inherited antigravity planner = %+v", inh)
+	}
+}

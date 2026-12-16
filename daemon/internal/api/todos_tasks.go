@@ -29,8 +29,11 @@ func (s *Server) makeTodoTask(w http.ResponseWriter, r *http.Request) {
 	if !s.todosReady(w) || !s.runnersReady(w) {
 		return
 	}
-	var in struct{ WorkspaceID, Sender, Model string }
+	var in struct{ WorkspaceID, Sender, Model, SDK string }
 	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if in.SDK != "" && !s.sdkTaken(w, in.SDK) {
 		return
 	}
 	id, ok := todoID(w, r)
@@ -49,7 +52,7 @@ func (s *Server) makeTodoTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.plannerMu.Lock()
 	defer s.plannerMu.Unlock()
-	next, sessionID, status, err := s.handToPlanner(id, ws, in.Model, in.Sender)
+	next, sessionID, status, err := s.handToPlanner(id, ws, in.Model, in.SDK, in.Sender)
 	if err != nil {
 		writeError(w, status, err.Error())
 		return

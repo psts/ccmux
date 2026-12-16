@@ -33,7 +33,7 @@ func (p *plannerSup) Create(n runner.NewSession) (store.RunnerSession, error) {
 	}
 	p.n++
 	sess := store.RunnerSession{
-		ID: fmt.Sprintf("made%d", p.n), PaneID: fmt.Sprintf("pane-made%d", p.n), Cwd: n.Cwd, Model: n.Model, Wanted: store.SessionRunning,
+		ID: fmt.Sprintf("made%d", p.n), PaneID: fmt.Sprintf("pane-made%d", p.n), Cwd: n.Cwd, Model: n.Model, SDK: n.SDK, Wanted: store.SessionRunning,
 		WorkspaceID: n.WorkspaceID, Kind: n.Kind, Title: n.Title, CreatedAt: int64(p.n),
 	}
 	if err := p.st.AddRunnerSession(sess); err != nil {
@@ -246,11 +246,11 @@ func TestEnsurePlanner_RereadsWhenAnotherWasMadeMeanwhile(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, made, err := s.ensurePlanner(s.mgr.Workspace("ws-app"), key, "")
+	got, made, err := s.ensurePlanner(s.mgr.Workspace("ws-app"), key, "", "")
 	if err != nil || made || got.ID != "winner" {
 		t.Fatalf("ensurePlanner = %+v, made %v, %v; want the planner that was made first", got, made, err)
 	}
-	again, made, err := s.ensurePlanner(s.mgr.Workspace("ws-app"), key, "")
+	again, made, err := s.ensurePlanner(s.mgr.Workspace("ws-app"), key, "", "")
 	if err != nil || made || again.ID != "winner" || len(planners(t, st)) != 1 {
 		t.Fatalf("asked again = %+v, made %v, %v with %d planners", again, made, err, len(planners(t, st)))
 	}

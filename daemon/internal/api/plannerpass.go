@@ -93,11 +93,14 @@ func (s *Server) replacePlanner(key string, line []store.Todo) {
 		s.plannerSays(key, "no session of the repo is open in a ccmux window, so its items wait in planning")
 		return
 	}
-	modelName, err := s.runnerRows.LastPlannerModel(ws.ID)
+	modelName, sdkName, err := s.runnerRows.LastPlannerRun(ws.ID)
 	if err != nil {
 		log.Printf("todos: %s's last planner's model was not read, the new one starts on the default: %v", name, err)
 	}
-	planner, made, err := s.ensurePlanner(ws, key, modelName)
+	if store.NormalizeSDK(sdkName) == store.SDKAntigravity && !s.sdkAvailable(store.SDKAntigravity) {
+		modelName, sdkName = "", ""
+	}
+	planner, made, err := s.ensurePlanner(ws, key, modelName, sdkName)
 	if err != nil {
 		s.plannerSays(key, "a new planner could not be started: "+err.Error())
 		return

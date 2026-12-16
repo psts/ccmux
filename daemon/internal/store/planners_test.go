@@ -58,14 +58,17 @@ func TestPlanners_LastModelIsTheNewestPlannersEndedOrNot(t *testing.T) {
 	old := plannerRow("pl1", "app", 2)
 	old.Model, old.Wanted = "opus", SessionDone
 	newer := plannerRow("pl2", "app", 9)
-	newer.Model, newer.Wanted = "haiku", SessionDone
+	newer.Model, newer.SDK, newer.Wanted = "gemini-4-neon", SDKAntigravity, SessionDone
 	for _, r := range []RunnerSession{old, newer} {
 		if err := st.AddRunnerSession(r); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if m, err := st.LastPlannerModel("app"); err != nil || m != "haiku" {
+	if m, err := st.LastPlannerModel("app"); err != nil || m != "gemini-4-neon" {
 		t.Fatalf("last model = %q, %v; want the newest planner's", m, err)
+	}
+	if m, sdk, err := st.LastPlannerRun("app"); err != nil || m != "gemini-4-neon" || sdk != SDKAntigravity {
+		t.Fatalf("last run = (%q, %q), %v; want newest model and SDK", m, sdk, err)
 	}
 }
 

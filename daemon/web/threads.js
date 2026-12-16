@@ -153,7 +153,7 @@
   // A repo's to-do list (threadtodoview.js) takes the main area the same
   // way, and the two never show together: opening one closes the other.
   const Todo = window.ccmuxThreadTodoView.create({
-    user: () => S.user, model: () => (S.draftSDK === "claude" ? S.draftModel : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
+    user: () => S.user, model: () => S.draftModel, sdk: () => (S.draftSDK === "antigravity" ? "antigravity" : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
     leave: () => { Tasks.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
     // An item in a planning line links to the repo's planner.
     sessions: () => S.sessions, sessionHref: (id) => R.threadHref({ kind: "session", id }), openSession: (id) => select({ kind: "session", id }),

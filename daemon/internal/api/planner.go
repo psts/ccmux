@@ -59,9 +59,9 @@ func (s *Server) plannerOf(key string) (*store.RunnerSession, error) {
 }
 
 // ensurePlanner is the planner of the repo whose list is key, made in repo
-// session ws (on modelName, "" for the default) when the repo has none.
-// made says it is new: nothing was ever sent to it.
-func (s *Server) ensurePlanner(ws *model.Workspace, key, modelName string) (store.RunnerSession, bool, error) {
+// session ws (on modelName and sdkName, "" for the default) when the repo has
+// none. made says it is new: nothing was ever sent to it.
+func (s *Server) ensurePlanner(ws *model.Workspace, key, modelName, sdkName string) (store.RunnerSession, bool, error) {
 	found, err := s.plannerOf(key)
 	if err != nil {
 		return store.RunnerSession{}, false, err
@@ -69,7 +69,7 @@ func (s *Server) ensurePlanner(ws *model.Workspace, key, modelName string) (stor
 	if found != nil {
 		return *found, false, nil
 	}
-	sess, err := s.runners.Create(runner.NewSession{Cwd: ws.RepoPath, Model: modelName, WorkspaceID: ws.ID, Kind: store.SessionPlanner, Title: plannerTitle})
+	sess, err := s.runners.Create(runner.NewSession{Cwd: ws.RepoPath, Model: modelName, SDK: sdkName, WorkspaceID: ws.ID, Kind: store.SessionPlanner, Title: plannerTitle})
 	if errors.Is(err, store.ErrPlannerExists) {
 		if found, rerr := s.plannerOf(key); rerr == nil && found != nil {
 			return *found, false, nil // made between the look and the insert
@@ -78,16 +78,36 @@ func (s *Server) ensurePlanner(ws *model.Workspace, key, modelName string) (stor
 	return sess, err == nil, err
 }
 
+// plannerSDK resolves the SDK for a newly created planner: an explicit sdk
+// wins; when both sdk and model are empty, the planner follows the repo's own
+// main session when it runs Antigravity and Antigravity is available here.
+func (s *Server) plannerSDK(wsID, sdkName, modelName string) string {
+	if sdkName != "" {
+		return store.NormalizeSDK(sdkName)
+	}
+	if modelName != "" || s.runnerRows == nil {
+		return ""
+	}
+	lead, err := s.runnerRows.RunnerLead(wsID)
+	if err != nil || lead == nil || lead.SDKName() != store.SDKAntigravity {
+		return ""
+	}
+	if !s.sdkAvailable(store.SDKAntigravity) {
+		return ""
+	}
+	return store.SDKAntigravity
+}
+
 // handToPlanner puts item id in its repo's planning line and sends it to
 // the repo's planner, made in ws when the repo has none. An item that
 // reached no planner is put back as it was: it is never left marked as
 // handed on when nothing was sent. The caller holds plannerMu.
-func (s *Server) handToPlanner(id int64, ws *model.Workspace, modelName, sender string) (store.Todo, string, int, error) {
+func (s *Server) handToPlanner(id int64, ws *model.Workspace, modelName, sdkName, sender string) (store.Todo, string, int, error) {
 	item, was, err := s.todos.Plan(id)
 	if err != nil {
 		return store.Todo{}, "", todoStatus(err), err
 	}
-	planner, status, err := s.feedPlanner(ws, item, modelName, sender)
+	planner, status, err := s.feedPlanner(ws, item, modelName, sdkName, sender)
 	if err != nil {
 		if uerr := s.todos.Unplan(was); uerr != nil {
 			log.Printf("todos: #%d reached no planner and was not put back as it was: %v", id, uerr)
@@ -100,8 +120,8 @@ func (s *Server) handToPlanner(id int64, ws *model.Workspace, modelName, sender 
 // feedPlanner sends item, which is in its repo's line, to the repo's
 // planner. A planner that is new gets the whole line: what an earlier
 // planner left behind was never sent to this one.
-func (s *Server) feedPlanner(ws *model.Workspace, item store.Todo, modelName, sender string) (store.RunnerSession, int, error) {
-	planner, made, err := s.ensurePlanner(ws, item.Repo, modelName)
+func (s *Server) feedPlanner(ws *model.Workspace, item store.Todo, modelName, sdkName, sender string) (store.RunnerSession, int, error) {
+	planner, made, err := s.ensurePlanner(ws, item.Repo, modelName, s.plannerSDK(ws.ID, sdkName, modelName))
 	if err != nil {
 		return planner, http.StatusInternalServerError, fmt.Errorf("starting %s's planner: %w", ws.Name, err)
 	}

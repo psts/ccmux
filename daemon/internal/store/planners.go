@@ -62,14 +62,21 @@ func (s *SQLite) RunnerPlanners() ([]RunnerSession, error) {
 
 // LastPlannerModel is the model the newest planner of a workspace ran on,
 // ended ones included: "" when it never had one, or that one ran on the
-// default. A planner started again for a line that was left (its planner
-// ended with items still in it) runs on what the person chose before.
+// default.
 func (s *SQLite) LastPlannerModel(workspaceID string) (string, error) {
-	var model string
-	err := s.db.QueryRow(`SELECT model FROM sessions WHERE kind=? AND workspace_id=? ORDER BY created_at DESC, id DESC LIMIT 1`,
-		SessionPlanner, workspaceID).Scan(&model)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
+	model, _, err := s.LastPlannerRun(workspaceID)
 	return model, err
+}
+
+// LastPlannerRun is the model and SDK the newest planner of a workspace ran
+// on, ended ones included: ("", "") when it never had one. A planner started
+// again for a line that was left (its planner ended with items still in it)
+// runs on what the person chose before.
+func (s *SQLite) LastPlannerRun(workspaceID string) (model, sdk string, err error) {
+	err = s.db.QueryRow(`SELECT model, sdk FROM sessions WHERE kind=? AND workspace_id=? ORDER BY created_at DESC, id DESC LIMIT 1`,
+		SessionPlanner, workspaceID).Scan(&model, &sdk)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", nil
+	}
+	return model, sdk, err
 }

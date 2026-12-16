@@ -197,7 +197,12 @@
     // it to the repo's planner, which plans it and files it, and starts
     // that planner when the repo has none. sendAgain is the same call for
     // an item that is in the line already.
-    const toPlanner = (t, said) => send("POST", `/v1/todos/${t.id}/task`, { workspaceId: q.ws, sender: page.user(), model: page.model() }, said);
+    const toPlanner = (t, said) => {
+      const body = { workspaceId: q.ws, sender: page.user(), model: page.model() };
+      const sdk = page.sdk ? page.sdk() : "";
+      if (sdk) body.sdk = sdk;
+      return send("POST", `/v1/todos/${t.id}/task`, body, said);
+    };
     const makeTask = (t) => toPlanner(t, `Added #${t.id} to ${q.name}'s planning line.`);
     const sendAgain = (t) => toPlanner(t, `Sent #${t.id} to ${q.name}'s planner again.`);
 

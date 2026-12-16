@@ -61,7 +61,7 @@ type runnerRows interface {
 	SetRunnerSessionTitle(id, title string, now int64) error
 	SetRunnerSessionGoal(id, goal string, now int64) error
 	RunnerPlanners() ([]store.RunnerSession, error)
-	LastPlannerModel(workspaceID string) (string, error)
+	LastPlannerRun(workspaceID string) (model, sdk string, err error)
 }
 
 // SetRunners turns the session routes on.

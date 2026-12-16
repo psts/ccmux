@@ -226,7 +226,7 @@ func (fakeRunnerRows) RunnerLead(string) (*store.RunnerSession, error)         {
 func (fakeRunnerRows) SetRunnerSessionTitle(string, string, int64) error       { return nil }
 func (fakeRunnerRows) SetRunnerSessionGoal(string, string, int64) error        { return nil }
 func (fakeRunnerRows) RunnerPlanners() ([]store.RunnerSession, error)          { return nil, nil }
-func (fakeRunnerRows) LastPlannerModel(string) (string, error)                 { return "", nil }
+func (fakeRunnerRows) LastPlannerRun(string) (string, string, error)           { return "", "", nil }
 
 func callSessions(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
