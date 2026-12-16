@@ -40,7 +40,7 @@ var (
 
 func mustAdd(t *testing.T, b *Book, at store.KeyScope, name, value string) *store.Key {
 	t.Helper()
-	k, err := b.Add(at, name, "what it is for", store.Secret(value), "pat@example.com")
+	k, err := b.Add(store.Key{KeyScope: at, Name: name, Note: "what it is for"}, store.Secret(value), "pat@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,22 +97,22 @@ func TestWhatAKeyMayBe(t *testing.T) {
 	b, st := newBook(t)
 	at := repoA[0]
 	for _, name := range []string{"", "1A", "A-B", "A B", "A=B", "PATH", "LD_PRELOAD", "GIT_SSH", "CCMUX_PANE_TOKEN", strings.Repeat("A", 65)} {
-		if _, err := b.Add(at, name, "", "a-value-1", "p"); kindOf(err) != Invalid {
+		if _, err := b.Add(store.Key{KeyScope: at, Name: name, Note: ""}, "a-value-1", "p"); kindOf(err) != Invalid {
 			t.Errorf("name %q: %v", name, err)
 		}
 	}
 	for _, note := range []string{"two\nlines", "tab\there", "line sep", strings.Repeat("ö", 81)} {
-		if _, err := b.Add(at, "OK", note, "a-value-1", "p"); kindOf(err) != Invalid {
+		if _, err := b.Add(store.Key{KeyScope: at, Name: "OK", Note: note}, "a-value-1", "p"); kindOf(err) != Invalid {
 			t.Errorf("note %q: %v", note, err)
 		}
 	}
 	for _, v := range []string{"", "  ", "a\x00b", strings.Repeat("x", maxValue+1)} {
-		if _, err := b.Add(at, "OK", "", store.Secret(v), "p"); kindOf(err) != Invalid {
+		if _, err := b.Add(store.Key{KeyScope: at, Name: "OK", Note: ""}, store.Secret(v), "p"); kindOf(err) != Invalid {
 			t.Errorf("a value of %d bytes: %v", len(v), err)
 		}
 	}
 	mustAdd(t, b, at, "OK", "a-value-1")
-	if _, err := b.Add(at, "OK", "", "a-value-2", "p"); kindOf(err) != Conflict {
+	if _, err := b.Add(store.Key{KeyScope: at, Name: "OK", Note: ""}, "a-value-2", "p"); kindOf(err) != Conflict {
 		t.Errorf("the same name again: %v", err)
 	}
 	// A name refused since it was saved is refused at use too, and not listed.
@@ -134,11 +134,11 @@ func TestChangeAndDeleteKeepTheRecord(t *testing.T) {
 	k := mustAdd(t, b, repoA[0], "API", "first-value")
 	clock = clock.Add(time.Minute)
 	note, value := " new note ", store.Secret("second-value")
-	got, err := b.Change(k.ID, &note, nil, "dasha@example.com")
+	got, err := b.Change(k.ID, store.KeyChange{Note: &note}, "dasha@example.com")
 	if err != nil || got.Note != "new note" || got.UpdatedAt != clock.UnixMilli() {
 		t.Fatalf("change the note = %+v, %v", got, err)
 	}
-	if _, err := b.Change(k.ID, nil, &value, "dasha@example.com"); err != nil {
+	if _, err := b.Change(k.ID, store.KeyChange{Value: &value}, "dasha@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	if v, err := b.Use(repoA, []string{"API", "API"}, Caller{Who: "app", WorkspaceID: "ws1", Command: "run second-value"}); err != nil || len(v) != 1 || v[0].Value != value {
@@ -147,7 +147,7 @@ func TestChangeAndDeleteKeepTheRecord(t *testing.T) {
 	if saved, _ := st.Key(k.ID); saved.Note != "new note" || saved.LastUsedAt != clock.UnixMilli() {
 		t.Fatalf("saved = %+v", saved)
 	}
-	if _, err := b.Change(k.ID, nil, nil, "p"); kindOf(err) != Invalid {
+	if _, err := b.Change(k.ID, store.KeyChange{}, "p"); kindOf(err) != Invalid {
 		t.Fatalf("nothing to change: %v", err)
 	}
 	if err := b.Delete(k.ID, "pat@example.com"); err != nil {
@@ -184,8 +184,8 @@ func TestAValueIsNeverShown(t *testing.T) {
 	}
 	list, _ := b.List(repoA)
 	uses, _ := b.Uses(repoA)
-	_, taken := b.Add(repoA[0], "API", "", marker, "p")
-	_, long := b.Add(repoA[0], "API2", "", store.Secret(strings.Repeat(marker, 5000)), "p")
+	_, taken := b.Add(store.Key{KeyScope: repoA[0], Name: "API", Note: ""}, marker, "p")
+	_, long := b.Add(store.Key{KeyScope: repoA[0], Name: "API2", Note: ""}, store.Secret(strings.Repeat(marker, 5000)), "p")
 	asJSON, _ := json.Marshal([]any{k, got, list, uses})
 	for _, text := range []string{string(asJSON), fmt.Sprintf("%v %+v %#v %s", got, got, got, got), fmt.Sprint(k, list, uses, taken, long)} {
 		if strings.Contains(text, marker) {

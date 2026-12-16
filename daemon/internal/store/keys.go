@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS keys (
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL,
   last_used_at INTEGER NOT NULL DEFAULT 0,
+  ask          INTEGER NOT NULL DEFAULT 0, -- 1: a person allows each use (keyasks.go)
   UNIQUE (scope, scope_id, name)
 );
 CREATE TABLE IF NOT EXISTS key_uses (
@@ -36,7 +37,7 @@ CREATE TABLE IF NOT EXISTS key_uses (
   scope        TEXT NOT NULL,
   scope_id     TEXT NOT NULL,
   at           INTEGER NOT NULL,
-  action       TEXT NOT NULL, -- added, changed, deleted, used, copied or shown
+  action       TEXT NOT NULL, -- one of the constants below
   who          TEXT NOT NULL DEFAULT '',
   workspace_id TEXT NOT NULL DEFAULT '',
   command      TEXT NOT NULL DEFAULT '',
@@ -58,6 +59,14 @@ const (
 	KeyChanged = "changed"
 	KeyDeleted = "deleted"
 	KeyUsed    = "used"
+	// A key was marked "Ask me first", or no longer is.
+	KeyAskOn  = "ask-on"
+	KeyAskOff = "ask-off"
+	// The steps of an ask (keyasks.go).
+	KeyAsked   = "asked"
+	KeyAllowed = "allowed"
+	KeyDenied  = "denied"
+	KeyExpired = "expired"
 	KeyCopied  = "copied" // by a person on the page, after a passkey
 	KeyShown   = "shown"  // the same
 )
@@ -88,6 +97,7 @@ type Key struct {
 	KeyScope
 	Name       string `json:"name"`
 	Note       string `json:"note"`
+	Ask        bool   `json:"ask"` // a person allows each use
 	CreatedAt  int64  `json:"createdAt"`
 	UpdatedAt  int64  `json:"updatedAt"`
 	LastUsedAt int64  `json:"lastUsedAt"`
@@ -113,7 +123,7 @@ type KeyUse struct {
 	Device      string `json:"device,omitempty"`
 }
 
-const keyCols = "id, scope, scope_id, name, note, created_at, updated_at, last_used_at"
+const keyCols = "id, scope, scope_id, name, note, ask, created_at, updated_at, last_used_at"
 
 // scopeWhere is the condition that holds for the rows of scopes, and its
 // arguments.
@@ -150,7 +160,7 @@ func (s *SQLite) Keys(scopes []KeyScope) ([]Key, error) {
 
 func scanKey(row interface{ Scan(...any) error }) (Key, error) {
 	var k Key
-	err := row.Scan(&k.ID, &k.Scope, &k.ScopeID, &k.Name, &k.Note, &k.CreatedAt, &k.UpdatedAt, &k.LastUsedAt)
+	err := row.Scan(&k.ID, &k.Scope, &k.ScopeID, &k.Name, &k.Note, &k.Ask, &k.CreatedAt, &k.UpdatedAt, &k.LastUsedAt)
 	return k, err
 }
 
@@ -170,8 +180,8 @@ func (s *SQLite) Key(id int64) (*Key, error) {
 func (s *SQLite) AddKey(k Key, value Secret, use KeyUse) (int64, error) {
 	var id int64
 	err := s.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`INSERT INTO keys (scope, scope_id, name, note, value, created_at, updated_at) VALUES (?,?,?,?,?,?,?)
-ON CONFLICT(scope, scope_id, name) DO NOTHING`, k.Scope, k.ScopeID, k.Name, k.Note, string(value), k.CreatedAt, k.UpdatedAt)
+		res, err := tx.Exec(`INSERT INTO keys (scope, scope_id, name, note, value, ask, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)
+ON CONFLICT(scope, scope_id, name) DO NOTHING`, k.Scope, k.ScopeID, k.Name, k.Note, string(value), k.Ask, k.CreatedAt, k.UpdatedAt)
 		if err != nil {
 			return err
 		}
@@ -186,58 +196,106 @@ ON CONFLICT(scope, scope_id, name) DO NOTHING`, k.Scope, k.ScopeID, k.Name, k.No
 	return id, err
 }
 
-// ChangeKey replaces a key's note, its value or both (nil leaves one as it
-// is) and records it.
-func (s *SQLite) ChangeKey(id int64, note *string, value *Secret, use KeyUse) error {
+// KeyChange is what to change of a key; nil leaves a part as it is.
+// Unlocked says a person has just shown their passkey.
+type KeyChange struct {
+	Note     *string
+	Value    *Secret
+	Ask      *bool
+	Unlocked bool
+}
+
+// ChangeKey changes a key, records it, and ends the asks the key is part
+// of. A key that asks a person first keeps its mark and its value unless
+// the change is Unlocked (ErrKeyAsks): a session that may edit keys could
+// otherwise switch the asking off. That is judged on the row as it is in
+// this very step. A key that is not there is sql.ErrNoRows.
+func (s *SQLite) ChangeKey(id int64, c KeyChange, use KeyUse) error {
 	return s.inTx(func(tx *sql.Tx) error {
-		if note != nil {
-			if _, err := tx.Exec(`UPDATE keys SET note=? WHERE id=?`, *note, id); err != nil {
-				return err
-			}
-		}
-		if value != nil {
-			if _, err := tx.Exec(`UPDATE keys SET value=? WHERE id=?`, string(*value), id); err != nil {
-				return err
-			}
-		}
 		if _, err := tx.Exec(`UPDATE keys SET updated_at=? WHERE id=?`, use.At, id); err != nil {
 			return err
 		}
-		return addKeyUse(tx, use)
+		var asks bool
+		if err := tx.QueryRow(`SELECT ask FROM keys WHERE id=?`, id).Scan(&asks); err != nil {
+			return err
+		}
+		if asks && !c.Unlocked && (c.Value != nil || (c.Ask != nil && !*c.Ask)) {
+			return ErrKeyAsks
+		}
+		if err := setKey(tx, id, c); err != nil {
+			return err
+		}
+		if err := endKeyAsks(tx, id, use.At); err != nil {
+			return err
+		}
+		return logChange(tx, c, asks, use)
 	})
 }
 
-// DeleteKey removes a key and records it. What was done with it stays.
+func setKey(tx *sql.Tx, id int64, c KeyChange) error {
+	var value *string
+	if c.Value != nil {
+		value = (*string)(c.Value)
+	}
+	_, err := tx.Exec(`UPDATE keys SET note=COALESCE(?, note), value=COALESCE(?, value), ask=COALESCE(?, ask) WHERE id=?`, c.Note, value, c.Ask, id)
+	return err
+}
+
+// logChange records a change: the asking switched on or off has a row of
+// its own, whatever else was changed with it.
+func logChange(tx *sql.Tx, c KeyChange, asked bool, use KeyUse) error {
+	if c.Note != nil || c.Value != nil {
+		if err := addKeyUse(tx, use); err != nil {
+			return err
+		}
+	}
+	if c.Ask == nil || *c.Ask == asked {
+		return nil
+	}
+	use.Action = KeyAskOff
+	if *c.Ask {
+		use.Action = KeyAskOn
+	}
+	return addKeyUse(tx, use)
+}
+
+// DeleteKey removes a key, ends the asks it is part of, and records it.
+// What was done with it stays.
 func (s *SQLite) DeleteKey(id int64, use KeyUse) error {
 	return s.inTx(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(`DELETE FROM keys WHERE id=?`, id); err != nil {
 			return err
 		}
+		if err := endKeyAsks(tx, id, use.At); err != nil {
+			return err
+		}
 		return addKeyUse(tx, use)
 	})
 }
 
+// Approval is a person's yes to one ask, given after a time.
+type Approval struct{ AskID, After int64 }
+
 // UseKeys hands out the values of these keys and records one use of each,
 // with use's who, where and command: what could not be recorded is not
-// handed out. A key that went away meanwhile is sql.ErrNoRows.
-func (s *SQLite) UseKeys(list []Key, use KeyUse) ([]KeyValue, error) {
+// handed out. yes is the approval for exactly these keys, which is used up
+// in the same step (ErrAskTaken when it cannot be); without one a key that
+// asks a person first refuses them all (ErrKeyAsks). A key that went away
+// meanwhile is sql.ErrNoRows.
+func (s *SQLite) UseKeys(list []Key, yes *Approval, use KeyUse) ([]KeyValue, error) {
 	var out []KeyValue
 	err := s.inTx(func(tx *sql.Tx) error {
+		if yes != nil {
+			if err := takeAsk(tx, yes.AskID, yes.After); err != nil {
+				return err
+			}
+		}
 		for _, k := range list {
-			// The write first: a transaction that reads and then writes can be
-			// refused when another write lands in between.
-			if _, err := tx.Exec(`UPDATE keys SET last_used_at=? WHERE id=?`, use.At, k.ID); err != nil {
+			v, err := useKey(tx, k, yes != nil, use)
+			if err != nil {
 				return err
 			}
-			var value string
-			if err := tx.QueryRow(`SELECT value FROM keys WHERE id=?`, k.ID).Scan(&value); err != nil {
-				return err
-			}
-			use.Name, use.KeyScope, use.Action = k.Name, k.KeyScope, KeyUsed
-			if err := addKeyUse(tx, use); err != nil {
-				return err
-			}
-			out = append(out, KeyValue{Name: k.Name, Value: Secret(value)})
+			out = append(out, v)
 		}
 		return nil
 	})
@@ -245,6 +303,24 @@ func (s *SQLite) UseKeys(list []Key, use KeyUse) ([]KeyValue, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// useKey hands out one value. The write is first: a transaction that reads
+// and then writes can be refused when another write lands in between.
+func useKey(tx *sql.Tx, k Key, allowed bool, use KeyUse) (KeyValue, error) {
+	if _, err := tx.Exec(`UPDATE keys SET last_used_at=? WHERE id=?`, use.At, k.ID); err != nil {
+		return KeyValue{}, err
+	}
+	var value string
+	var asks bool
+	if err := tx.QueryRow(`SELECT value, ask FROM keys WHERE id=?`, k.ID).Scan(&value, &asks); err != nil {
+		return KeyValue{}, err
+	}
+	if asks && !allowed {
+		return KeyValue{}, ErrKeyAsks
+	}
+	use.Name, use.KeyScope, use.Action = k.Name, k.KeyScope, KeyUsed
+	return KeyValue{Name: k.Name, Value: Secret(value)}, addKeyUse(tx, use)
 }
 
 // RevealKey hands a person one key's value, with use as the record of it.
@@ -303,10 +379,11 @@ func (s *SQLite) KeyUses(scopes []KeyScope, limit int) ([]KeyUse, error) {
 	return out, rows.Err()
 }
 
-// DropKeyUses forgets what was done before a time.
+// DropKeyUses forgets what was done, and the asks made, before a time.
 func (s *SQLite) DropKeyUses(before int64) error {
 	_, err := s.db.Exec(`DELETE FROM key_uses WHERE at < ?`, before)
-	return err
+	_, errAsks := s.db.Exec(`DELETE FROM key_asks WHERE created_at < ?`, before)
+	return errors.Join(err, errAsks)
 }
 
 // WindowHasKeys says whether a window has keys of its own, which is why an

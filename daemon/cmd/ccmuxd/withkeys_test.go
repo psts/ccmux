@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,12 +35,12 @@ func keyDaemon(t *testing.T) (url string, asked *[]map[string]any) {
 	asked = &[]map[string]any{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			Names   []string
-			Command string
+			Names []string
+			Argv  [][]byte
 		}
 		_ = json.NewDecoder(r.Body).Decode(&in)
-		*asked = append(*asked, map[string]any{"path": r.URL.Path, "auth": r.Header.Get("Authorization"), "command": in.Command})
-		answer, code := map[string]any{"keys": []map[string]string{{"name": "A", "note": "For tests", "level": "repo"}, {"name": "SHORT", "level": "global"}}}, 200
+		*asked = append(*asked, map[string]any{"path": r.URL.Path, "auth": r.Header.Get("Authorization"), "argv": fmt.Sprintf("%q", in.Argv)})
+		answer, code := map[string]any{"keys": []map[string]any{{"name": "A", "note": "For tests", "level": "repo"}, {"name": "SHORT", "level": "global", "ask": true}}}, 200
 		if len(in.Names) > 0 {
 			answer = map[string]any{"values": map[string]string{"A": withKeysValue, "SHORT": "abc"}}
 		}
@@ -82,7 +83,7 @@ func TestWithKeysRunsTheCommandWithTheKeysAndHidesThem(t *testing.T) {
 		t.Fatalf("code %d, out %q, err %q", code, out, errs)
 	}
 	got := (*asked)[0]
-	if got["path"] != "/v1/panes/p-main/keys" || got["auth"] != "Bearer pane-token" || got["command"] != "sh -c "+script {
+	if got["path"] != "/v1/panes/p-main/keys" || got["auth"] != "Bearer pane-token" || got["argv"] != fmt.Sprintf("%q", []string{"sh", "-c", script}) {
 		t.Fatalf("asked %v", got)
 	}
 }
@@ -121,7 +122,7 @@ func TestWithKeysExitCodes(t *testing.T) {
 func TestWithKeysList(t *testing.T) {
 	url, _ := keyDaemon(t)
 	code, out, errs := finish(t, withKeysCmd(t, url, "-list"))
-	if code != 0 || out != "A (this repo): For tests\nSHORT (everywhere)\n" || errs != "" {
+	if code != 0 || out != "A (this repo): For tests\nSHORT (everywhere, asks a person first)\n" || errs != "" {
 		t.Fatalf("code %d, out %q, err %q", code, out, errs)
 	}
 }

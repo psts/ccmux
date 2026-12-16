@@ -307,7 +307,7 @@ func Open(path string) (*SQLite, error) {
 	if err != nil {
 		return nil, err
 	}
-	if _, err := db.Exec(schema + sessionsSchema + threadsSchema + capChoicesSchema + todosSchema + jobsSchema + taskNoticesSchema + keysSchema + passkeysSchema); err != nil {
+	if _, err := db.Exec(schema + sessionsSchema + threadsSchema + capChoicesSchema + todosSchema + jobsSchema + taskNoticesSchema + keysSchema + keyAsksSchema + passkeysSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("schema: %w", err)
 	}
@@ -398,7 +398,7 @@ func erroringMigrations(db *sql.DB) error {
 		migrateTaskLook, migratePartRun, migrateForYou, migrateWindowOpenDevices, migrateSessionPanes,
 		migrateInboxAttachments, migrateSessionThreads, migrateSessionMembers, migrateSessionLoadout,
 		migratePeerMsgID, migrateBuilders, migrateAgentSessions, migrateAdvisor, migrateLeftConversations, migrateThreadKind, migrateStuck,
-		migrateTodoPlanning, migratePlanners, migrateSessionSDK, migratePartSDK, migrateTaskFilerPane, migratePartFilerSDK,
+		migrateTodoPlanning, migratePlanners, migrateSessionSDK, migratePartSDK, migrateTaskFilerPane, migratePartFilerSDK, migrateKeyAsk,
 	} {
 		if err := migrate(db); err != nil {
 			return err

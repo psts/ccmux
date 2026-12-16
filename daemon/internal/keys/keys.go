@@ -1,7 +1,7 @@
 // Package keys has the rules of the API keys sessions may use: what a key
 // may be called, which levels a session reads and which of two keys of one
 // name it gets, and how a value is kept out of what is written down
-// (mask.go). Rows are internal/store's, routes internal/api's, and the
+// (mask.go), and the keys that ask a person first (asks.go). Rows are internal/store's, routes internal/api's, and the
 // command a session runs is `ccmuxd with-keys` (cmd/ccmuxd/withkeys.go).
 //
 // A key belongs to its level: a repo, a window, or everywhere. Nothing is
@@ -34,6 +34,10 @@ const (
 	Invalid = iota + 1
 	Missing
 	Conflict
+	// Denied is a person's no.
+	Denied
+	// NeedsTouch is a change that wants a person with their passkey.
+	NeedsTouch
 )
 
 func (p *Problem) Error() string { return p.Msg }
@@ -146,13 +150,17 @@ type Store interface {
 	Keys(scopes []store.KeyScope) ([]store.Key, error)
 	Key(id int64) (*store.Key, error)
 	AddKey(k store.Key, value store.Secret, use store.KeyUse) (int64, error)
-	ChangeKey(id int64, note *string, value *store.Secret, use store.KeyUse) error
+	ChangeKey(id int64, c store.KeyChange, use store.KeyUse) error
 	DeleteKey(id int64, use store.KeyUse) error
-	UseKeys(list []store.Key, use store.KeyUse) ([]store.KeyValue, error)
+	UseKeys(list []store.Key, yes *store.Approval, use store.KeyUse) ([]store.KeyValue, error)
 	RevealKey(id int64, use store.KeyUse) (store.Secret, error)
 	KeyValues() ([]store.KeyValue, error)
 	KeyUses(scopes []store.KeyScope, limit int) ([]store.KeyUse, error)
 	DropKeyUses(before int64) error
+	FindOrAddKeyAsk(a store.KeyAsk, deniedAfter int64, maxOpen int) (store.KeyAsk, bool, error)
+	AnswerKeyAsk(id int64, state string, use store.KeyUse) (store.KeyAsk, bool, error)
+	OpenKeyAsks() ([]store.KeyAsk, error)
+	ExpireKeyAsks(openBefore, allowedBefore, at int64) (int, error)
 }
 
 // Book is the keys with their rules.
@@ -202,56 +210,74 @@ func (b *Book) Usable(scopes []store.KeyScope) ([]store.Key, error) {
 	return out, nil
 }
 
-// Add saves a new key on a level, by who.
-func (b *Book) Add(at store.KeyScope, name, note string, value store.Secret, who string) (*store.Key, error) {
-	name = strings.TrimSpace(name)
-	if err := CheckName(name); err != nil {
+// Add saves a new key, by who: its level, name, note and whether it asks a
+// person first are in k.
+func (b *Book) Add(k store.Key, value store.Secret, who string) (*store.Key, error) {
+	k.Name = strings.TrimSpace(k.Name)
+	if err := CheckName(k.Name); err != nil {
 		return nil, err
 	}
-	note, err := CheckNote(note)
-	if err != nil {
+	var err error
+	if k.Note, err = CheckNote(k.Note); err != nil {
 		return nil, err
 	}
 	if err := CheckValue(value); err != nil {
 		return nil, err
 	}
-	now := b.now()
-	k := store.Key{KeyScope: at, Name: name, Note: note, CreatedAt: now, UpdatedAt: now}
-	id, err := b.Store.AddKey(k, value, store.KeyUse{Name: name, KeyScope: at, At: now, Action: store.KeyAdded, Who: who})
+	k.CreatedAt = b.now()
+	k.UpdatedAt = k.CreatedAt
+	k.ID, err = b.Store.AddKey(k, value, store.KeyUse{Name: k.Name, KeyScope: k.KeyScope, At: k.CreatedAt, Action: store.KeyAdded, Who: who})
 	if errors.Is(err, store.ErrKeyTaken) {
-		return nil, &Problem{Kind: Conflict, Msg: name + " is already there. Use Edit to change it."}
+		return nil, &Problem{Kind: Conflict, Msg: k.Name + " is already there. Use Edit to change it."}
 	}
 	if err != nil {
 		return nil, err
 	}
 	b.forget()
-	k.ID = id
 	return &k, nil
 }
 
-// Change replaces a key's note, its value or both; nil leaves one as it is.
-func (b *Book) Change(id int64, note *string, value *store.Secret, who string) (*store.Key, error) {
+// checkChange refuses a change that cannot be, and tidies its note.
+func checkChange(c *store.KeyChange) error {
+	if c.Note == nil && c.Value == nil && c.Ask == nil {
+		return invalid("nothing to change: give a note, a value or whether it asks first")
+	}
+	if c.Note != nil {
+		kept, err := CheckNote(*c.Note)
+		if err != nil {
+			return err
+		}
+		c.Note = &kept
+	}
+	if c.Value != nil {
+		return CheckValue(*c.Value)
+	}
+	return nil
+}
+
+// Change replaces parts of a key; nil leaves one as it is. Any change ends
+// the asks and approvals the key is part of. A key that asks a person first
+// keeps its mark and its value unless c is Unlocked (NeedsTouch).
+func (b *Book) Change(id int64, c store.KeyChange, who string) (*store.Key, error) {
 	k, err := b.get(id)
 	if err != nil {
 		return nil, err
 	}
-	if note == nil && value == nil {
-		return nil, invalid("nothing to change: give a note, a value or both")
+	if err := checkChange(&c); err != nil {
+		return nil, err
 	}
-	if note != nil {
-		kept, err := CheckNote(*note)
-		if err != nil {
-			return nil, err
-		}
-		note, k.Note = &kept, kept
+	if c.Note != nil {
+		k.Note = *c.Note
 	}
-	if value != nil {
-		if err := CheckValue(*value); err != nil {
-			return nil, err
-		}
+	if c.Ask != nil {
+		k.Ask = *c.Ask
 	}
 	k.UpdatedAt = b.now()
-	return k, b.Store.ChangeKey(id, note, value, store.KeyUse{Name: k.Name, KeyScope: k.KeyScope, At: k.UpdatedAt, Action: store.KeyChanged, Who: who})
+	err = b.Store.ChangeKey(id, c, store.KeyUse{Name: k.Name, KeyScope: k.KeyScope, At: k.UpdatedAt, Action: store.KeyChanged, Who: who})
+	if errors.Is(err, store.ErrKeyAsks) {
+		return nil, &Problem{Kind: NeedsTouch, Msg: k.Name + ` is marked "Ask me first": use your passkey to replace its value or to switch that off`}
+	}
+	return k, err
 }
 
 // Delete removes a key. What was done with it stays in the use log.
@@ -294,13 +320,30 @@ func (b *Book) Reveal(id int64, how, who, device string) (store.Secret, error) {
 }
 
 // Caller is the session that uses a key, as the use log names it, and what
-// it runs with it.
-type Caller struct{ Who, WorkspaceID, Command string }
+// it runs with it. Argv is the whole command; nil when it was not sent, and
+// then Command is all that is known of it.
+type Caller struct {
+	Who, WorkspaceID, PaneID, SessionID, Command string
+	Argv                                         [][]byte
+}
 
 // Use hands a session the values of the keys it names, all of them or
 // none, and records one use of each. The command is recorded with every
-// stored value taken out of it.
+// stored value taken out of it. When one of the keys asks a person first
+// there are no values without a yes: the error is then a *Waiting, or the
+// Problem that a person said no.
 func (b *Book) Use(scopes []store.KeyScope, names []string, c Caller) ([]store.KeyValue, error) {
+	for range 3 {
+		got, err := b.use(scopes, names, c)
+		// Another run took the approval, or a key was marked, just now.
+		if !errors.Is(err, store.ErrAskTaken) && !errors.Is(err, store.ErrKeyAsks) {
+			return got, err
+		}
+	}
+	return nil, &Problem{Kind: Conflict, Msg: "the keys are being changed or used by another command: try again"}
+}
+
+func (b *Book) use(scopes []store.KeyScope, names []string, c Caller) ([]store.KeyValue, error) {
 	usable, err := b.Usable(scopes)
 	if err != nil {
 		return nil, err
@@ -314,7 +357,13 @@ func (b *Book) Use(scopes []store.KeyScope, names []string, c Caller) ([]store.K
 		return nil, err
 	}
 	b.forget()
-	return b.Store.UseKeys(picked, store.KeyUse{At: b.now(), Who: c.Who, WorkspaceID: c.WorkspaceID, Command: LoggedCommand(c.Command, all)})
+	var yes *store.Approval
+	if asksFirst(picked) {
+		if yes, err = b.approval(picked, c, all); err != nil {
+			return nil, err
+		}
+	}
+	return b.Store.UseKeys(picked, yes, store.KeyUse{At: b.now(), Who: c.Who, WorkspaceID: c.WorkspaceID, Command: LoggedCommand(c.Command, all)})
 }
 
 // pick is the named keys out of the usable ones, each once. Names that are

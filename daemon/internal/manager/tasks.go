@@ -17,6 +17,10 @@ func (m *Manager) TasksChanged() { m.events.publish(Event{Kind: "tasks-changed"}
 // so a page showing the lists reads them again.
 func (m *Manager) TodosChanged() { m.events.publish(Event{Kind: "todos-changed"}) }
 
+// KeyAsksChanged tells every lens that a session asks a person for a key, or
+// that such an ask was answered or ended (api/keyasks.go).
+func (m *Manager) KeyAsksChanged() { m.events.publish(Event{Kind: "key-asks-changed"}) }
+
 // taskRunner is the createdBy stamp on a task worker's pane: the tmux pane
 // of a worker started before task #176, and the pane of a builder session
 // since (builders.go).

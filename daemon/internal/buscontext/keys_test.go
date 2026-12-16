@@ -52,3 +52,18 @@ func TestFitKeepsTheKeysNames(t *testing.T) {
 		t.Fatalf("the walk must pass forms with and without notes: %v", notes)
 	}
 }
+
+// A key that asks a person first says so in every form, also the shortest.
+func TestAKeyThatAsksSaysSoInEveryForm(t *testing.T) {
+	sessions, shared, agents := fitWindow()
+	r := Reader{Self: "repo-2", CanUseKeys: true, Keys: []Key{{Name: "PROD", Note: "Live", Ask: true}, {Name: "TEST"}}}
+	for room := len(Paragraph(r, sessions, shared, agents)); room >= 0; room -= 50 {
+		got := Fit(r, sessions, shared, agents, room)
+		if !strings.Contains(got, "PROD (asks a person first)") || strings.Contains(got, "TEST (asks") {
+			t.Fatalf("room %d:\n%s", room, got)
+		}
+	}
+	if s := Section(r, sessions, shared, agents); !strings.Contains(s, "- PROD (asks a person first): Live\n") {
+		t.Errorf("list_peers:\n%s", s)
+	}
+}

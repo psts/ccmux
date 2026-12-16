@@ -63,17 +63,23 @@ func (a span) join(b span) span {
 	return a
 }
 
-// LoggedCommand is a command as the use log keeps it: every stored value in
-// it, however short, replaced by its name, on one line, and then cut.
-func LoggedCommand(command string, values []store.KeyValue) string {
+// withoutValues is a text with every stored value in it, however short, replaced by
+// its name.
+func withoutValues(text string, values []store.KeyValue) string {
 	var b strings.Builder
 	pos := 0
-	for _, s := range spansOf([]byte(command), values) {
-		b.WriteString(command[pos:s.start] + "[" + s.name + "]")
+	for _, s := range spansOf([]byte(text), values) {
+		b.WriteString(text[pos:s.start] + "[" + s.name + "]")
 		pos = s.end
 	}
-	b.WriteString(command[pos:])
-	line := []rune(strings.Join(strings.Fields(b.String()), " "))
+	b.WriteString(text[pos:])
+	return b.String()
+}
+
+// LoggedCommand is a command as the use log keeps it: no stored value in it,
+// on one line, and then cut.
+func LoggedCommand(command string, values []store.KeyValue) string {
+	line := []rune(strings.Join(strings.Fields(withoutValues(command, values)), " "))
 	if len(line) > maxCommand {
 		line = append(line[:maxCommand-1], '…')
 	}

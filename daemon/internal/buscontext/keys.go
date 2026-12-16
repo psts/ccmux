@@ -17,7 +17,7 @@ func keysParagraph(r Reader, notes bool) string {
 	if !notes {
 		names := make([]string, 0, len(r.Keys))
 		for _, k := range r.Keys {
-			names = append(names, k.Name)
+			names = append(names, k.called())
 		}
 		return "\n\nKEYS you may use (names only). " + keysUse + " ccmuxd with-keys -list says what each is for: " + strings.Join(names, ", ") + ".\n"
 	}
@@ -32,10 +32,19 @@ func keysSection(r Reader) string {
 	return "\n\nKeys this session may use (ccmuxd with-keys NAME -- command):\n" + keyLines(r.Keys)
 }
 
+// called is a key's name, with the mark of one that a person allows each
+// use of: its command waits, so a session does better to know before.
+func (k Key) called() string {
+	if k.Ask {
+		return k.Name + " (asks a person first)"
+	}
+	return k.Name
+}
+
 func keyLines(list []Key) string {
 	var b strings.Builder
 	for _, k := range list {
-		b.WriteString("- " + k.Name)
+		b.WriteString("- " + k.called())
 		if k.Note != "" {
 			b.WriteString(": " + k.Note)
 		}

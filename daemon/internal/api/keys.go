@@ -8,15 +8,20 @@ package api
 // (passkeys.go).
 //
 //	GET    /v1/workspaces/{id}/keys       {scopes, keys}: the repo's, its window's and the ones everywhere
-//	POST   /v1/workspaces/{id}/keys       {name, note, value} -> {key}, on the repo
+//	POST   /v1/workspaces/{id}/keys       {name, note, value, ask} -> {key}, on the repo
 //	GET    /v1/workspaces/{id}/keys/uses  {uses}: what was done with any of them, newest first
 //	...    /v1/windows/{id}/keys          the same for a window: its own and the ones everywhere
 //	...    /v1/keys                       the same for the ones everywhere
-//	PATCH  /v1/keys/{id}                  {note?, value?} -> {key}
+//	PATCH  /v1/keys/{id}                  {note?, value?, ask?} -> {key}
 //	DELETE /v1/keys/{id}
 //
 // scopes are the levels of the answer, closest first, and a key with
 // replacedBy is not used there: that closer level has one of its name.
+//
+// A key with ask is handed out only after a person allowed it (keyasks.go).
+// Switching that off, or replacing such a key's value, takes a person with
+// their passkey (notUnlocked): a session that holds the API token could
+// otherwise do it and then use the key.
 //
 // The keys are this daemon's own and never proxied. From this machine the
 // API token lets a caller in (localgate.go: these are on no open list). From
@@ -39,8 +44,9 @@ import (
 // keyring is what the key routes work with: the keys, and the names of the
 // repos they are on (a repo's main folder, as for its to-do list).
 type keyring struct {
-	book  *keys.Book
-	repos *todos.Keys
+	book     *keys.Book
+	repos    *todos.Keys
+	answered bell // rung when an ask may have an answer (keyasks.go)
 }
 
 // SetKeys turns the keys on.
@@ -61,6 +67,8 @@ func (s *Server) keyRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/keys/{id}", s.keyRoute(nil, s.changeKey))
 	mux.HandleFunc("DELETE /v1/keys/{id}", s.keyRoute(nil, s.deleteKey))
 	mux.HandleFunc("POST /v1/panes/{id}/keys", s.paneKeys)
+	mux.HandleFunc("GET /v1/key-asks", s.keyRoute(nil, s.listKeyAsks))
+	mux.HandleFunc("POST /v1/key-asks/{id}", s.personRoute(s.answerKeyAsk))
 }
 
 // scopesOf is the levels a request is about, closest first.
@@ -95,7 +103,7 @@ func (s *Server) keyRoute(scopes scopesOf, do func(*http.Request, keyCall) (int,
 		}
 		status, body, err := do(r, call)
 		if err != nil {
-			writeKeyError(w, err)
+			writePasskeyError(w, err) // a change may want a passkey
 			return
 		}
 		writeJSON(w, status, body)
@@ -139,7 +147,7 @@ func writeKeyError(w http.ResponseWriter, err error) {
 	var unreadable errUnreadable
 	switch {
 	case errors.As(err, &p):
-		writeError(w, map[int]int{keys.Invalid: http.StatusBadRequest, keys.Missing: http.StatusNotFound, keys.Conflict: http.StatusConflict}[p.Kind], p.Msg)
+		writeError(w, map[int]int{keys.Invalid: http.StatusBadRequest, keys.Missing: http.StatusNotFound, keys.Conflict: http.StatusConflict, keys.Denied: http.StatusForbidden, keys.NeedsTouch: http.StatusForbidden}[p.Kind], p.Msg)
 	case errors.As(err, &unreadable):
 		writeError(w, http.StatusServiceUnavailable, unreadable.Error())
 	default:
@@ -208,16 +216,22 @@ func (s *Server) listKeyUses(_ *http.Request, c keyCall) (int, any, error) {
 // addKey puts a new key on the closest of the request's levels: the one
 // its path names.
 func (s *Server) addKey(r *http.Request, c keyCall) (int, any, error) {
-	var in struct{ Name, Note, Value string }
+	var in struct {
+		Name, Note, Value string
+		Ask               bool
+	}
 	if err := readKeyBody(r, &in); err != nil {
 		return 0, nil, err
 	}
-	k, err := s.keys.book.Add(c.scopes[0], in.Name, in.Note, store.Secret(in.Value), c.who)
+	k, err := s.keys.book.Add(store.Key{KeyScope: c.scopes[0], Name: in.Name, Note: in.Note, Ask: in.Ask}, store.Secret(in.Value), c.who)
 	return http.StatusCreated, map[string]any{"key": k}, err
 }
 
 func (s *Server) changeKey(r *http.Request, c keyCall) (int, any, error) {
-	var in struct{ Note, Value *string }
+	var in struct {
+		Note, Value *string
+		Ask         *bool
+	}
 	id, err := keyID(r)
 	if err != nil {
 		return 0, nil, err
@@ -225,8 +239,24 @@ func (s *Server) changeKey(r *http.Request, c keyCall) (int, any, error) {
 	if err := readKeyBody(r, &in); err != nil {
 		return 0, nil, err
 	}
-	k, err := s.keys.book.Change(id, in.Note, (*store.Secret)(in.Value), c.who)
+	locked := s.notUnlocked(r)
+	k, err := s.keys.book.Change(id, store.KeyChange{Note: in.Note, Value: (*store.Secret)(in.Value), Ask: in.Ask, Unlocked: locked == nil}, c.who)
+	var p *keys.Problem
+	if errors.As(err, &p) && p.Kind == keys.NeedsTouch {
+		return 0, nil, touchWanted(p, locked)
+	}
+	s.keyAsksChanged() // the key's open asks ended with the change
 	return http.StatusOK, map[string]any{"key": k}, err
+}
+
+// touchWanted says what a change needs and what it lacks: the page asks for
+// a touch when that is all.
+func touchWanted(p *keys.Problem, lacks error) error {
+	var no *refused
+	if errors.As(lacks, &no) {
+		return &refused{no.status, no.code, p.Msg + " (" + no.msg + ")"}
+	}
+	return lacks
 }
 
 func (s *Server) deleteKey(r *http.Request, c keyCall) (int, any, error) {
@@ -234,7 +264,9 @@ func (s *Server) deleteKey(r *http.Request, c keyCall) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusOK, map[string]any{"deleted": id}, s.keys.book.Delete(id, c.who)
+	err = s.keys.book.Delete(id, c.who)
+	s.keyAsksChanged()
+	return http.StatusOK, map[string]any{"deleted": id}, err
 }
 
 func keyID(r *http.Request) (int64, error) {

@@ -50,6 +50,7 @@ type Reader struct {
 type Key struct {
 	Name string `json:"name"`
 	Note string `json:"note,omitempty"`
+	Ask  bool   `json:"ask,omitempty"` // a person allows each use
 }
 
 // Agent is one base agent as seen from the window: absent (never added

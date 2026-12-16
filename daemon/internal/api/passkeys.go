@@ -77,13 +77,10 @@ func (s *Server) personRoute(do func(http.ResponseWriter, *http.Request, personC
 		if !s.keysReady(w) || !s.passkeysReady(w) {
 			return
 		}
-		login, ok := s.away(w, r)
-		if !ok || !s.fromThePage(w, r) {
+		c, err := s.personOf(r)
+		if err != nil {
+			writePasskeyError(w, err)
 			return
-		}
-		c := personCall{login: login, device: deviceKind(r.UserAgent())}
-		if k, err := r.Cookie(grantCookie); err == nil {
-			c.grant = k.Value
 		}
 		body, err := do(w, r, c)
 		if err != nil {
@@ -94,12 +91,60 @@ func (s *Server) personRoute(do func(http.ResponseWriter, *http.Request, personC
 	}
 }
 
+// personOf is who a request is from when that is a key person at the page,
+// and the refusal when it is anyone else.
+func (s *Server) personOf(r *http.Request) (personCall, error) {
+	login, err := s.away(r)
+	if err == nil {
+		err = s.fromThePage(r)
+	}
+	if err != nil {
+		return personCall{}, err
+	}
+	c := personCall{login: login, device: deviceKind(r.UserAgent())}
+	if k, err := r.Cookie(grantCookie); err == nil {
+		c.grant = k.Value
+	}
+	return c, nil
+}
+
+// notUnlocked is why a request is not from a key person whose passkey has
+// just unlocked the keys; nil when it is.
+func (s *Server) notUnlocked(r *http.Request) error {
+	if s.passkeys == nil {
+		return &refused{http.StatusServiceUnavailable, passkeys.NoSite, "passkeys are not available on this daemon"}
+	}
+	c, err := s.personOf(r)
+	if err != nil {
+		return err
+	}
+	_, err = s.unlocked(c)
+	return err
+}
+
+func (s *Server) unlocked(c personCall) (passkeys.Grant, error) {
+	g, ok := s.passkeys.Unlocked(c.login, c.grant)
+	if !ok {
+		return g, &passkeys.Problem{Code: passkeys.Locked, Msg: "use your passkey first"}
+	}
+	return g, nil
+}
+
 func (s *Server) passkeysReady(w http.ResponseWriter) bool {
 	if s.passkeys == nil {
 		writeError(w, http.StatusServiceUnavailable, "passkeys are not available on this daemon")
 	}
 	return s.passkeys != nil
 }
+
+// refused is a request that is not from a key person at the page. code is
+// what the page acts on.
+type refused struct {
+	status    int
+	code, msg string
+}
+
+func (e *refused) Error() string { return e.msg }
 
 func refuse(w http.ResponseWriter, status int, code, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg, "code": code})
@@ -108,39 +153,41 @@ func refuse(w http.ResponseWriter, status int, code, msg string) {
 // away is the login of a key person, and refuses everyone else. A host that
 // cannot read its own addresses cannot tell its own callers, so then
 // nobody passes.
-func (s *Server) away(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (s *Server) away(r *http.Request) (string, error) {
 	if s.own.local(r.RemoteAddr) || !s.own.known() {
-		refuse(w, http.StatusForbidden, codeThisMachine, "not from the daemon's own machine: open ccmux on another device to copy or show a key")
-		return "", false
+		return "", &refused{http.StatusForbidden, codeThisMachine, "not from the daemon's own machine: open ccmux on another device for this"}
 	}
 	id := s.resolveIdentity(r)
 	if !id.Verified {
-		refuse(w, http.StatusForbidden, codeUnknown, "only someone the tailnet knows may copy or show a key")
-		return "", false
+		return "", &refused{http.StatusForbidden, codeUnknown, "this is only for someone the tailnet knows"}
 	}
-	return id.Login, true
+	return id.Login, nil
 }
 
-// fromThePage refuses a request that changes or reveals something unless it
-// comes from the page at the daemon's own https address: another name on
-// the tailnet may count as the same site to a browser, which then sends the
-// cookie along. A read is let through: it holds nothing of worth, and a
-// browser names no origin on one.
-func (s *Server) fromThePage(w http.ResponseWriter, r *http.Request) bool {
+// fromThePage refuses a request that changes, reveals or allows something
+// unless it comes from the page at the daemon's own https address. Who
+// calls is known by their device alone, so any page open in their browser
+// could otherwise send it, and one under another name on the tailnet may
+// get the cookie sent along too. A read is let through: it holds nothing of
+// worth, and a browser names no origin on one.
+func (s *Server) fromThePage(r *http.Request) error {
 	site := s.passkeys.Site()
 	if site.ID == "" {
-		refuse(w, http.StatusServiceUnavailable, passkeys.NoSite, "this daemon has no https address on the tailnet, which passkeys need")
-		return false
+		return &refused{http.StatusServiceUnavailable, passkeys.NoSite, "this daemon has no https address on the tailnet, which this needs"}
 	}
 	if r.Method == http.MethodGet || r.Header.Get("Origin") == site.Origin {
-		return true
+		return nil
 	}
-	refuse(w, http.StatusForbidden, codeWrongAddress, "this works only on the page at "+site.Origin)
-	return false
+	return &refused{http.StatusForbidden, codeWrongAddress, "this works only on the page at " + site.Origin}
 }
 
 func writePasskeyError(w http.ResponseWriter, err error) {
 	var p *passkeys.Problem
+	var no *refused
+	if errors.As(err, &no) {
+		refuse(w, no.status, no.code, no.msg)
+		return
+	}
 	if !errors.As(err, &p) {
 		writeKeyError(w, err)
 		return
@@ -239,9 +286,9 @@ func (s *Server) removePasskey(_ http.ResponseWriter, r *http.Request, c personC
 
 // revealKey is the one answer to a page that holds a value.
 func (s *Server) revealKey(_ http.ResponseWriter, r *http.Request, c personCall) (any, error) {
-	g, ok := s.passkeys.Unlocked(c.login, c.grant)
-	if !ok {
-		return nil, &passkeys.Problem{Code: passkeys.Locked, Msg: "use your passkey first"}
+	g, err := s.unlocked(c)
+	if err != nil {
+		return nil, err
 	}
 	id, err := keyID(r)
 	if err != nil {
