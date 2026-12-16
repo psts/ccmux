@@ -57,6 +57,20 @@ function supportsSessionCap(init, key) {
   return !!(sc && sc[key] !== undefined && sc[key] !== null && sc[key] !== false);
 }
 
+// readSettingsDefaultMode checks Antigravity's own settings.json so ccmux's
+// mode pill matches what agy actually does in its "default" mode ("always-proceed"
+// runs edits and commands without asking, like Claude's defaultMode "auto").
+function readSettingsDefaultMode({ home, readFile }) {
+  if (!home || typeof readFile !== "function") return "";
+  try {
+    const raw = readFile(join(home, ".gemini", "antigravity-cli", "settings.json"), "utf8");
+    const parsed = JSON.parse(raw);
+    return parsed && parsed.toolPermission === "always-proceed" ? "auto" : "";
+  } catch {
+    return "";
+  }
+}
+
 export class AgyAgent {
   constructor(o, deps) {
     this.o = o;
@@ -99,7 +113,9 @@ export class AgyAgent {
     this.savedTranscript = "";
     this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
     this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
-    this.answerFor(o.permissionMode);
+    this.settingsDefaultMode = readSettingsDefaultMode({ home: deps.env.HOME || "", readFile: deps.readFile });
+    this.chosenMode = o.permissionMode || this.settingsDefaultMode || "";
+    this.answerFor(this.chosenMode);
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
     this.paneToken = deps.env.CCMUX_PANE_TOKEN || "";
@@ -151,6 +167,24 @@ export class AgyAgent {
   answerFor(mode) {
     this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence);
     this.acceptEditsMode = mode === "acceptEdits";
+  }
+
+  // acpTargetMode maps a ccmux mode to the ACP mode sent to agy. Fenced
+  // sessions keep agy in "default" so the runner's fence checks every call;
+  // settings.json "always-proceed" uses "default" when ACP has no "auto" mode.
+  acpTargetMode(mode) {
+    if (this.hasFence && (mode === "acceptEdits" || mode === "auto")) return "default";
+    if (mode === "auto" && this.settingsDefaultMode === "auto" && !this.availableModes.includes("auto")) return "default";
+    return ccmuxToAcpMode(mode, this.availableModes);
+  }
+
+  // effectiveMode maps an ACP-reported mode back to the ccmux pill value when
+  // agy is running in "default" underneath an Auto or Accept edits selection.
+  effectiveMode(reported) {
+    if (reported !== "default") return reported;
+    if (this.hasFence && (this.chosenMode === "auto" || this.chosenMode === "acceptEdits")) return this.chosenMode;
+    if (this.chosenMode === "auto" && this.settingsDefaultMode === "auto" && !this.availableModes.includes("auto")) return "auto";
+    return reported;
   }
 
   transcriptPath() {
@@ -453,6 +487,7 @@ export class AgyAgent {
     if (modes.length) this.availableModes = modes;
     const learned = infoFromSessionResult(sessionRes, this.agyVersion);
     if (learned.effort) this.defaultEffort = learned.effort;
+    if (learned.permissionMode) learned.permissionMode = this.effectiveMode(learned.permissionMode);
     learned.mcp = mcpServers.map((s) => ({ name: s.name, status: "connected" }));
     this.learn(learned);
     await this.applyInitialOptions();
@@ -494,12 +529,12 @@ export class AgyAgent {
 
   async applyInitialMode() {
     if (!this.o.permissionMode && !this.hasFence) return;
-    const want = this.o.permissionMode || "default";
-    const targetMode = this.hasFence && (want === "acceptEdits" || want === "auto")
-      ? "default"
-      : ccmuxToAcpMode(want, this.availableModes);
+    const want = this.o.permissionMode || this.settingsDefaultMode || "default";
+    const targetMode = this.acpTargetMode(want);
     try {
       await this.acp.setMode(this.acpSessionId, targetMode);
+      this.chosenMode = want;
+      this.answerFor(want);
       this.learn({ permissionMode: want });
     } catch (err) {
       this.log(`! could not set mode ${targetMode}: ${err.message}`);
@@ -519,6 +554,7 @@ export class AgyAgent {
       if (update.sessionUpdate === "config_option_update" && infoPatch.effort && !this.defaultEffort) {
         this.defaultEffort = infoPatch.effort;
       }
+      if (infoPatch.permissionMode) infoPatch.permissionMode = this.effectiveMode(infoPatch.permissionMode);
       this.learn(infoPatch);
     }
     if (!this.replaying) this.calls.observe(update, toolNameOf);
@@ -1061,8 +1097,9 @@ export class AgyAgent {
     if (!this.turns) throw refusal("only a session runner switches its mode");
     if (!MODES.includes(mode)) throw refusal(`not a mode to switch to: ${mode}`);
     await this.ensureReady();
-    const acpMode = this.hasFence && (mode === "acceptEdits" || mode === "auto") ? "default" : ccmuxToAcpMode(mode, this.availableModes);
+    const acpMode = this.acpTargetMode(mode);
     await this.acp.setMode(this.acpSessionId, acpMode);
+    this.chosenMode = mode;
     this.answerFor(mode);
     this.learn({ permissionMode: mode });
   }

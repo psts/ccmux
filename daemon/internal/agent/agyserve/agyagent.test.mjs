@@ -48,6 +48,7 @@ function makeStubACP() {
     acp,
     factory: (o) => { opts = o; return acp; },
     triggerRequest: (method, params) => opts.onRequest(method, params),
+    triggerUpdate: (update) => opts.onUpdate({ sessionId: "acp-sess-1", update }),
   };
 }
 
@@ -947,4 +948,65 @@ test("AgyAgent sets eagerMcpServers for claude-peers, uses real ACP auto mode fo
   await fenced.agent.setMode("default");
   assert.equal(await ask(fenced.agent, fenced.stub), 1);
   await fenced.agent.shutdown();
+});
+
+test("settings.json toolPermission always-proceed reports Auto for plain and fenced sessions", async () => {
+  const mkWithHome = (extraArgs, settingsContent) => {
+    const files = {};
+    if (settingsContent !== null) files["/fake-home/.gemini/antigravity-cli/settings.json"] = settingsContent;
+    const stub = makeStubACP();
+    const o = parseAgyArgs([
+      "--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-auto",
+      "--agy", "/usr/bin/agy", ...extraArgs,
+    ]);
+    const agent = new AgyAgent(o, {
+      cwd: "/tmp/repo",
+      env: { HOME: "/fake-home" },
+      readFile: (p) => { if (files[p] !== undefined) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: (p, t) => { files[p] = t; },
+      rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+      exit: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      out: () => {},
+      err: () => {},
+      createACPClient: stub.factory,
+    });
+    return { stub, agent };
+  };
+
+  // Plain session with always-proceed reports Auto and keeps it across ACP "default" updates.
+  const plain = mkWithHome([], JSON.stringify({ toolPermission: "always-proceed" }));
+  await plain.agent.preload();
+  assert.equal(plain.agent.snapshot().info.permissionMode, "auto");
+  plain.stub.triggerUpdate({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+  assert.equal(plain.agent.snapshot().info.permissionMode, "auto");
+  await plain.agent.setMode("plan");
+  assert.equal(plain.agent.snapshot().info.permissionMode, "plan");
+  assert.ok(plain.stub.acp.calls.some((c) => c[0] === "setMode" && c[2] === "plan"));
+  await plain.agent.setMode("auto");
+  assert.equal(plain.agent.snapshot().info.permissionMode, "auto");
+  assert.equal(plain.stub.acp.calls.filter((c) => c[0] === "setMode").pop()[2], "default");
+  await plain.agent.setMode("default");
+  assert.equal(plain.agent.snapshot().info.permissionMode, "default");
+  await plain.agent.shutdown();
+
+  // Fenced session with always-proceed keeps ACP in default, reports Auto, and auto-approves allowed calls.
+  const fenced = mkWithHome(["--keep-out-files", "/other-repo"], JSON.stringify({ toolPermission: "always-proceed" }));
+  await fenced.agent.preload();
+  assert.equal(fenced.agent.snapshot().info.permissionMode, "auto");
+  assert.ok(fenced.stub.acp.calls.some((c) => c[0] === "setMode" && c[2] === "default"));
+  fenced.stub.triggerUpdate({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+  assert.equal(fenced.agent.snapshot().info.permissionMode, "auto");
+  const okRes = await fenced.stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t-ok", kind: "execute", title: "go test ./...", rawInput: { CommandLine: "go test ./..." } },
+    options: [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  assert.deepEqual(okRes, { outcome: { outcome: "selected", optionId: "allow1" } });
+  await fenced.agent.shutdown();
+
+  // Without always-proceed, default stays default ("Ask first").
+  const askFirst = mkWithHome([], JSON.stringify({ toolPermission: "ask" }));
+  await askFirst.agent.preload();
+  assert.equal(askFirst.agent.snapshot().info.permissionMode, "default");
+  await askFirst.agent.shutdown();
 });
