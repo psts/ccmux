@@ -23,11 +23,11 @@ import (
 // its shared protocol modules from claudeserve/ so relative imports match the
 // source tree identically and no npm install is needed.
 
-//go:embed agyserve/serve.mjs agyserve/agyargs.mjs agyserve/acpclient.mjs agyserve/acptranslate.mjs agyserve/acpquestion.mjs agyserve/acptasks.mjs agyserve/acphandover.mjs agyserve/acpcommands.mjs agyserve/loadoutbridge.mjs agyserve/fence.mjs agyserve/agyagent.mjs
+//go:embed agyserve/serve.mjs agyserve/agyargs.mjs agyserve/acpclient.mjs agyserve/acptranslate.mjs agyserve/acpquestion.mjs agyserve/acptasks.mjs agyserve/acphandover.mjs agyserve/acpcommands.mjs agyserve/acprewind.mjs agyserve/acpusage.mjs agyserve/loadoutbridge.mjs agyserve/fence.mjs agyserve/agyagent.mjs
 var agyServeFiles embed.FS
 
 var agyServeShipped = []string{
-	"serve.mjs", "agyargs.mjs", "acpclient.mjs", "acptranslate.mjs", "acpquestion.mjs", "acptasks.mjs", "acphandover.mjs", "acpcommands.mjs", "loadoutbridge.mjs", "fence.mjs", "agyagent.mjs",
+	"serve.mjs", "agyargs.mjs", "acpclient.mjs", "acptranslate.mjs", "acpquestion.mjs", "acptasks.mjs", "acphandover.mjs", "acpcommands.mjs", "acprewind.mjs", "acpusage.mjs", "loadoutbridge.mjs", "fence.mjs", "agyagent.mjs",
 }
 
 // agySharedClaudeFiles are the SDK-free runner plumbing modules from
@@ -200,6 +200,48 @@ func AgyVersion(ctx context.Context, agyBin string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(out))
+}
+
+// AgyLoggedIn checks `agy login --status` (agy 1.5.28+), cached briefly so
+// /v1/sdks does not shell out on every page load. Older agy binaries without
+// `login --status` are treated as signed in so existing hosts keep working.
+var (
+	agyLoginMu  sync.Mutex
+	agyLoginBin string
+	agyLoginOK  bool
+	agyLoginAt  time.Time
+)
+
+const agyLoginTTL = 2 * time.Minute
+
+func AgyLoggedIn(ctx context.Context, agyBin string) bool {
+	if agyBin == "" {
+		return false
+	}
+	agyLoginMu.Lock()
+	if agyLoginBin == agyBin && time.Since(agyLoginAt) < agyLoginTTL {
+		ok := agyLoginOK
+		agyLoginMu.Unlock()
+		return ok
+	}
+	agyLoginMu.Unlock()
+
+	ok := probeAgyLogin(ctx, agyBin)
+	agyLoginMu.Lock()
+	agyLoginBin, agyLoginOK, agyLoginAt = agyBin, ok, time.Now()
+	agyLoginMu.Unlock()
+	return ok
+}
+
+func probeAgyLogin(ctx context.Context, agyBin string) bool {
+	c, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(c, agyBin, "login", "--status").CombinedOutput()
+	if err == nil {
+		return true
+	}
+	low := strings.ToLower(string(out))
+	return strings.Contains(low, "unknown command") || strings.Contains(low, "flag provided but not defined")
 }
 
 func runAgyServe(ctx context.Context, root string, args ...string) ([]byte, error) {

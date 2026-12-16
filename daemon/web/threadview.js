@@ -573,9 +573,10 @@
     box.textContent = "";
     add(box, todos.length ? todoList(todos) : el("div", "quiet", "No step list in this session."));
     // A result can be the context report alone (session.context before any
-    // bill), so the line needs both numbers.
-    if (result && typeof result.durationMs === "number" && typeof result.costUSD === "number") {
-      add(box, el("div", "cost", `Last turn ${(result.durationMs / 1000).toFixed(1)} s · session so far $${result.costUSD.toFixed(2)}`));
+    // turn finished), and non-Claude runtimes omit dollar cost.
+    if (result && typeof result.durationMs === "number") {
+      const cost = typeof result.costUSD === "number" ? ` · session so far $${result.costUSD.toFixed(2)}` : "";
+      add(box, el("div", "cost", `Last turn ${(result.durationMs / 1000).toFixed(1)} s${cost}`));
     }
   }
 

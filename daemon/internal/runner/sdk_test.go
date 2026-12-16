@@ -1,10 +1,12 @@
 package runner
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/store"
 )
@@ -51,6 +53,37 @@ func TestBuildSpecAntigravity(t *testing.T) {
 	}
 	if !slices.Contains(sp.Env, "CCMUX_PANE_ID=p1") {
 		t.Errorf("missing CCMUX_PANE_ID in env: %v", sp.Env)
+	}
+	if slices.Contains(sp.Args, "--auto-approve") {
+		t.Errorf("personal session must not get --auto-approve: %v", sp.Args)
+	}
+
+	// Unattended task builder gets --auto-approve 1.
+	builder := sess
+	builder.Role = store.RoleBuilder
+	bsp, err := cfg.BuildSpec(builder, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(bsp.Args, "--auto-approve") {
+		t.Errorf("builder session must get --auto-approve: %v", bsp.Args)
+	}
+}
+
+func TestAgyRunsMarkTracksInPlaceUpgrade(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "agy")
+	if err := os.WriteFile(bin, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m1 := AgyRunsMark(bin, "/s/serve.mjs", "code1")
+	if err := os.WriteFile(bin, []byte("v2-longer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(bin, future, future)
+	m2 := AgyRunsMark(bin, "/s/serve.mjs", "code1")
+	if m1 == m2 {
+		t.Fatalf("AgyRunsMark did not change after in-place binary upgrade: %q", m1)
 	}
 }
 

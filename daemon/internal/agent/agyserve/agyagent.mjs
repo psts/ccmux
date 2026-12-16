@@ -18,6 +18,7 @@ import { ACPClient } from "./acpclient.mjs";
 import {
   ACPTranscript,
   infoFromSessionResult,
+  modesFromSessionResult,
   permissionFromACP,
   questionFromACP,
   ccmuxToAcpMode,
@@ -28,7 +29,10 @@ import {
 import { LiveTasks, QUIET_MS, queuedBehind, saysSomething } from "./acptasks.mjs";
 import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote, stoppedNote, turnResult } from "./acphandover.mjs";
 import { findCommand, procFS } from "./acpcommands.mjs";
+import { agyRewind } from "./acprewind.mjs";
+import { fetchUsageLimit } from "./acpusage.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
+import { PEERS_SERVER } from "../claudeserve/mcp.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
 export { mapToolForFence };
@@ -85,9 +89,15 @@ export class AgyAgent {
     this.busy = false;
     this.interrupting = false;
     this.rewound = false;
+    this.rewinding = false;
     this.shells = 0;
-    this.autoApprove = o.permissionMode === "auto";
+    this.autoApprove = !!o.autoApprove;
     this.acceptEditsMode = o.permissionMode === "acceptEdits";
+    this.availableModes = [];
+    this.defaultEffort = "";
+    this.canFork = false;
+    this.limitCheckedAt = 0;
+    this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
     this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
@@ -406,20 +416,28 @@ export class AgyAgent {
     });
     const addDirs = [...(this.o.addDirs || [])];
     if (this.loadoutDir) addDirs.push(this.loadoutDir);
+    const agyMeta = {};
+    if (appendText) agyMeta.systemPrompt = { append: appendText };
+    if (this.o.peersCommand) agyMeta.eagerMcpServers = [PEERS_SERVER];
     const baseParams = {
       cwd: this.cwd,
       mcpServers,
       ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
-      ...(appendText ? { _meta: { antigravity: { systemPrompt: { append: appendText } } } } : {}),
+      ...(Object.keys(agyMeta).length ? { _meta: { antigravity: agyMeta } } : {}),
     };
+    this.canFork = supportsSessionCap(init, "fork");
     const sessionRes = await this.openSession(baseParams, {
       canResume: supportsSessionCap(init, "resume"),
-      canFork: supportsSessionCap(init, "fork"),
+      canFork: this.canFork,
     });
+    const modes = modesFromSessionResult(sessionRes);
+    if (modes.length) this.availableModes = modes;
     const learned = infoFromSessionResult(sessionRes, this.agyVersion);
+    if (learned.effort) this.defaultEffort = learned.effort;
     learned.mcp = mcpServers.map((s) => ({ name: s.name, status: "connected" }));
     this.learn(learned);
     await this.applyInitialOptions();
+    this.refreshLimit();
     this.log(`⚙ ${this.o.agent || "session"} on antigravity (${this.info.model || "default"}, agy ${this.agyVersion || "?"})`);
   }
 
@@ -460,7 +478,7 @@ export class AgyAgent {
     const want = this.o.permissionMode || "default";
     const targetMode = this.hasFence && (want === "acceptEdits" || want === "auto")
       ? "default"
-      : ccmuxToAcpMode(want);
+      : ccmuxToAcpMode(want, this.availableModes);
     try {
       await this.acp.setMode(this.acpSessionId, targetMode);
       this.learn({ permissionMode: want });
@@ -472,9 +490,18 @@ export class AgyAgent {
   onAcpUpdate(params) {
     const update = params?.update;
     if (!update) return;
+    if (update.sessionUpdate === "config_option_update") {
+      const modes = modesFromSessionResult({ configOptions: update.configOptions });
+      if (modes.length) this.availableModes = modes;
+    }
     const { events, infoPatch, context } = this.transcript.applyUpdate(update);
     if (events && events.length) this.emit(events);
-    if (infoPatch) this.learn(infoPatch);
+    if (infoPatch) {
+      if (update.sessionUpdate === "config_option_update" && infoPatch.effort && !this.defaultEffort) {
+        this.defaultEffort = infoPatch.effort;
+      }
+      this.learn(infoPatch);
+    }
     if (!this.replaying) this.calls.observe(update, toolNameOf);
     if (!this.replaying && this.tasks.observe(update, toolNameOf)) this.learn({ tasks: this.tasks.list() });
     this.noteWork(update);
@@ -484,6 +511,18 @@ export class AgyAgent {
       this.persist();
       this.broadcast({ type: "session.context", properties: { sessionID: this.sid, context } });
     }
+  }
+
+  refreshLimit() {
+    if (!this.turns || this.stopping || typeof this.sdk.execFile !== "function") return;
+    const now = this.now();
+    if (this.limitCheckedAt && now - this.limitCheckedAt < this.limitMinIntervalMs) return;
+    this.limitCheckedAt = now;
+    fetchUsageLimit({ agyBin: this.o.agy || "agy", model: this.info.model || this.o.model || "", execFile: this.sdk.execFile })
+      .then((limit) => {
+        if (!this.stopping && limit !== undefined) this.learn({ limit });
+      })
+      .catch(() => {});
   }
 
   async onAcpRequest(method, params) {
@@ -741,7 +780,7 @@ export class AgyAgent {
       runtime: "antigravity",
       boot: this.boot,
       session: this.sid,
-      busy: this.busy || this.shells > 0,
+      busy: this.busy || this.rewinding || this.shells > 0,
       turnOpen: !!this.turns && this.turns.busy(),
       seq: this.events.seq,
       model: this.info.model || this.o.model || "",
@@ -902,6 +941,7 @@ export class AgyAgent {
     this.interrupting = false;
     if (!over) this.broadcast({ type: "session.idle", properties: { sessionID: this.sid, result: this.result } });
     this.setBusy(this.promptQueue.length > 0);
+    if (!over) this.refreshLimit();
   }
 
   turnFailed(item, err) {
@@ -952,9 +992,8 @@ export class AgyAgent {
     if (!this.turns) throw refusal("only a session runner switches its mode");
     if (!MODES.includes(mode)) throw refusal(`not a mode to switch to: ${mode}`);
     await this.ensureReady();
-    this.autoApprove = mode === "auto";
     this.acceptEditsMode = mode === "acceptEdits";
-    const acpMode = this.hasFence && (mode === "acceptEdits" || mode === "auto") ? "default" : ccmuxToAcpMode(mode);
+    const acpMode = this.hasFence && (mode === "acceptEdits" || mode === "auto") ? "default" : ccmuxToAcpMode(mode, this.availableModes);
     await this.acp.setMode(this.acpSessionId, acpMode);
     this.learn({ permissionMode: mode });
   }
@@ -965,7 +1004,10 @@ export class AgyAgent {
     await this.ensureReady();
     const cur = (this.info.models || []).find((m) => m.value === this.info.model || m.model === this.info.model);
     const supported = cur && Array.isArray(cur.efforts) ? cur.efforts : [];
-    const target = level || (supported.includes("high") ? "high" : supported[0] || "high");
+    const fallback = (this.defaultEffort && (!supported.length || supported.includes(this.defaultEffort)))
+      ? this.defaultEffort
+      : (supported.includes("high") ? "high" : supported[0] || "high");
+    const target = level || fallback;
     if (supported.length && !supported.includes(target)) {
       throw refusal(`this model does not support effort "${target}"`);
     }
@@ -994,8 +1036,8 @@ export class AgyAgent {
     this.agentNotes.push(stoppedNote(task.description));
   }
 
-  rewind() {
-    return Promise.reject(refusal("rewind is not supported on Antigravity sessions"));
+  rewind(to, dry) {
+    return agyRewind(this, to, dry);
   }
 
   runShell(command) {

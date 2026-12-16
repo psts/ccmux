@@ -29,6 +29,7 @@ const flags = {
   "--permission-mode": (o, v) => { o.permissionMode = v; },
   "--loadout": (o, v) => { o.loadout = v; },
   "--sandbox": (o, v) => { o.sandbox = v === "1"; },
+  "--auto-approve": (o, v) => { o.autoApprove = v === "1"; },
   "--allowed-tools": (o, v) => { o.allowed = list(v); },
   "--disallowed-tools": (o, v) => { o.disallowed = list(v); },
 };

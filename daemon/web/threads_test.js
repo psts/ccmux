@@ -2523,18 +2523,20 @@ test("Edit on a sent message goes back to it, after a yes, and puts its words ba
   assert.match(p.$("notice-bar").textContent, /Went back/);
 });
 
-test("Antigravity sessions hide Edit on sent messages, while Claude sessions show it", async () => {
+test("Antigravity sessions show Edit on sent messages like Claude, and omit dollar cost when unreported", async () => {
   const claude = await boot({ sessions: [lead], search: "?s=lead1" });
   await claude.frame(snapshot());
   assert.ok(claude.$("blocks").querySelector(".b-user .b-edit"), "a Claude session shows Edit");
 
   const agyBySdk = await boot({ sessions: [{ ...lead, sdk: "antigravity" }], search: "?s=lead1" });
-  await agyBySdk.frame(snapshot());
-  assert.equal(agyBySdk.$("blocks").querySelector(".b-user .b-edit"), null, "an Antigravity session (sdk) hides Edit");
+  await agyBySdk.frame(snapshot({ result: { durationMs: 2400, costUSD: null } }));
+  assert.ok(agyBySdk.$("blocks").querySelector(".b-user .b-edit"), "an Antigravity session (sdk) shows Edit");
+  assert.match(agyBySdk.$("tab-steps").textContent, /Last turn 2\.4 s/);
+  assert.doesNotMatch(agyBySdk.$("tab-steps").textContent, /\$/);
 
   const agyByRuntime = await boot({ sessions: [lead], search: "?s=lead1" });
   await agyByRuntime.frame(snapshot({ info: { runtime: "antigravity" } }));
-  assert.equal(agyByRuntime.$("blocks").querySelector(".b-user .b-edit"), null, "an Antigravity session (info.runtime) hides Edit");
+  assert.ok(agyByRuntime.$("blocks").querySelector(".b-user .b-edit"), "an Antigravity session (info.runtime) shows Edit");
 });
 
 // --- the predicted next prompt ---

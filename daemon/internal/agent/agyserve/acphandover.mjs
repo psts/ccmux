@@ -184,7 +184,7 @@ export function turnResult(prev, startedAt, now, res) {
   const last = prev || {};
   return {
     ...last,
-    costUSD: 0,
+    costUSD: null,
     durationMs: now - startedAt,
     turns: (last.turns || 0) + 1,
     usage: res && res.handedOver ? last.usage || usageOf() : usageOf(res?.usage),

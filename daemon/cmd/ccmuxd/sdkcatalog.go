@@ -20,14 +20,15 @@ func (c hostSDKCatalog) Available(sdk string) bool {
 	if store.NormalizeSDK(sdk) == store.SDKClaude {
 		return true
 	}
-	return sdk == store.SDKAntigravity && c.agy != ""
+	return sdk == store.SDKAntigravity && c.agy != "" && agent.AgyLoggedIn(context.Background(), c.agy)
 }
 
 func (c hostSDKCatalog) List(ctx context.Context) []api.SDKInfo {
-	agyInfo := api.SDKInfo{ID: store.SDKAntigravity, Name: "Antigravity", Available: c.agy != ""}
+	loggedIn := c.agy != "" && agent.AgyLoggedIn(ctx, c.agy)
+	agyInfo := api.SDKInfo{ID: store.SDKAntigravity, Name: "Antigravity", Available: loggedIn}
 	if c.agy != "" {
 		agyInfo.Version = agent.AgyVersion(ctx, c.agy)
-		if c.agents != nil {
+		if loggedIn && c.agents != nil {
 			if models, err := agent.AgyAvailableModels(ctx, c.agents.Root, c.agy); err == nil {
 				agyInfo.Models = models
 			}

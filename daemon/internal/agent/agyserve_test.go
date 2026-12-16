@@ -1,13 +1,40 @@
 package agent
 
 import (
+	"context"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/harness"
 )
+
+func TestAgyLoggedIn(t *testing.T) {
+	dir := t.TempDir()
+	mk := func(name, script string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	okBin := mk("agy-ok", "exit 0")
+	noBin := mk("agy-no", "echo 'Not signed in.' >&2; exit 1")
+	oldBin := mk("agy-old", "echo 'unknown command \"login\"' >&2; exit 1")
+	ctx := context.Background()
+	if !AgyLoggedIn(ctx, okBin) {
+		t.Error("expected AgyLoggedIn=true on exit 0")
+	}
+	if AgyLoggedIn(ctx, noBin) {
+		t.Error("expected AgyLoggedIn=false when signed out")
+	}
+	if !AgyLoggedIn(ctx, oldBin) {
+		t.Error("expected AgyLoggedIn=true fallback for older agy without login --status")
+	}
+}
 
 func TestAgyServeEmbedAndShippedListsAgree(t *testing.T) {
 	entries, err := agyServeFiles.ReadDir("agyserve")

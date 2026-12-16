@@ -14,10 +14,26 @@ export function acpToCcmuxMode(mode) {
   return mode || "default";
 }
 
-export function ccmuxToAcpMode(mode) {
-  if (mode === "acceptEdits" || mode === "auto") return "accept-edits";
+export function ccmuxToAcpMode(mode, availableModes = []) {
+  if (mode === "auto") return availableModes.includes("auto") ? "auto" : "accept-edits";
+  if (mode === "acceptEdits") return "accept-edits";
   if (mode === "plan") return "plan";
   return "default";
+}
+
+// modesFromSessionResult returns the ACP mode IDs advertised by session/new,
+// session/load, or config_option_update.
+export function modesFromSessionResult(result) {
+  const cfg = Array.isArray(result?.configOptions) ? result.configOptions : [];
+  const modeOpt = cfg.find((c) => c.id === "mode" || c.category === "mode");
+  if (modeOpt && Array.isArray(modeOpt.options) && modeOpt.options.length) {
+    return modeOpt.options.map((o) => String(o.value || "")).filter(Boolean);
+  }
+  const avail = result?.modes?.availableModes;
+  if (Array.isArray(avail) && avail.length) {
+    return avail.map((m) => String(m.id || "")).filter(Boolean);
+  }
+  return [];
 }
 
 // diffFromACP builds a ccmux diff object from an ACP diff content block
@@ -30,6 +46,36 @@ export function diffFromACP(block) {
   const hunk = { oldStart: oldLines.length ? 1 : 0, newStart: newLines.length ? 1 : 0, lines: all.slice(0, diffCap) };
   const diff = { path: String(block.path), added: newLines.length, removed: oldLines.length, hunks: [hunk] };
   if (all.length > diffCap) diff.truncated = true;
+  return diff;
+}
+
+// mergeDiffsFromACP combines one or more ACP diff content blocks (agy 1.5.22+
+// emits one diff block per edit hunk in edit_file) into a single ccmux diff.
+export function mergeDiffsFromACP(blocks) {
+  const valid = (blocks || []).filter((b) => b && b.path);
+  if (!valid.length) return null;
+  if (valid.length === 1) return diffFromACP(valid[0]);
+  const hunks = [];
+  let added = 0;
+  let removed = 0;
+  let remaining = diffCap;
+  let truncated = false;
+  for (const b of valid) {
+    const oldLines = b.oldText ? marked("-", b.oldText) : [];
+    const newLines = b.newText ? marked("+", b.newText) : [];
+    added += newLines.length;
+    removed += oldLines.length;
+    const all = [...oldLines, ...newLines];
+    if (remaining <= 0) {
+      if (all.length) truncated = true;
+      continue;
+    }
+    if (all.length > remaining) truncated = true;
+    hunks.push({ oldStart: oldLines.length ? 1 : 0, newStart: newLines.length ? 1 : 0, lines: all.slice(0, remaining) });
+    remaining -= Math.min(all.length, remaining);
+  }
+  const diff = { path: String(valid[0].path), added, removed, hunks };
+  if (truncated) diff.truncated = true;
   return diff;
 }
 
@@ -331,9 +377,10 @@ export class ACPTranscript {
 
   // appendChunk appends text or reasoning onto the current assistant turn's
   // last part if its kind matches, else creates a new part.
-  appendChunk(kind, text) {
+  appendChunk(kind, text, messageId = "") {
     if (!text) return [];
     const { turn, events } = this.startAssistantTurn();
+    if (messageId) turn.info.acpMessageId = String(messageId);
     const last = turn.parts[turn.parts.length - 1];
     if (last && last.type === kind) {
       last.text += text;
@@ -442,11 +489,11 @@ export class ACPTranscript {
     }
     const texts = [];
     const images = [];
+    const diffs = [];
     for (const item of Array.isArray(update.content) ? update.content : []) {
       if (!item) continue;
       if (item.type === "diff") {
-        const d = diffFromACP(item);
-        if (d) part.state.diff = d;
+        diffs.push(item);
       } else if (item.type === "content" && item.content) {
         if (item.content.type === "text" && item.content.text) texts.push(item.content.text);
         if (item.content.type === "image" && item.content.data && this.media) {
@@ -457,6 +504,10 @@ export class ACPTranscript {
       } else if (item.type === "text" && item.text) {
         texts.push(item.text);
       }
+    }
+    if (diffs.length) {
+      const merged = mergeDiffsFromACP(diffs);
+      if (merged) part.state.diff = merged;
     }
     if (texts.length) {
       const joined = texts.join("\n");
@@ -478,9 +529,11 @@ export class ACPTranscript {
       case "user_message_chunk":
         return { events: this.applyUserChunk(update.content) };
       case "agent_thought_chunk":
-        return { events: this.appendChunk("reasoning", update.content?.text || "") };
+        return { events: this.appendChunk("reasoning", update.content?.text || "", update.messageId || "") };
       case "agent_message_chunk":
-        return { events: this.appendChunk("text", update.content?.text || "") };
+        return { events: this.appendChunk("text", update.content?.text || "", update.messageId || "") };
+      case "session_info_update":
+        return update.title ? { events: [], infoPatch: { title: String(update.title) } } : { events: [] };
       case "tool_call":
       case "tool_call_update":
         return { events: this.applyToolCall(update) };

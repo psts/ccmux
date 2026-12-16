@@ -116,7 +116,7 @@ test("a command's end is written on its own tool call, turns after the one that 
 
 test("a turn handed over keeps the last token counts; one that returned has its own", () => {
   const first = turnResult(null, 100, 400, { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2, cachedReadTokens: 7 } });
-  assert.deepEqual(first, { costUSD: 0, durationMs: 300, turns: 1, usage: { input: 10, output: 2, cacheRead: 7, cacheWrite: 0 }, endedAt: 400, cacheTtlMs: 0 });
+  assert.deepEqual(first, { costUSD: null, durationMs: 300, turns: 1, usage: { input: 10, output: 2, cacheRead: 7, cacheWrite: 0 }, endedAt: 400, cacheTtlMs: 0 });
   const over = turnResult({ ...first, context: { used: 1 } }, 500, 900, { handedOver: true });
   assert.deepEqual(over, { ...first, context: { used: 1 }, durationMs: 400, turns: 2, endedAt: 900 });
   assert.deepEqual(turnResult(null, 0, 1, { handedOver: true }).usage, usageOf());

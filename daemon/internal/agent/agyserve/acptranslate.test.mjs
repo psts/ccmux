@@ -3,10 +3,12 @@ import assert from "node:assert/strict";
 import {
   ACPTranscript,
   infoFromSessionResult,
+  modesFromSessionResult,
   parseModelsCLI,
   permissionFromACP,
   questionFromACP,
   diffFromACP,
+  mergeDiffsFromACP,
   acpToCcmuxMode,
   ccmuxToAcpMode,
   toolNameOf,
@@ -186,4 +188,43 @@ test("ACPTranscript restore rejects invalid, wrong-version, or mismatched-sessio
   assert.equal(t.restore({ version: 1, acpSessionId: "acp-other", seq: 1, turns: [] }, "acp-1"), false);
   assert.equal(t.restore({ version: 1, acpSessionId: "acp-1", seq: 1, turns: [{ bad: true }] }, "acp-1"), false);
   assert.deepEqual(t.messages(), before, "failed restore must not mutate existing transcript");
+});
+
+test("mergeDiffsFromACP combines multiple diff hunks and ACPTranscript merges multi-hunk edit_file updates", () => {
+  const merged = mergeDiffsFromACP([
+    { type: "diff", path: "a.go", oldText: "old1\n", newText: "new1\nnew2\n" },
+    { type: "diff", path: "a.go", oldText: "old2\n", newText: "new3\n" },
+  ]);
+  assert.equal(merged.path, "a.go");
+  assert.equal(merged.added, 3);
+  assert.equal(merged.removed, 2);
+  assert.equal(merged.hunks.length, 2);
+
+  const t = new ACPTranscript("s1", () => 1000);
+  t.applyUpdate({ sessionUpdate: "tool_call", toolCallId: "e1", name: "edit_file", status: "in_progress" });
+  t.applyUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "e1",
+    status: "completed",
+    content: [
+      { type: "diff", path: "a.go", oldText: "x\n", newText: "y\n" },
+      { type: "diff", path: "a.go", oldText: "p\n", newText: "q\nr\n" },
+    ],
+  });
+  const diff = t.messages()[0].parts[0].state.diff;
+  assert.equal(diff.hunks.length, 2);
+  assert.equal(diff.added, 3);
+  assert.equal(diff.removed, 2);
+});
+
+test("ccmuxToAcpMode uses real auto mode when advertised, and ACPTranscript tracks acpMessageId and session_info_update", () => {
+  assert.equal(ccmuxToAcpMode("auto", ["default", "accept-edits", "auto", "plan"]), "auto");
+  assert.equal(ccmuxToAcpMode("auto", ["default", "accept-edits", "plan"]), "accept-edits");
+  assert.deepEqual(modesFromSessionResult({ modes: { availableModes: [{ id: "default" }, { id: "auto" }] } }), ["default", "auto"]);
+
+  const t = new ACPTranscript("s1", () => 1000);
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", messageId: "step-4", content: { type: "text", text: "Hi" } });
+  assert.equal(t.messages()[0].info.acpMessageId, "step-4");
+  const titleUpd = t.applyUpdate({ sessionUpdate: "session_info_update", title: "Auto Title" });
+  assert.deepEqual(titleUpd.infoPatch, { title: "Auto Title" });
 });

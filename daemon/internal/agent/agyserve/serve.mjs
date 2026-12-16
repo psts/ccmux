@@ -3,8 +3,11 @@
 // runner.Protocol = 2 on its unix socket so ccmux supervises and streams it
 // identically to claudeserve.
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
 import { dirname } from "node:path";
+
+const execFileAsync = async (bin, args, opts) => (await promisify(execFile)(bin, args, opts)).stdout;
 import { createAgentServer } from "../claudeserve/routes.mjs";
 import { loadState } from "../claudeserve/runnerstate.mjs";
 import { MediaStore } from "../claudeserve/media.mjs";
@@ -48,6 +51,7 @@ async function cmdServe(o) {
     env: process.env,
     readFile: readFileSync,
     fetch: globalThis.fetch,
+    execFile: execFileAsync,
     mediaFS,
     bridgeFS,
     out: (s) => process.stdout.write(s),
@@ -68,7 +72,8 @@ async function cmdServe(o) {
   process.on("SIGINT", end);
 }
 
-// cmdExport replays a saved Antigravity ACP conversation offline via session/load.
+// cmdExport returns a saved Antigravity conversation's messages, preferring the
+// runner's cached .transcript.json before falling back to an offline ACP replay.
 async function cmdExport(o) {
   const state = o.state ? loadState(o.state, readFileSync, () => {}) : null;
   const acpId = (state && state.acpSessionFor(o.session)) || o.session;
@@ -78,6 +83,17 @@ async function cmdExport(o) {
   }
   const media = o.media ? new MediaStore(o.media, mediaFS, (w) => process.stderr.write(w + "\n")) : null;
   const transcript = new ACPTranscript(o.session, undefined, media);
+  if (o.state) {
+    try {
+      const cached = JSON.parse(readFileSync(`${o.state}.transcript.json`, "utf8"));
+      if (transcript.restore(cached, acpId)) {
+        process.stdout.write(JSON.stringify({ messages: transcript.messages() }) + "\n");
+        return;
+      }
+    } catch {
+      // Cache missing or unreadable; fall back to ACP session/load below.
+    }
+  }
   const acp = new ACPClient({
     bin: o.agy || "agy",
     args: ["acp"],

@@ -686,7 +686,7 @@
       answer: answerCard,
       retry: retryPending,
       drop: dropPending,
-      edit: S.sel.kind === "session" && !Past.on() && !isAgy ? (b) => Edit.edit(S.sel.id, b) : null,
+      edit: S.sel.kind === "session" && !Past.on() ? (b) => Edit.edit(S.sel.id, b, agent) : null,
       showEarlier,
       step: Past.on() ? "" : Work.liveStep(S.stream.todos, isAgy), // what an Antigravity turn says it is on
     };

@@ -198,13 +198,18 @@ type Config struct {
 	AgyRunsNow func() string
 }
 
-// AgyRunsMark names what an Antigravity start runs: the resolved agy binary,
+// AgyRunsMark names what an Antigravity start runs: the resolved agy binary
+// (plus its mtime and size, since `agy update` replaces the file in place),
 // sidecar script path, and embedded code hash.
 func AgyRunsMark(agyBin, script, code string) string {
 	if real, err := filepath.EvalSymlinks(agyBin); err == nil {
 		agyBin = real
 	}
-	mark := "agy=" + agyBin + " script=" + script
+	mark := "agy=" + agyBin
+	if fi, err := os.Stat(agyBin); err == nil {
+		mark += fmt.Sprintf(" stat=%d:%d", fi.ModTime().UnixNano(), fi.Size())
+	}
+	mark += " script=" + script
 	if code != "" {
 		mark += " code=" + code
 	}
@@ -308,6 +313,9 @@ func (c Config) agyStartArgs(sess store.RunnerSession, paths Paths) []string {
 	}
 	if sess.PermissionMode != "" {
 		args = append(args, "--permission-mode", sess.PermissionMode)
+	}
+	if sess.Role == store.RoleBuilder {
+		args = append(args, "--auto-approve", "1")
 	}
 	return append(args, fenceArgs(sess)...)
 }

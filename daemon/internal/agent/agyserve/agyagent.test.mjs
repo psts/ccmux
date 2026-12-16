@@ -108,7 +108,7 @@ test("AgyAgent opens ACP session, persists acpSessionId, streams prompt, and han
   // Mode and effort switching.
   await agent.setMode("acceptEdits");
   assert.ok(stub.acp.calls.some((c) => c[0] === "setMode" && c[2] === "accept-edits"));
-  await assert.rejects(agent.rewind("x", false), /rewind is not supported/);
+  await assert.rejects(agent.rewind("x", false), /not in this conversation/);
   await agent.shutdown();
 });
 
@@ -846,3 +846,67 @@ async function queuedBehindRun(shutDown) {
 
 test("a prompt queued behind a quiet turn that only runs a command says so; Stop frees the queue", () => queuedBehindRun(false));
 test("a session shut down while a message waits on a command says nothing after", () => queuedBehindRun(true));
+
+test("AgyAgent sets eagerMcpServers for claude-peers, uses real ACP auto mode for personal sessions, and auto-approves builders", async () => {
+  const mk = (extraArgs, availModes) => {
+    const stub = makeStubACP();
+    stub.acp.newSession = async (params) => {
+      stub.acp.calls.push(["newSession", params]);
+      return {
+        sessionId: "acp-1",
+        modes: { currentModeId: "default", availableModes: availModes.map((id) => ({ id })) },
+        configOptions: [
+          { id: "model", currentValue: "gemini-4-neon", options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }] },
+          { id: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }] },
+        ],
+      };
+    };
+    const files = {};
+    const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-auto", "--peers-command", "/bin/ccmux-peers", ...extraArgs]);
+    const agent = new AgyAgent(o, {
+      cwd: "/tmp/repo",
+      env: { CCMUX_PANE_ID: "p1" },
+      readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: (p, t) => { files[p] = t; },
+      rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+      exit: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      execFile: async () => JSON.stringify({ command: { data: { groups: [{ name: "Gemini Models", buckets: [{ window: "5h", remaining_fraction: 0.1, reset_time: "2026-12-16T22:00:00Z" }] }] } } }),
+      out: () => {},
+      err: () => {},
+      createACPClient: stub.factory,
+    });
+    return { stub, agent };
+  };
+
+  // Personal session: eager claude-peers, real ACP "auto" mode, escalated permission raises a card, default effort restores "medium", usage limit populates.
+  const personal = mk(["--permission-mode", "auto"], ["default", "accept-edits", "auto", "plan"]);
+  await personal.agent.preload();
+  const newCall = personal.stub.acp.calls.find((c) => c[0] === "newSession")[1];
+  assert.deepEqual(newCall._meta.antigravity.eagerMcpServers, ["claude-peers"]);
+  assert.ok(personal.stub.acp.calls.some((c) => c[0] === "setMode" && c[2] === "auto"));
+  await personal.agent.setEffort("");
+  assert.ok(personal.stub.acp.calls.some((c) => c[0] === "setConfigOption" && c[2] === "thought_level" && c[3] === "medium"));
+  const cardPromise = personal.stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t-esc", kind: "execute", title: "git push --force", rawInput: { CommandLine: "git push --force" } },
+    options: [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(personal.agent.pendingPermissions().length, 1, "personal session in auto mode must show escalated permission card");
+  personal.agent.replyPermission(personal.agent.pendingPermissions()[0].id, "once");
+  await cardPromise;
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(personal.agent.snapshot().info.limit.status, "allowed_warning");
+  await personal.agent.shutdown();
+
+  // Unattended builder (--auto-approve 1): approves without raising a card.
+  const builder = mk(["--permission-mode", "auto", "--auto-approve", "1"], ["default", "accept-edits", "plan"]);
+  await builder.agent.preload();
+  const autoRes = await builder.stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t-b", kind: "execute", title: "go test ./...", rawInput: { CommandLine: "go test ./..." } },
+    options: [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  assert.deepEqual(autoRes, { outcome: { outcome: "selected", optionId: "allow1" } });
+  assert.equal(builder.agent.pendingPermissions().length, 0);
+  await builder.agent.shutdown();
+});
