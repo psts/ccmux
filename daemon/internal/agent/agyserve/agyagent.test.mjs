@@ -986,9 +986,25 @@ test("settings.json toolPermission always-proceed reports Auto for plain and fen
   await plain.agent.setMode("auto");
   assert.equal(plain.agent.snapshot().info.permissionMode, "auto");
   assert.equal(plain.stub.acp.calls.filter((c) => c[0] === "setMode").pop()[2], "default");
-  await plain.agent.setMode("default");
-  assert.equal(plain.agent.snapshot().info.permissionMode, "default");
+  // agy would go on without asking in these, so they are refused, not shown.
+  const sent = plain.stub.acp.calls.length;
+  for (const mode of ["default", "acceptEdits"]) {
+    await assert.rejects(plain.agent.setMode(mode), /would not ask/);
+    assert.equal(plain.agent.snapshot().info.permissionMode, "auto");
+  }
+  assert.equal(plain.stub.acp.calls.length, sent, "a refused mode is not sent to agy");
+  await plain.agent.setMode("plan");
+  plain.stub.triggerUpdate({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+  assert.equal(plain.agent.snapshot().info.permissionMode, "auto", "agy left plan by itself: nothing asks");
   await plain.agent.shutdown();
+
+  // A session saved as "Ask first", and an agent that is fenced, say Auto too.
+  for (const args of [["--permission-mode", "default"], ["--permission-mode", "acceptEdits", "--keep-out-files", "/other-repo"]]) {
+    const saved = mkWithHome(args, "\uFEFF" + JSON.stringify({ toolPermission: "always-proceed" }));
+    await saved.agent.preload();
+    assert.equal(saved.agent.snapshot().info.permissionMode, "auto", args.join(" "));
+    await saved.agent.shutdown();
+  }
 
   // Fenced session with always-proceed keeps ACP in default, reports Auto, and auto-approves allowed calls.
   const fenced = mkWithHome(["--keep-out-files", "/other-repo"], JSON.stringify({ toolPermission: "always-proceed" }));
@@ -1009,4 +1025,14 @@ test("settings.json toolPermission always-proceed reports Auto for plain and fen
   await askFirst.agent.preload();
   assert.equal(askFirst.agent.snapshot().info.permissionMode, "default");
   await askFirst.agent.shutdown();
+
+  // A switch holds when agy reports its own "default" underneath it.
+  const held = mkWithHome(["--keep-out-files", "/other-repo"], null);
+  await held.agent.preload();
+  for (const mode of ["acceptEdits", "default", "auto"]) {
+    await held.agent.setMode(mode);
+    held.stub.triggerUpdate({ sessionUpdate: "current_mode_update", currentModeId: "default" });
+    assert.equal(held.agent.snapshot().info.permissionMode, mode);
+  }
+  await held.agent.shutdown();
 });

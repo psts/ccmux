@@ -60,16 +60,23 @@ function supportsSessionCap(init, key) {
 // readSettingsDefaultMode checks Antigravity's own settings.json so ccmux's
 // mode pill matches what agy actually does in its "default" mode ("always-proceed"
 // runs edits and commands without asking, like Claude's defaultMode "auto").
-function readSettingsDefaultMode({ home, readFile }) {
+function readSettingsDefaultMode({ home, readFile, log }) {
   if (!home || typeof readFile !== "function") return "";
+  const path = join(home, ".gemini", "antigravity-cli", "settings.json");
   try {
-    const raw = readFile(join(home, ".gemini", "antigravity-cli", "settings.json"), "utf8");
-    const parsed = JSON.parse(raw);
+    const parsed = JSON.parse(readFile(path, "utf8").replace(/^\uFEFF/, ""));
     return parsed && parsed.toolPermission === "always-proceed" ? "auto" : "";
-  } catch {
+  } catch (err) {
+    if (!err || err.code !== "ENOENT") log(`! ${path}: ${err && err.message ? err.message : err}; the mode shown may be wrong`);
     return "";
   }
 }
+
+// WOULD_NOT_ASK refuses the modes agy ignores under always-proceed (seen live
+// on agy 1.5.32: in "default" and in "accept-edits" it ran a command with no
+// permission request). "plan" holds.
+const WOULD_NOT_ASK = "Antigravity's own settings say always-proceed, so it would not ask. To be asked, change toolPermission in ~/.gemini/antigravity-cli/settings.json on the server and restart this session. Plan works as it is.";
+const asksFirst = (mode) => mode === "default" || mode === "acceptEdits";
 
 export class AgyAgent {
   constructor(o, deps) {
@@ -113,7 +120,7 @@ export class AgyAgent {
     this.savedTranscript = "";
     this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
     this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
-    this.settingsDefaultMode = readSettingsDefaultMode({ home: deps.env.HOME || "", readFile: deps.readFile });
+    this.settingsDefaultMode = readSettingsDefaultMode({ home: deps.env.HOME || "", readFile: deps.readFile, log: (w) => this.log(w) });
     this.chosenMode = o.permissionMode || this.settingsDefaultMode || "";
     this.answerFor(this.chosenMode);
     this.daemon = deps.env.CCMUX_DAEMON_URL;
@@ -178,12 +185,12 @@ export class AgyAgent {
     return ccmuxToAcpMode(mode, this.availableModes);
   }
 
-  // effectiveMode maps an ACP-reported mode back to the ccmux pill value when
-  // agy is running in "default" underneath an Auto or Accept edits selection.
+  // effectiveMode is the ccmux pill value for a mode agy reports. Under
+  // always-proceed nothing asks, whatever it is called: that is Auto. A
+  // fenced session runs in "default" underneath Auto and Accept edits.
   effectiveMode(reported) {
-    if (reported !== "default") return reported;
-    if (this.hasFence && (this.chosenMode === "auto" || this.chosenMode === "acceptEdits")) return this.chosenMode;
-    if (this.chosenMode === "auto" && this.settingsDefaultMode === "auto" && !this.availableModes.includes("auto")) return "auto";
+    if (this.settingsDefaultMode === "auto" && asksFirst(reported)) return "auto";
+    if (reported === "default" && this.hasFence && (this.chosenMode === "auto" || this.chosenMode === "acceptEdits")) return this.chosenMode;
     return reported;
   }
 
@@ -535,7 +542,9 @@ export class AgyAgent {
       await this.acp.setMode(this.acpSessionId, targetMode);
       this.chosenMode = want;
       this.answerFor(want);
-      this.learn({ permissionMode: want });
+      const inForce = this.effectiveMode(want);
+      if (inForce !== want) this.log(`! mode ${want} is shown as ${inForce}: ${WOULD_NOT_ASK}`);
+      this.learn({ permissionMode: inForce });
     } catch (err) {
       this.log(`! could not set mode ${targetMode}: ${err.message}`);
     }
@@ -1096,6 +1105,7 @@ export class AgyAgent {
   async setMode(mode) {
     if (!this.turns) throw refusal("only a session runner switches its mode");
     if (!MODES.includes(mode)) throw refusal(`not a mode to switch to: ${mode}`);
+    if (this.settingsDefaultMode === "auto" && asksFirst(mode)) throw refusal(WOULD_NOT_ASK);
     await this.ensureReady();
     const acpMode = this.acpTargetMode(mode);
     await this.acp.setMode(this.acpSessionId, acpMode);
