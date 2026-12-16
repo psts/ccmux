@@ -1,0 +1,124 @@
+package memtidy
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"ccmux.dev/ccmuxd/internal/store"
+)
+
+// agyCache is the JSON shape written by agyserve's ACPTranscript.serialize
+// (<state>.transcript.json).
+type agyCache struct {
+	Version int       `json:"version"`
+	Turns   []agyTurn `json:"turns"`
+}
+
+type agyTurn struct {
+	Info struct {
+		Role string `json:"role"`
+	} `json:"info"`
+	Parts []agyPart `json:"parts"`
+}
+
+type agyPart struct {
+	Type  string `json:"type"`
+	Text  string `json:"text"`
+	Tool  string `json:"tool"`
+	State struct {
+		Input json.RawMessage `json:"input"`
+	} `json:"state"`
+}
+
+// agyTranscriptPaths returns the candidate transcript cache paths for one
+// session row (its active conversation, its walled state file, and any
+// Antigravity conversations it left behind on clean start or SDK switch).
+func agyTranscriptPaths(sessionsDir string, r store.RunnerSession) []string {
+	if sessionsDir == "" {
+		return nil
+	}
+	var out []string
+	if r.SDKName() == store.SDKAntigravity {
+		if conv := r.ConversationID(); conv != "" {
+			out = append(out, filepath.Join(sessionsDir, conv+".state.json.transcript.json"))
+		}
+		if r.ID != "" {
+			out = append(out, filepath.Join(sessionsDir, r.ID+".own", "state.json.transcript.json"))
+		}
+	}
+	for _, left := range r.Left {
+		if left.ID != "" && store.NormalizeSDK(left.SDK) == store.SDKAntigravity {
+			out = append(out, filepath.Join(sessionsDir, left.ID+".state.json.transcript.json"))
+		}
+	}
+	return out
+}
+
+// digestAgy turns an Antigravity cached transcript (.transcript.json) into the
+// same plain-text digest format as Claude's JSONL transcripts: person and
+// Antigravity text plus one short line per tool call, leaving out reasoning
+// and tool results.
+func digestAgy(path string) (string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	var doc agyCache
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return "", fmt.Errorf("not a valid Antigravity transcript cache: %w", err)
+	}
+	if doc.Version < 1 {
+		return "", fmt.Errorf("unsupported Antigravity transcript cache version %d", doc.Version)
+	}
+	var b strings.Builder
+	for _, t := range doc.Turns {
+		writeAgyTurn(&b, t)
+	}
+	return headTail(b.String(), convHead, convTail), nil
+}
+
+func writeAgyTurn(b *strings.Builder, t agyTurn) {
+	who := ""
+	switch t.Info.Role {
+	case "user":
+		who = "Person"
+	case "assistant":
+		who = "Antigravity"
+	default:
+		return
+	}
+	for _, p := range t.Parts {
+		switch p.Type {
+		case "text":
+			writeText(b, who, p.Text)
+		case "tool":
+			if who == "Antigravity" {
+				fmt.Fprintf(b, "[tool %s %s]\n", p.Tool, clip(string(p.State.Input), 160))
+			}
+		}
+	}
+}
+
+// convStem is the unique-enough file stem for a digested conversation written
+// into ./conversations/. Walled Antigravity caches live at <id>.own/state.json.transcript.json,
+// so their parent folder names the session instead of "state".
+func convStem(c conversation) string {
+	base := filepath.Base(c.Path)
+	if !c.Agy {
+		return strings.TrimSuffix(base, ".jsonl")
+	}
+	stem := strings.TrimSuffix(base, ".state.json.transcript.json")
+	if stem == base {
+		stem = strings.TrimSuffix(base, ".transcript.json")
+	}
+	if stem == "state.json" || stem == "state" {
+		parent := strings.TrimSuffix(filepath.Base(filepath.Dir(c.Path)), ".own")
+		if parent != "" && parent != "." {
+			return "agy-" + parent
+		}
+	}
+	return "agy-" + stem
+}

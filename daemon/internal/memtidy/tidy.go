@@ -28,6 +28,9 @@ type Tidier struct {
 	Sessions func() ([]store.RunnerSession, error)
 	// Projects is Claude Code's projects folder (~/.claude/projects).
 	Projects string
+	// SessionsDir is the runner sessions state folder (~/.local/state/ccmux/sessions),
+	// where Antigravity sessions keep their cached transcripts (.transcript.json).
+	SessionsDir string
 	// StateDir keeps the bookmarks, the log, the backups and the work.
 	StateDir string
 	// Hour is the local hour from which the night's pass is due.
@@ -124,7 +127,7 @@ func (t *Tidier) Once(ctx context.Context) {
 		log.Printf("memory tidy: the sessions could not be read: %v", err)
 		return
 	}
-	for _, r := range reposOf(rows) {
+	for _, r := range reposOf(rows, t.SessionsDir) {
 		if ctx.Err() != nil {
 			return
 		}

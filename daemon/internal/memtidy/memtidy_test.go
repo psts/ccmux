@@ -45,13 +45,109 @@ func TestHeadTailKeepsBothEnds(t *testing.T) {
 	}
 }
 
+func TestDigestAgyKeepsWordsAndToolsNotReasoningOrOutput(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "conv1.state.json.transcript.json")
+	raw := `{"version":1,"acpSessionId":"acp-1","seq":3,"turns":[
+		{"info":{"id":"u1","role":"user"},"parts":[{"type":"text","text":"fix the build"}]},
+		{"info":{"id":"n1","role":"note"},"parts":[{"type":"text","text":"internal notice"}]},
+		{"info":{"id":"a1","role":"assistant"},"parts":[
+			{"type":"reasoning","text":"SECRET THOUGHT"},
+			{"type":"text","text":"Checking main.go."},
+			{"type":"tool","tool":"read_file","state":{"input":{"Path":"/r/main.go"},"output":"SECRET OUTPUT"}}
+		]}
+	]}`
+	if err := os.WriteFile(f, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := digestAgy(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Person: fix the build", "Antigravity: Checking main.go.", `[tool read_file {"Path":"/r/main.go"}]`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("digestAgy lacks %q:\n%s", want, got)
+		}
+	}
+	for _, bad := range []string{"SECRET THOUGHT", "SECRET OUTPUT", "internal notice"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("digestAgy must omit %q:\n%s", bad, got)
+		}
+	}
+	badFile := filepath.Join(t.TempDir(), "bad.transcript.json")
+	_ = os.WriteFile(badFile, []byte(`{"version":0,"turns":[]}`), 0o644)
+	if _, err := digestAgy(badFile); err == nil {
+		t.Error("expected error on unsupported version 0")
+	}
+}
+
+func TestOnceTidiesOpenWalledAndLeftAntigravitySessions(t *testing.T) {
+	root := t.TempDir()
+	repoPath := filepath.Join(root, "repo")
+	os.MkdirAll(filepath.Join(repoPath, ".git"), 0o755)
+	projects := filepath.Join(root, "projects")
+	live := filepath.Join(projectDir(projects, repoPath), "memory")
+	os.MkdirAll(live, 0o755)
+	os.WriteFile(filepath.Join(live, "MEMORY.md"), []byte("- [old](old.md) — old\n"), 0o644)
+	os.WriteFile(filepath.Join(live, "old.md"), []byte("old note"), 0o644)
+
+	sessDir := filepath.Join(root, "sessions")
+	os.MkdirAll(filepath.Join(sessDir, "builder-1.own"), 0o755)
+	mkCache := func(path, prompt string) {
+		doc := `{"version":1,"turns":[{"info":{"id":"u1","role":"user"},"parts":[{"type":"text","text":"` + prompt + `"}]}]}`
+		if err := os.WriteFile(path, []byte(doc), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mkCache(filepath.Join(sessDir, "conv-open.state.json.transcript.json"), "lesson from open agy lead")
+	mkCache(filepath.Join(sessDir, "builder-1.own", "state.json.transcript.json"), "lesson from walled agy builder")
+	mkCache(filepath.Join(sessDir, "conv-left.state.json.transcript.json"), "lesson from rotated agy conv")
+
+	var seenFiles []string
+	var seenBody string
+	now := time.Now().Add(time.Minute)
+	tid := &Tidier{
+		Sessions: func() ([]store.RunnerSession, error) {
+			return []store.RunnerSession{
+				{ID: "lead-1", Kind: store.SessionLead, Cwd: repoPath, SDK: store.SDKAntigravity, Conversation: "conv-open"},
+				{ID: "builder-1", Role: store.RoleBuilder, Repo: repoPath, Cwd: filepath.Join(root, "wt"), Worktree: filepath.Join(root, "wt"), SDK: store.SDKAntigravity, Conversation: "conv-b1"},
+				{ID: "switched-1", Kind: store.SessionLead, Cwd: repoPath, SDK: store.SDKClaude, Conversation: "conv-claude", Left: []store.LeftConversation{{ID: "conv-left", SDK: store.SDKAntigravity}}},
+			}, nil
+		},
+		Projects: projects, SessionsDir: sessDir, StateDir: filepath.Join(root, "state"), Hour: 0,
+		Claude: answering(func(_ context.Context, dir, _ string) (string, error) {
+			ents, _ := os.ReadDir(filepath.Join(dir, "conversations"))
+			for _, e := range ents {
+				seenFiles = append(seenFiles, e.Name())
+				b, _ := os.ReadFile(filepath.Join(dir, "conversations", e.Name()))
+				seenBody += string(b) + "\n"
+			}
+			os.WriteFile(filepath.Join(dir, "memory", "agy.md"), []byte("saved agy lesson"), 0o644)
+			os.WriteFile(filepath.Join(dir, "memory", "MEMORY.md"), []byte("- [old](old.md) — old\n- [agy](agy.md) — agy\n"), 0o644)
+			return "added agy.md", nil
+		}),
+		now: func() time.Time { return now },
+	}
+	tid.Once(context.Background())
+	if len(seenFiles) != 3 {
+		t.Fatalf("expected 3 Antigravity conversation digests, got %d: %v", len(seenFiles), seenFiles)
+	}
+	for _, want := range []string{"lesson from open agy lead", "lesson from walled agy builder", "lesson from rotated agy conv"} {
+		if !strings.Contains(seenBody, want) {
+			t.Errorf("digests missing %q:\n%s", want, seenBody)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(live, "agy.md")); err != nil {
+		t.Fatalf("expected agy.md applied to live memory: %v", err)
+	}
+}
+
 func TestReposGroupWorktreesUnderTheirRepoAndLeaveAgentsOut(t *testing.T) {
 	rows := []store.RunnerSession{
 		{Kind: store.SessionLead, Cwd: "/r/app"},
 		{Role: "builder", Repo: "/r/app", Cwd: "/w/app-task-1", Worktree: "/w/app-task-1"},
 		{Kind: store.SessionAgent, Cwd: "/agents/radar"},
 	}
-	got := reposOf(rows)
+	got := reposOf(rows, "")
 	if len(got) != 1 || got[0].Path != "/r/app" {
 		t.Fatalf("repos: %+v", got)
 	}

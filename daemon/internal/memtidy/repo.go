@@ -196,7 +196,7 @@ func prepare(work string, notes files, convs []conversation, until time.Time) (b
 	}
 	budget := repoBudget
 	for i, c := range convs {
-		text, err := digest(c.Path)
+		text, err := digestConv(c)
 		if err != nil {
 			b.unreadable = append(b.unreadable, c.Path+": "+err.Error())
 			continue
@@ -210,13 +210,20 @@ func prepare(work string, notes files, convs []conversation, until time.Time) (b
 		}
 		text = clip(text, budget)
 		budget -= len(text)
-		name := fmt.Sprintf("%s-%s.md", c.MTime.Format("2006-01-02T1504"), strings.TrimSuffix(filepath.Base(c.Path), ".jsonl"))
+		name := fmt.Sprintf("%s-%s.md", c.MTime.Format("2006-01-02T1504"), convStem(c))
 		if err := writeAtomic(filepath.Join(work, "conversations", name), []byte(text)); err != nil {
 			return b, err
 		}
 		b.n++
 	}
 	return b, nil
+}
+
+func digestConv(c conversation) (string, error) {
+	if c.Agy {
+		return digestAgy(c.Path)
+	}
+	return digest(c.Path)
 }
 
 // pruneBackups keeps a repo's newest backups.

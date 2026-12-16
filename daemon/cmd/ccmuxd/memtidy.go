@@ -49,12 +49,13 @@ func startMemoryTidy(ctx context.Context, st *store.SQLite, srv *api.Server, hou
 	}
 	srv.SetMemoryTidy(sw, true)
 	t := &memtidy.Tidier{
-		Sessions: st.RunnerSessions,
-		Projects: filepath.Join(home, ".claude", "projects"),
-		StateDir: stateDir,
-		Hour:     hour,
-		Claude:   memtidy.Headless(claude, model, append(runnerEnv(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"), memoryTidyLimit),
-		Enabled:  sw.Enabled,
+		Sessions:    st.RunnerSessions,
+		Projects:    filepath.Join(home, ".claude", "projects"),
+		SessionsDir: runnerStateDir(),
+		StateDir:    stateDir,
+		Hour:        hour,
+		Claude:      memtidy.Headless(claude, model, append(runnerEnv(), "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"), memoryTidyLimit),
+		Enabled:     sw.Enabled,
 		Todo: func(repo, text, urgency string) error {
 			return srv.AddTodo(repo, text, urgency, "memory tidy-up")
 		},

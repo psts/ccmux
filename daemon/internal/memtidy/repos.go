@@ -15,34 +15,53 @@ import (
 // Code keeps each folder's conversations apart, but files a worktree's
 // memory under the repo it belongs to.
 type repo struct {
-	Path string
-	Cwds []string
+	Path           string
+	Cwds           []string
+	AgyTranscripts []string
 }
 
 // reposOf groups the session rows by the repo they worked for. A role
 // agent is left out: its memory lives in its own home, not in a repo's.
-func reposOf(rows []store.RunnerSession) []repo {
+func reposOf(rows []store.RunnerSession, sessionsDir string) []repo {
 	cwds := map[string]map[string]bool{}
+	agys := map[string]map[string]bool{}
 	for _, r := range rows {
 		path := repoOf(r)
 		if path == "" {
 			continue
 		}
-		if cwds[path] == nil {
-			cwds[path] = map[string]bool{}
-		}
-		for _, c := range []string{path, r.Cwd, r.Worktree} {
-			if c != "" {
-				cwds[path][c] = true
-			}
-		}
+		addRepoCwds(cwds, path, r)
+		addRepoAgys(agys, path, agyTranscriptPaths(sessionsDir, r))
 	}
 	out := make([]repo, 0, len(cwds))
 	for path, set := range cwds {
-		out = append(out, repo{Path: path, Cwds: sortedKeys(set)})
+		out = append(out, repo{Path: path, Cwds: sortedKeys(set), AgyTranscripts: sortedKeys(agys[path])})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
 	return out
+}
+
+func addRepoCwds(cwds map[string]map[string]bool, path string, r store.RunnerSession) {
+	if cwds[path] == nil {
+		cwds[path] = map[string]bool{}
+	}
+	for _, c := range []string{path, r.Cwd, r.Worktree} {
+		if c != "" {
+			cwds[path][c] = true
+		}
+	}
+}
+
+func addRepoAgys(agys map[string]map[string]bool, path string, paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if agys[path] == nil {
+		agys[path] = map[string]bool{}
+	}
+	for _, p := range paths {
+		agys[path][p] = true
+	}
 }
 
 // repoOf is the repo a session worked for: its thread's repo, or the
@@ -82,25 +101,33 @@ func projectDir(projects, cwd string) string {
 type conversation struct {
 	Path  string
 	MTime time.Time
+	Agy   bool
 }
 
-// conversationsOf lists the transcripts of a repo's folders written after
-// since and up to until, oldest first. A folder with none is skipped.
+// conversationsOf lists the transcripts of a repo's folders (Claude JSONL) and
+// Antigravity sessions (.transcript.json) written after since and up to until,
+// oldest first. A folder or file that is absent is skipped.
 func conversationsOf(projects string, r repo, since, until time.Time) []conversation {
 	var out []conversation
 	for _, cwd := range r.Cwds {
 		files, _ := filepath.Glob(filepath.Join(projectDir(projects, cwd), "*.jsonl"))
-		for _, f := range files {
-			fi, err := os.Stat(f)
-			if err != nil || !fi.Mode().IsRegular() {
-				continue
-			}
-			if m := fi.ModTime(); m.After(since) && !m.After(until) {
-				out = append(out, conversation{Path: f, MTime: m})
-			}
+		out = appendRecent(out, files, false, since, until)
+	}
+	out = appendRecent(out, r.AgyTranscripts, true, since, until)
+	sort.Slice(out, func(i, j int) bool { return out[i].MTime.Before(out[j].MTime) })
+	return out
+}
+
+func appendRecent(out []conversation, files []string, agy bool, since, until time.Time) []conversation {
+	for _, f := range files {
+		fi, err := os.Stat(f)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if m := fi.ModTime(); m.After(since) && !m.After(until) {
+			out = append(out, conversation{Path: f, MTime: m, Agy: agy})
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].MTime.Before(out[j].MTime) })
 	return out
 }
 
