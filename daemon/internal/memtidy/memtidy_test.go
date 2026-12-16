@@ -492,7 +492,7 @@ func TestARefusedNightLeavesMemoryAndMovesOn(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, "memory", "old.md"), []byte("token s3cret-api-token-value"), 0o644)
 		return "", nil
 	})
-	f.t.Secrets = func() []string { return []string{"s3cret-api-token-value"} }
+	f.t.Secrets = func() ([]string, error) { return []string{"s3cret-api-token-value"}, nil }
 	before, _ := readNotes(f.live)
 	f.t.Once(context.Background())
 	after, _ := readNotes(f.live)
@@ -506,6 +506,37 @@ func TestARefusedNightLeavesMemoryAndMovesOn(t *testing.T) {
 	st, _ := f.t.loadState()
 	if _, ok := st.Bookmarks[f.repoPath]; !ok {
 		t.Fatal("a refused night moves the bookmark")
+	}
+}
+
+// A night that cannot know what is secret runs no Claude and keeps the
+// bookmark: those conversations are read again the next night.
+func TestANightThatCannotReadTheSecretsDoesNotRun(t *testing.T) {
+	ran := false
+	f := newNight(t, func(context.Context, string, string) (string, error) { ran = true; return "", nil })
+	f.t.Secrets = func() ([]string, error) { return nil, errors.New("the database is locked") }
+	f.t.Once(context.Background())
+	logs := readLog(t, f.t.StateDir)
+	if ran || len(logs) != 1 || logs[0].Result != "failed" || !strings.Contains(logs[0].Why, "the database is locked") {
+		t.Fatalf("ran %v, log: %+v", ran, logs)
+	}
+	st, _ := f.t.loadState()
+	if _, ok := st.Bookmarks[f.repoPath]; ok {
+		t.Fatal("the bookmark moved")
+	}
+}
+
+// Claude's answer goes in the night's log, so a key in it must not.
+func TestAnAnswerWithASecretIsLeftOutOfTheLog(t *testing.T) {
+	f := newNight(t, func(_ context.Context, dir, _ string) (string, error) {
+		os.WriteFile(filepath.Join(dir, "memory", "old.md"), []byte("a new note"), 0o644)
+		return "I left out a-stored-key-value", nil
+	})
+	f.t.Secrets = func() ([]string, error) { return []string{"a-stored-key-value"}, nil }
+	f.t.Once(context.Background())
+	logs := readLog(t, f.t.StateDir)
+	if len(logs) != 1 || logs[0].Result != "applied" || strings.Contains(logs[0].Answer, "a-stored-key-value") || !strings.Contains(logs[0].Answer, "left out") {
+		t.Fatalf("log: %+v", logs)
 	}
 }
 

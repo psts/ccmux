@@ -80,6 +80,7 @@ var subcommands = map[string]func(args []string) error{
 	"uninstall":     cmdUninstall,
 	"upgrade":       cmdUpgrade,
 	"env-exec":      cmdEnvExec,
+	"with-keys":     cmdWithKeys,   // a session's way to its keys (withkeys.go)
 	"runner-exec":   cmdRunnerExec, // a session runner's systemd unit (internal/runner)
 	"llm-proxy":     llmserve.Main, // the LLM proxy's systemd unit (internal/llmserve)
 	"job-exec":      cmdJobExec,    // a job's systemd unit (internal/jobs)
@@ -99,6 +100,7 @@ Usage:
   ccmuxd version        print the build version
   ccmuxd lens-url       print the link a browser on this machine opens ccmux with
   ccmuxd api-token      print the token a script on this machine sends the daemon
+  ccmuxd with-keys A -- cmd  in a ccmux session: run cmd with the key A in its environment (-list names the keys)
 `)
 }
 

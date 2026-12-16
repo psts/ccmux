@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/api"
 	"ccmux.dev/ccmuxd/internal/harness"
+	"ccmux.dev/ccmuxd/internal/keys"
 	"ccmux.dev/ccmuxd/internal/memtidy"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/todos"
@@ -29,8 +31,8 @@ const memoryTidyLimit = 30 * time.Minute
 func startMemoryTidy(ctx context.Context, st *store.SQLite, srv *api.Server, hour int, model string) {
 	home, _ := os.UserHomeDir()
 	stateDir := filepath.Join(filepath.Dir(runnerStateDir()), "memory-tidy")
-	keys := &todos.Keys{}
-	sw := &memtidy.Switches{Settings: st, Key: keys.Of, StateDir: stateDir}
+	repos := &todos.Keys{}
+	sw := &memtidy.Switches{Settings: st, Key: repos.Of, StateDir: stateDir}
 	if scratchRoot() != "" && !flagGiven("memory-tidy-hour") {
 		hour = -1
 	}
@@ -59,19 +61,35 @@ func startMemoryTidy(ctx context.Context, st *store.SQLite, srv *api.Server, hou
 		DreamOn: func() bool {
 			return memtidy.DreamLive(filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude", "settings.json"))
 		},
-		Secrets: memoryTidySecrets,
+		Secrets: func() ([]string, error) { return memoryTidySecrets(st) },
 	}
 	log.Printf("memory tidy: nightly from %02d:00 on %s", hour, model)
 	go t.Run(ctx)
 }
 
 // memoryTidySecrets are the values never written into memory or a to-do:
-// the daemon's API token.
-func memoryTidySecrets() []string {
+// the daemon's API token and every stored key of 8 characters or more (a
+// shorter one is in ordinary text). Keys that cannot be read are an error:
+// the tidy-up reads conversations, where a session may have printed one, so
+// it must not go on as if there were none.
+func memoryTidySecrets(st interface {
+	KeyValues() ([]store.KeyValue, error)
+}) ([]string, error) {
+	var out []string
 	tok, err := readPrivate(apiTokenFile())
 	if err != nil || tok == "" {
 		tokenWarn.Do(func() { log.Printf("memory tidy: the API token could not be read, so it is not checked for: %v", err) })
-		return nil
+	} else {
+		out = append(out, tok)
 	}
-	return []string{tok}
+	values, err := st.KeyValues()
+	if err != nil {
+		return nil, fmt.Errorf("the stored keys: %w", err)
+	}
+	for _, v := range values {
+		if len(v.Value) >= keys.MinMasked {
+			out = append(out, string(v.Value))
+		}
+	}
+	return out, nil
 }

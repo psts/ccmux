@@ -82,6 +82,10 @@ func (t *Tidier) tidyRepo(ctx context.Context, r repo, onAt time.Time) {
 // tidy runs one repo's tidy-up, and says up to when its conversations
 // were dealt with.
 func (t *Tidier) tidy(ctx context.Context, r repo, convs []conversation, until time.Time) (outcome, time.Time) {
+	secrets, err := t.secrets()
+	if err != nil {
+		return outcome{Result: "failed", Why: "what must never be written could not be read: " + err.Error()}, until
+	}
 	live := filepath.Join(projectDir(t.Projects, r.Path), "memory")
 	read, err := readNotes(live)
 	if err != nil {
@@ -103,24 +107,33 @@ func (t *Tidier) tidy(ctx context.Context, r repo, convs []conversation, until t
 		counts.Result, counts.Why, counts.CostUSD = "failed", err.Error(), answer.CostUSD
 		return counts, until
 	}
-	o := t.settle(r, live, read, filepath.Join(work, "memory"))
+	o := t.settle(r, live, read, filepath.Join(work, "memory"), secrets)
 	o.Conversations, o.Unreadable, o.Deferred = counts.Conversations, counts.Unreadable, counts.Deferred
-	o.Answer, o.CostUSD = clip(strings.TrimSpace(answer.Text), 600), answer.CostUSD
+	o.Answer, o.CostUSD = sayable(answer.Text, secrets), answer.CostUSD
 	if o.ranToTheEnd() && ctx.Err() == nil {
-		o.Todos = t.fileProposals(r.Path, readProposals(work, r.Path, t.secrets()))
+		o.Todos = t.fileProposals(r.Path, readProposals(work, r.Path, secrets))
 	}
 	return o, b.through
 }
 
-func (t *Tidier) secrets() []string {
+func (t *Tidier) secrets() ([]string, error) {
 	if t.Secrets == nil {
-		return nil
+		return nil, nil
 	}
 	return t.Secrets()
 }
 
+// sayable is Claude's answer as the night's log keeps it: its start, or
+// why it is left out.
+func sayable(answer string, secrets []string) string {
+	if s := newSecret(nil, []byte(answer), secrets); s != "" {
+		return "(left out: it holds " + s + ")"
+	}
+	return clip(strings.TrimSpace(answer), 600)
+}
+
 // settle checks the tidied copy and puts it in place.
-func (t *Tidier) settle(r repo, live string, read files, tidied string) outcome {
+func (t *Tidier) settle(r repo, live string, read files, tidied string, secrets []string) outcome {
 	new, err := readNotes(tidied)
 	if err != nil {
 		return outcome{Result: "failed", Why: err.Error()}
@@ -132,7 +145,7 @@ func (t *Tidier) settle(r repo, live string, read files, tidied string) outcome 
 		o.Result = "unchanged"
 		return o
 	}
-	if err := check(read, new, c, t.secrets()); err != nil {
+	if err := check(read, new, c, secrets); err != nil {
 		o.Result, o.Why = "refused", err.Error()
 		return o
 	}

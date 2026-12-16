@@ -23,11 +23,12 @@ var secretShapes = []struct {
 }
 
 // newSecret names a secret new has that old did not: a known shape, or one
-// of the literal values given (the daemon's API token). "" when none.
+// of the literal values given (the daemon's API token, the stored keys).
+// "" when none.
 func newSecret(old, new []byte, literals []string) string {
 	for _, lit := range literals {
 		if len(lit) >= 8 && bytes.Contains(new, []byte(lit)) && !bytes.Contains(old, []byte(lit)) {
-			return "a ccmux token"
+			return "a ccmux token or a stored key"
 		}
 	}
 	for _, s := range secretShapes {

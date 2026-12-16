@@ -44,8 +44,11 @@ type Tidier struct {
 	Todo func(repo, text, urgency string) error
 	// DreamOn says Claude Code's own auto-dream is live; then this skips.
 	DreamOn func() bool
-	// Secrets are values never to be written into memory.
-	Secrets func() []string
+	// Secrets are values never to be written into memory: the API token and
+	// every stored key. An error fails the repo's night before anything is
+	// read, and it is tried again the next: "could not be read" must not
+	// count as "there are none".
+	Secrets func() ([]string, error)
 	now     func() time.Time
 }
 
