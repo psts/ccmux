@@ -125,6 +125,7 @@ test("FenceServer + materialized PreToolUse hook fail closed on empty, malformed
     seen.push({ name, args });
     if (mode === "throw") throw new Error("boom in check");
     if (mode === "invalid") return { bogus: true };
+    if (mode.startsWith("say:")) return { decision: mode.slice(4), reason: "r" };
     if (name === "edit_file") return { decision: "deny", reason: "blocked by test" };
     return { decision: "allow" };
   }, { log: (m) => logs.push(m) });
@@ -167,6 +168,14 @@ test("FenceServer + materialized PreToolUse hook fail closed on empty, malformed
     const badDec = await runHook(hookScript, { toolCall: { name: "read_file", args: {} } });
     assert.equal(badDec.decision, "deny");
     assert.match(badDec.reason, /invalid decision/);
+
+    // force_ask, which makes agy ask a person, passes; nothing like it does.
+    mode = "say:force_ask";
+    assert.deepEqual(await runHook(hookScript, { toolCall: { name: "run_command", args: {} } }), { decision: "force_ask", reason: "r" });
+    for (const word of ["ask", "FORCE_ASK", "deny_unless_prior_grant", "approve", ""]) {
+      mode = "say:" + word;
+      assert.equal((await runHook(hookScript, { toolCall: { name: "run_command", args: {} } })).decision, "deny", word);
+    }
     mode = "normal";
 
     // Wrong token is rejected with 403 by the server, and a hook pointed at a bad token fails closed.

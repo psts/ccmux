@@ -950,7 +950,7 @@ test("AgyAgent sets eagerMcpServers for claude-peers, uses real ACP auto mode fo
   await fenced.agent.shutdown();
 });
 
-test("settings.json toolPermission always-proceed reports Auto for plain and fenced sessions", async () => {
+test("always-proceed without the hook (no bridgeFS): Auto is shown, and the asking modes are refused", async () => {
   const mkWithHome = (extraArgs, settingsContent) => {
     const files = {};
     if (settingsContent !== null) files["/fake-home/.gemini/antigravity-cli/settings.json"] = settingsContent;
@@ -986,7 +986,7 @@ test("settings.json toolPermission always-proceed reports Auto for plain and fen
   await plain.agent.setMode("auto");
   assert.equal(plain.agent.snapshot().info.permissionMode, "auto");
   assert.equal(plain.stub.acp.calls.filter((c) => c[0] === "setMode").pop()[2], "default");
-  // agy would go on without asking in these, so they are refused, not shown.
+  // Nothing would make agy ask in these, so they are refused, not shown.
   const sent = plain.stub.acp.calls.length;
   for (const mode of ["default", "acceptEdits"]) {
     await assert.rejects(plain.agent.setMode(mode), /would not ask/);
@@ -1035,4 +1035,192 @@ test("settings.json toolPermission always-proceed reports Auto for plain and fen
     assert.equal(held.agent.snapshot().info.permissionMode, mode);
   }
   await held.agent.shutdown();
+});
+
+// An agy under always-proceed, as seen live on 1.5.32: it runs the session's
+// PreToolUse hook for every call, and asks only when that says "force_ask".
+// call returns what became of one tool call: ran, refused, or asked and what
+// the person said. The request carries the kind; the hook does not.
+function alwaysProceed(extraArgs, { settings = JSON.stringify({ toolPermission: "always-proceed" }) } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "agy-always-"));
+  const home = join(dir, "home");
+  const wt = join(dir, "wt");
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true });
+  mkdirSync(wt);
+  const settingsPath = join(home, ".gemini", "antigravity-cli", "settings.json");
+  if (settings !== null) writeFileSync(settingsPath, settings);
+  const stub = makeStubACP();
+  const logs = [];
+  const agent = new AgyAgent(parseAgyArgs([
+    "--socket", join(dir, "s.sock"), "--state", join(dir, "a.state.json"), "--session-auto", "conv-a",
+    "--agy", "/usr/bin/agy", "--peers-command", "/bin/peers", ...extraArgs.map((a) => a.replace("$DIR", dir)),
+  ]), {
+    cwd: wt, env: { HOME: home }, readFile: readFileSync,
+    writeFile: (p, t) => writeFileSync(p, t), rename: renameSync, exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    bridgeFS: realBridgeFS, out: (s) => logs.push(s), err: () => {}, createACPClient: stub.factory,
+  });
+  let hooks = 0;
+  const call = async (name, input, kind, reply = "once") => {
+    hooks++;
+    const said = await runHookScript(join(agent.loadoutDir, ".agents", "ccmux-fence-hook.mjs"), { name, args: input });
+    if (said.decision === "deny") return "refused";
+    if (said.decision === "allow") return "ran";
+    assert.equal(said.decision, "force_ask");
+    const answer = stub.triggerRequest("session/request_permission", {
+      toolCall: { toolCallId: "c" + hooks, name, kind, title: name, rawInput: input },
+      options: [{ optionId: "allow", kind: "allow_once" }, { optionId: "deny", kind: "reject_once" }],
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    const cards = agent.pendingPermissions();
+    assert.equal(cards.length, 1, `one card for one ${name}`);
+    agent.replyPermission(cards[0].id, reply);
+    return "asked:" + (await answer).outcome.optionId;
+  };
+  const touch = (reply) => call("run_command", { CommandLine: "touch x" }, "execute", reply);
+  const write = (path = join(wt, "a.txt")) => call("write_file", { Path: path, Content: "x" }, "edit");
+  const mode = () => agent.snapshot().info.permissionMode;
+  const end = async () => { await agent.shutdown(); rmSync(dir, { recursive: true, force: true }); };
+  return { agent, stub, logs, dir, settingsPath, call, touch, write, mode, end };
+}
+
+test("under always-proceed a switch to an asking mode really asks, from the next call on", async () => {
+  const s = alwaysProceed([]);
+  try {
+    await s.agent.preload();
+    assert.equal(s.mode(), "auto");
+    assert.equal(await s.touch(), "ran");
+    assert.equal(await s.write(), "ran");
+    assert.equal(await s.call("write_file", {}, "edit"), "ran", "an unfenced Auto session is refused nothing");
+    assert.equal(await s.write(join(s.agent.loadoutDir, "x")), "ran");
+
+    await s.agent.setMode("default");
+    assert.equal(s.mode(), "default");
+    assert.equal(await s.touch("once"), "asked:allow");
+    assert.equal(await s.touch("reject"), "asked:deny");
+    assert.equal(await s.write(), "asked:allow");
+    assert.equal(await s.call("run_command", { CommandLine: "ls -la" }, "execute"), "ran");
+    assert.equal(await s.call("mcp_claude-peers_send_message", { text: "hi" }, "other"), "ran");
+    assert.equal(await s.call("call_mcp_tool", { ServerName: "other", ToolName: "t", Arguments: {} }, "execute"), "asked:allow");
+
+    await s.agent.setMode("acceptEdits");
+    assert.equal(s.mode(), "acceptEdits");
+    assert.equal(await s.write(), "ran");
+    assert.equal(await s.touch(), "asked:allow");
+
+    for (const mode of ["auto", "plan"]) {
+      await s.agent.setMode(mode);
+      assert.equal(await s.touch(), "ran", mode);
+    }
+  } finally {
+    await s.end();
+  }
+});
+
+test("under always-proceed the pill, the questions and the runner's own yes agree when agy reports a mode", async () => {
+  const says = (s, id) => s.stub.triggerUpdate({ sessionUpdate: "current_mode_update", currentModeId: id });
+  for (const args of [[], ["--permission-mode", "auto", "--auto-approve", "1", "--keep-out-files", "$DIR/repo"]]) {
+    const s = alwaysProceed(args);
+    try {
+      await s.agent.preload();
+      for (const mode of ["default", "acceptEdits", "auto"]) {
+        await s.agent.setMode(mode);
+        says(s, "default");
+        assert.equal(s.mode(), mode, "agy's own name for what is underneath changes nothing");
+      }
+      // agy plans by itself, and stops: the person's choice was never changed.
+      says(s, "plan");
+      assert.equal(s.mode(), "plan");
+      says(s, "default");
+      assert.equal(s.mode(), "auto");
+      assert.equal(await s.touch(), "ran");
+      // A plan the person chose ends in a mode that asks, and says so.
+      for (const [left, shown, write] of [["default", "default", "asked:allow"], ["accept-edits", "acceptEdits", "ran"]]) {
+        await s.agent.setMode("plan");
+        says(s, left);
+        assert.equal(s.mode(), shown);
+        assert.equal(s.agent.autoApprove, false);
+        assert.equal(await s.touch(), "asked:allow");
+        assert.equal(await s.write(), write);
+      }
+    } finally {
+      await s.end();
+    }
+  }
+});
+
+test("under always-proceed the fence's no is never a question", async () => {
+  const s = alwaysProceed(["--permission-mode", "auto", "--auto-approve", "1", "--keep-out-files", "$DIR/repo"]);
+  try {
+    await s.agent.preload();
+    const inRepo = join(s.dir, "repo", "a.txt");
+    assert.equal(await s.touch(), "ran", "a builder in Auto goes on by itself");
+    for (const mode of ["auto", "default", "acceptEdits"]) {
+      await s.agent.setMode(mode);
+      assert.equal(await s.write(inRepo), "refused", mode);
+      assert.equal(await s.write(join(s.agent.loadoutDir, ".agents", "hooks.json")), "refused", mode);
+    }
+    assert.equal(await s.touch(), "asked:allow");
+    assert.equal(await s.write(), "ran");
+  } finally {
+    await s.end();
+  }
+});
+
+test("a read-only session in Ask first asks about an MCP tool, and does not move for it", async () => {
+  const s = alwaysProceed(["--read-only", "1", "--permission-mode", "default"]);
+  try {
+    await s.agent.preload();
+    assert.equal(await s.call("call_mcp_tool", { ServerName: "other", ToolName: "t", Arguments: {} }, "execute"), "asked:allow");
+    assert.equal(await s.touch(), "refused");
+  } finally {
+    await s.end();
+  }
+});
+
+test("a session saved in an asking mode asks from its start, fenced or not", async () => {
+  for (const mode of ["default", "acceptEdits"]) {
+    for (const fence of [[], ["--keep-out-files", "$DIR/repo"]]) {
+      const s = alwaysProceed(["--permission-mode", mode, ...fence]);
+      try {
+        await s.agent.preload();
+        assert.equal(s.mode(), mode);
+        assert.equal(await s.touch(), "asked:allow", `${mode} ${fence}`);
+      } finally {
+        await s.end();
+      }
+    }
+  }
+});
+
+test("a saved Plan that agy does not take becomes Ask first, not an unasked Plan", async () => {
+  const s = alwaysProceed(["--permission-mode", "plan"]);
+  try {
+    s.stub.acp.setMode = async () => { throw new Error("no such mode"); };
+    await s.agent.preload();
+    assert.equal(s.mode(), "default");
+    assert.equal(await s.touch(), "asked:allow");
+  } finally {
+    await s.end();
+  }
+});
+
+test("a settings.json that does not parse still starts the session and is said once by name; a missing one is not", async () => {
+  const bad = alwaysProceed([], { settings: "{ not json" });
+  const none = alwaysProceed([], { settings: null });
+  try {
+    await bad.agent.preload();
+    await none.agent.preload();
+    const named = (s) => s.logs.filter((l) => l.includes(s.settingsPath));
+    assert.equal(named(bad).length, 1);
+    assert.equal(named(bad)[0].trim().split("\n").length, 1);
+    assert.equal(named(none).length, 0);
+    for (const s of [bad, none]) {
+      assert.equal(s.mode(), "default");
+      assert.equal(s.agent.loadoutDir, "", "agy asks by itself, so there is no hook");
+    }
+  } finally {
+    await bad.end();
+    await none.end();
+  }
 });

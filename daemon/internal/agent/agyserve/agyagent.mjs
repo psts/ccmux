@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { RUNNER_PROTOCOL, EventLog, loadState, saveState } from "../claudeserve/runnerstate.mjs";
 import { RunnerTurns } from "../claudeserve/runnerturns.mjs";
-import { MediaStore, inMedia, mimeFor } from "../claudeserve/media.mjs";
+import { MediaStore, mimeFor } from "../claudeserve/media.mjs";
 import { parseLoadout, describeLoadout } from "../claudeserve/loadout.mjs";
 import { wallVerdict } from "../claudeserve/walls.mjs";
 import { readOnlyVerdict } from "../claudeserve/readonly.mjs";
@@ -33,6 +33,7 @@ import { agyRewind } from "./acprewind.mjs";
 import { fetchUsageLimit } from "./acpusage.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
 import { PEERS_SERVER } from "../claudeserve/mcp.mjs";
+import { FORCED, answeredHere, asksFirst, callOf, forcesAsk } from "./asking.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
 export { mapToolForFence };
@@ -42,13 +43,6 @@ function askID() {
   let id = "";
   for (let i = 0; i < 5; i++) id += askAlphabet[randomInt(askAlphabet.length)];
   return id;
-}
-
-function isPeersTool(tool, tc) {
-  const name = String(tool || "").toLowerCase();
-  const title = String(tc?.title || "").toLowerCase();
-  const srv = String(tc?.serverName || tc?.rawInput?.server_name || "").toLowerCase();
-  return srv === "claude-peers" || name.startsWith("mcp__claude-peers") || name.startsWith("claude-peers") || title.startsWith("claude-peers");
 }
 
 function supportsSessionCap(init, key) {
@@ -72,11 +66,10 @@ function readSettingsDefaultMode({ home, readFile, log }) {
   }
 }
 
-// WOULD_NOT_ASK refuses the modes agy ignores under always-proceed (seen live
-// on agy 1.5.32: in "default" and in "accept-edits" it ran a command with no
-// permission request). "plan" holds.
-const WOULD_NOT_ASK = "Antigravity's own settings say always-proceed, so it would not ask. To be asked, change toolPermission in ~/.gemini/antigravity-cli/settings.json on the server and restart this session. Plan works as it is.";
-const asksFirst = (mode) => mode === "default" || mode === "acceptEdits";
+// WOULD_NOT_ASK refuses the asking modes where agy would go on without
+// asking: its settings say always-proceed and the hook that makes it ask
+// (asking.mjs) could not be put in place.
+const WOULD_NOT_ASK = "Antigravity's own settings say always-proceed and ccmux could not add the hook that makes it ask, so it would not ask. To be asked, change toolPermission in ~/.gemini/antigravity-cli/settings.json on the server and restart this session. Plan works as it is.";
 
 export class AgyAgent {
   constructor(o, deps) {
@@ -121,8 +114,13 @@ export class AgyAgent {
     this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
     this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
     this.settingsDefaultMode = readSettingsDefaultMode({ home: deps.env.HOME || "", readFile: deps.readFile, log: (w) => this.log(w) });
-    this.chosenMode = o.permissionMode || this.settingsDefaultMode || "";
-    this.answerFor(this.chosenMode);
+    // The PreToolUse hook carries the fence, and under always-proceed the
+    // questions too. hookAsks is in every session of such a host, whatever
+    // its mode: agy reads its hooks at its start, and a person can switch to
+    // an asking mode later.
+    this.hookAsks = this.settingsDefaultMode === "auto" && !!deps.bridgeFS;
+    this.hasHook = !!deps.bridgeFS && (this.hasFence || this.hookAsks);
+    this.choose(o.permissionMode || this.settingsDefaultMode || "");
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
     this.paneToken = deps.env.CCMUX_PANE_TOKEN || "";
@@ -167,13 +165,19 @@ export class AgyAgent {
     }
   }
 
-  // answerFor sets which permission requests the runner answers itself in
-  // mode. A builder has nobody to ask, and a fenced session runs agy in its
-  // "default" mode, which asks about everything: in auto both are answered
-  // here, after the fence. In any other mode a person is asked.
-  answerFor(mode) {
+  // choose sets the mode in force, and with it whether the runner answers
+  // permission requests itself. A builder has nobody to ask, and a fenced
+  // session runs agy in its "default" mode, which asks about everything: in
+  // auto both are answered here, after the fence. In any other mode a person
+  // is asked (but for what asking.mjs answers).
+  choose(mode) {
+    this.chosenMode = mode;
     this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence);
-    this.acceptEditsMode = mode === "acceptEdits";
+  }
+
+  // canAsk is whether an asking mode really asks on this host.
+  canAsk() {
+    return this.settingsDefaultMode !== "auto" || this.hookAsks;
   }
 
   // acpTargetMode maps a ccmux mode to the ACP mode sent to agy. Fenced
@@ -186,12 +190,24 @@ export class AgyAgent {
   }
 
   // effectiveMode is the ccmux pill value for a mode agy reports. Under
-  // always-proceed nothing asks, whatever it is called: that is Auto. A
-  // fenced session runs in "default" underneath Auto and Accept edits.
+  // always-proceed agy asks about nothing by itself, whatever it calls its
+  // mode, so but for Plan the mode in force is the chosen one, which the
+  // hook keeps; without the hook an asking mode is Auto. A fenced session
+  // runs in "default" underneath Auto and Accept edits.
   effectiveMode(reported) {
-    if (this.settingsDefaultMode === "auto" && asksFirst(reported)) return "auto";
+    if (reported === "plan") return reported;
+    if (this.settingsDefaultMode === "auto") return asksFirst(this.chosenMode) && !this.hookAsks ? "auto" : this.chosenMode;
     if (reported === "default" && this.hasFence && (this.chosenMode === "auto" || this.chosenMode === "acceptEdits")) return this.chosenMode;
     return reported;
+  }
+
+  // reportedMode takes a mode agy says it is in. When agy leaves a Plan the
+  // person chose, the mode it went to is the chosen one from then on: Ask
+  // first, or Accept edits, with the questions that go with it. A Plan agy
+  // went into by itself changes no choice, so after it the old one holds.
+  reportedMode(reported) {
+    if (this.chosenMode === "plan" && reported !== "plan") this.choose(this.canAsk() ? reported : "auto");
+    return this.effectiveMode(reported);
   }
 
   transcriptPath() {
@@ -311,8 +327,8 @@ export class AgyAgent {
   // --- ACP lifecycle ---
 
   async ensureFenceServer() {
-    if (!this.hasFence || !this.sdk.bridgeFS || this.fenceServer) return;
-    const srv = new FenceServer((name, input) => this.checkFence(name, input), { log: (m) => this.log(m) });
+    if (!this.hasHook || this.fenceServer) return;
+    const srv = new FenceServer((name, input) => this.judgeCall(name, input), { log: (m) => this.log(m) });
     await srv.start();
     this.fenceServer = srv;
   }
@@ -320,7 +336,7 @@ export class AgyAgent {
   prepareLoadoutDir() {
     if (!this.sdk.bridgeFS) return "";
     const pluginDirs = this.loadout ? this.loadout.pluginDirs : [];
-    if (!pluginDirs.length && !this.hasFence) return "";
+    if (!pluginDirs.length && !this.hasHook) return "";
     const baseStateDir = this.o.state ? dirname(this.o.state) : "";
     const targetDir = baseStateDir
       ? join(baseStateDir, `${this.sid}.agy-loadout`)
@@ -328,7 +344,7 @@ export class AgyAgent {
     let dir = pluginDirs.length
       ? materializeLoadoutDir(targetDir, pluginDirs, this.sdk.bridgeFS, (w) => this.log(w))
       : "";
-    if (this.hasFence) {
+    if (this.hasHook) {
       if (!dir) this.sdk.bridgeFS.rm(targetDir);
       writeFenceHook(
         targetDir,
@@ -540,13 +556,16 @@ export class AgyAgent {
     const targetMode = this.acpTargetMode(want);
     try {
       await this.acp.setMode(this.acpSessionId, targetMode);
-      this.chosenMode = want;
-      this.answerFor(want);
+      this.choose(want);
       const inForce = this.effectiveMode(want);
       if (inForce !== want) this.log(`! mode ${want} is shown as ${inForce}: ${WOULD_NOT_ASK}`);
       this.learn({ permissionMode: inForce });
     } catch (err) {
       this.log(`! could not set mode ${targetMode}: ${err.message}`);
+      if (want !== "plan") return;
+      // agy is still in its default mode, so it is not planning: ask.
+      this.choose(this.canAsk() ? "default" : "auto");
+      this.learn({ permissionMode: this.chosenMode });
     }
   }
 
@@ -563,7 +582,7 @@ export class AgyAgent {
       if (update.sessionUpdate === "config_option_update" && infoPatch.effort && !this.defaultEffort) {
         this.defaultEffort = infoPatch.effort;
       }
-      if (infoPatch.permissionMode) infoPatch.permissionMode = this.effectiveMode(infoPatch.permissionMode);
+      if (infoPatch.permissionMode) infoPatch.permissionMode = this.reportedMode(infoPatch.permissionMode);
       this.learn(infoPatch);
     }
     if (!this.replaying) this.calls.observe(update, toolNameOf);
@@ -608,6 +627,20 @@ export class AgyAgent {
     throw new Error("unsupported ACP client request: " + method);
   }
 
+  // judgeCall is the PreToolUse hook's answer to one tool call. The fence
+  // comes first, and its no is never made a question. The mode is read after
+  // it, so it is the one in force now. With no fence nothing is refused.
+  async judgeCall(name, input) {
+    const verdict = this.hasFence ? await this.checkFence(name, input) : { decision: "allow" };
+    if (verdict.decision !== "allow" || !this.hookAsks) return verdict;
+    return forcesAsk(callOf(name, input), this.asking()) ? FORCED : verdict;
+  }
+
+  // asking is the session as asking.mjs reads it.
+  asking() {
+    return { mode: this.chosenMode, o: this.o, cwd: this.cwd, ownDir: this.loadoutDir };
+  }
+
   // checkFence evaluates a tool call against ccmux's read-only, keep-out,
   // write-root, and hook-dir protection rules. Shared between the PreToolUse
   // hook (primary enforcement) and handlePermissionRequest (defense in depth).
@@ -615,7 +648,7 @@ export class AgyAgent {
   async checkFence(name, input, tc = {}) {
     try {
       const { name: mappedName, inputs, missingPath, cmdCwds } = fenceCandidates(name, input, tc);
-      if (missingPath && mappedName !== "Read" && (this.loadoutDir || this.hasFence)) {
+      if (missingPath && mappedName !== "Read" && this.hasFence) {
         const reason = "ccmux: write tool call is missing a target path, so it is refused.";
         this.log(`read only: ${mappedName} refused: ${reason}`);
         this.emit(this.transcript.note(reason, "warning"));
@@ -667,24 +700,12 @@ export class AgyAgent {
   async handlePermissionRequest(params) {
     const tc = params?.toolCall || {};
     const tool = toolNameOf(tc);
-    const { name: mappedName, inputs } = fenceCandidates(tool, tc.rawInput, tc);
     const card = permissionFromACP(askID(), this.sid, params);
-
-    // Attached media files are always readable without a card.
-    if (mappedName === "Read" && this.o.socket && inputs.length > 0 && inputs.every((i) => inMedia(this.o.media, i.file_path, this.cwd))) {
-      return card.resolveReply("once");
-    }
-
     if (this.hasFence) {
       const fenced = await this.checkFence(tool, tc.rawInput, tc);
       if (fenced.decision === "deny") return card.resolveReply("reject");
     }
-
-    const wallAllows = inputs.length > 0 && inputs.every((i) => wallVerdict(mappedName, i, this.o, this.cwd) === "allow");
-    const isEdit = mappedName === "Edit" || mappedName === "Write";
-    if (wallAllows || this.autoApprove || (this.acceptEditsMode && isEdit) || (this.o.peersCommand && isPeersTool(card.request.permission, tc))) {
-      return card.resolveReply("once");
-    }
+    if (this.autoApprove || answeredHere(callOf(tool, tc.rawInput, tc), this.asking())) return card.resolveReply("once");
 
     const id = card.request.id;
     this.log(`? ${card.request.permission}: ${card.request.patterns[0]}`);
@@ -1105,12 +1126,11 @@ export class AgyAgent {
   async setMode(mode) {
     if (!this.turns) throw refusal("only a session runner switches its mode");
     if (!MODES.includes(mode)) throw refusal(`not a mode to switch to: ${mode}`);
-    if (this.settingsDefaultMode === "auto" && asksFirst(mode)) throw refusal(WOULD_NOT_ASK);
+    if (asksFirst(mode) && !this.canAsk()) throw refusal(WOULD_NOT_ASK);
     await this.ensureReady();
     const acpMode = this.acpTargetMode(mode);
     await this.acp.setMode(this.acpSessionId, acpMode);
-    this.chosenMode = mode;
-    this.answerFor(mode);
+    this.choose(mode);
     this.learn({ permissionMode: mode });
   }
 

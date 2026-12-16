@@ -113,6 +113,25 @@ test("permissionFromACP and questionFromACP map card shapes and replies", () => 
   assert.deepEqual(q.reject(), { action: "decline" });
 });
 
+test("a card agy was made to ask has no always, and says the whole of what would run", () => {
+  // The options and shapes of a forced request on agy 1.5.32.
+  const options = [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }];
+  const ask = (toolCall) => permissionFromACP("abcde", "s1", { toolCall, options });
+  const line = "touch x\nrm -rf y";
+  const card = ask({ name: "run_command", kind: "execute", title: "touch x", rawInput: { CommandLine: line } });
+  assert.deepEqual(card.request.always, []);
+  assert.deepEqual(card.request.patterns, [line]);
+  assert.deepEqual(card.resolveReply("always"), { outcome: { outcome: "selected", optionId: "allow" } });
+  assert.deepEqual(card.resolveReply("reject"), { outcome: { outcome: "selected", optionId: "deny" } });
+  const long = ask({ name: "run_command", rawInput: { CommandLine: "x".repeat(2500) } }).request.patterns[0];
+  assert.match(long, /500 more characters/);
+  const mcp = ask({ name: "call_mcp_tool", kind: "execute", title: "MCP Tool send_message", rawInput: { Arguments: { text: "yo" }, ServerName: "other", ToolName: "send_message" } });
+  assert.deepEqual(mcp.request.patterns, ['other: send_message {"text":"yo"}']);
+  const eager = ask({ name: "mcp_other_send", kind: "other", title: "Run mcp_other_send", rawInput: { text: "yo" } });
+  assert.deepEqual(eager.request.patterns, ['mcp_other_send {"text":"yo"}']);
+  assert.deepEqual(ask({ name: "write_file", kind: "edit", title: "File b.txt", rawInput: { Path: "/wt/b.txt" } }).request.patterns, ["File b.txt"]);
+});
+
 test("toolNameOf reads agy's own name first, then the kind, then the title", () => {
   assert.equal(toolNameOf({ name: "invoke_subagent", kind: "other", title: "Run invoke_subagent" }), "invoke_subagent");
   assert.equal(toolNameOf({ name: "write_file", kind: "edit", title: "Edit a.go" }), "write_file");

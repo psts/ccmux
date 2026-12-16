@@ -19,6 +19,15 @@ const fenceWrite = new Set(["write_file", "create_file", "write_to_file", "delet
 const fenceRead = new Set(["read_file", "view_file"]);
 const isolatedWorkspaces = new Set(["branch", "share"]);
 
+// ownTools are agy's tools that are neither a file nor a shell tool. The
+// permission request gives some of them a kind that says otherwise
+// ("execute" for call_mcp_tool) and the hook gives none, so without this
+// list the two would judge one call differently.
+const ownTools = new Set(["call_mcp_tool", "manage_task", "manage_subagents", "define_subagent", "invoke_subagent", "send_message", "schedule", "swarm", "search_web", "ask_question", "update_steps"]);
+
+// runsShell is a tool that runs the command line it is given.
+export const runsShell = (tool) => fenceRun.has(String(tool || "").toLowerCase());
+
 function wantsIsolatedWorkspace(lower, raw) {
   if (lower === "invoke_subagent") {
     if (isolatedWorkspaces.has(String(raw.Workspace || "").toLowerCase())) return true;
@@ -33,6 +42,7 @@ function wantsIsolatedWorkspace(lower, raw) {
 function fenceName(name, kind, raw) {
   const lower = String(name || "").toLowerCase();
   if (wantsIsolatedWorkspace(lower, raw)) return "Agent";
+  if (ownTools.has(lower)) return name;
   if (lower === "run_workflow") return "Bash";
   if (lower === "notebook_edit") return "NotebookEdit";
   if (fenceRun.has(lower)) return "Bash";
@@ -212,6 +222,7 @@ export function commandCwdVerdict(name, cmdCwds, cmds, keepOut, cwd, fs) {
 // fenceHookScript builds the fail-closed PreToolUse hook script. Antigravity
 // fails open on non-zero exit codes or invalid JSON, so every error path writes
 // a valid {"decision":"deny","reason":...} JSON line to stdout and exits 0.
+// "force_ask" makes agy ask a person (asking.mjs).
 export function fenceHookScript(url, token) {
   return `import { readFileSync } from "node:fs";
 const URL = ${JSON.stringify(url)};
@@ -233,7 +244,7 @@ try {
       deny("ccmux: fence check failed (HTTP " + res.status + "), so this tool call is refused.");
     } else {
       const data = await res.json();
-      if (data && (data.decision === "allow" || data.decision === "deny")) {
+      if (data && ["allow", "deny", "force_ask"].includes(data.decision)) {
         process.stdout.write(JSON.stringify(data) + "\\n");
       } else {
         deny("ccmux: fence check returned an invalid decision, so this tool call is refused.");

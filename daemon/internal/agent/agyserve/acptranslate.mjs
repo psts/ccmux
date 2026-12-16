@@ -184,13 +184,28 @@ function firstLine(s) {
   return String(s || "").split("\n")[0].slice(0, 120);
 }
 
+const CARD_CHARS = 2000;
+function capped(s) {
+  return s.length > CARD_CHARS ? `${s.slice(0, CARD_CHARS)}… (${s.length - CARD_CHARS} more characters)` : s;
+}
+
+// askedAbout is what a permission card says the tool would do: the whole
+// command, since a card that shows only its first line would get a yes for
+// the rest; an MCP tool's server, name and arguments; else agy's title.
+function askedAbout(tc, input, tool) {
+  const line = input.CommandLine || input.command;
+  if (line && typeof line === "string") return capped(line);
+  if (tool === "call_mcp_tool") return capped(`${input.ServerName}: ${input.ToolName} ${JSON.stringify(input.Arguments ?? {})}`);
+  if (tool.startsWith("mcp_")) return capped(`${tool} ${JSON.stringify(input)}`);
+  return firstLine(tc.title || input.Path || input.TargetFile || tool);
+}
+
 // permissionFromACP turns an ACP session/request_permission payload into a
 // ccmux permission card + option-id lookup for the reply.
 export function permissionFromACP(id, sessionID, params) {
   const tc = params?.toolCall || {};
   const input = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
   const tool = toolNameOf(tc);
-  const title = firstLine(tc.title || input.CommandLine || input.command || input.Path || input.TargetFile || tool);
   const options = Array.isArray(params?.options) ? params.options : [];
   const allowOnce = options.find((o) => o.kind === "allow_once") || options.find((o) => /allow/i.test(o.kind || o.optionId || ""));
   const allowAlways = options.find((o) => o.kind === "allow_always");
@@ -199,7 +214,7 @@ export function permissionFromACP(id, sessionID, params) {
     id,
     sessionID,
     permission: tool,
-    patterns: [title],
+    patterns: [askedAbout(tc, input, tool)],
     always: allowAlways ? ["*"] : [],
     metadata: { input, title: tc.title || "", description: tc.title || "" },
     tool: { messageID: "", callID: tc.toolCallId || "" },
