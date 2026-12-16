@@ -63,17 +63,19 @@
   }
 
   // teamState is where a thread is, as one word: it needs you when any
-  // member does, it runs while any member runs, and otherwise it is where
-  // its lead is.
+  // member does, it runs while any member runs, it is merging while its
+  // merge job runs, and otherwise it is where its lead is.
   function teamState(lead, sessions, threads) {
     const states = membersOf(lead, sessions, threads).map(Model.stateOf);
     if (states.includes("waiting")) return "waiting";
     const own = Model.stateOf(lead);
     if (own !== "ended" && own !== "unknown" && states.includes("running")) return "running";
+    const row = lead && lead.threadId ? (threads || []).find((t) => t.id === lead.threadId) : null;
+    if (own !== "ended" && own !== "unknown" && row && row.state === "merging") return "merging";
     return own;
   }
 
-  const words = { waiting: "needs you", running: "running", done: "done", idle: "idle", asleep: "asleep", ended: "ended", unknown: "unknown", stuck: "could not start" };
+  const words = { waiting: "needs you", running: "running", merging: "merging", done: "done", idle: "idle", asleep: "asleep", ended: "ended", unknown: "unknown", stuck: "could not start" };
 
   // subLine is the line under a thread in the sidebar: who it works with,
   // then where it stands ("with backend, admin · needs you"). thread is its

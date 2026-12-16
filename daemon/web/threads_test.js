@@ -979,9 +979,12 @@ test("a running merge shows its step and a Stop, is read again while it runs, an
   let now = { ...detail, thread: { ...detail.thread, state: "merging" }, merge: merging };
   const p = await team({ routes: [[/^GET \/v1\/threads\/3$/, () => now], [/^POST \/v1\/threads\/3\/stop-merge$/, () => ({ message: "Stopping the merge of thread #3." })]] });
   assert.equal(p.$("merge-bar").classList.contains("hidden"), false);
+  assert.equal(p.$("merge-dot").classList.contains("hidden"), false, "running merge lights the merge bar dot");
   assert.match(p.$("merge-text").textContent, /^Merging · backend: checks running · \d+s$/);
   assert.equal(p.$("merge-bar").className, "bar blue");
   assert.equal(p.$("stop-merge").classList.contains("hidden"), false);
+  assert.equal(p.$("state").className, "status merging");
+  assert.equal(p.$("state").textContent, "Merging", "header shows Merging while the merge job runs");
   // Nothing on the feed says which step a job has reached: the page asks again.
   const reads = () => p.book.calls.filter((c) => c.method === "GET" && c.url === "/v1/threads/3").length;
   const before = reads();
@@ -1002,7 +1005,9 @@ test("a running merge shows its step and a Stop, is read again while it runs, an
   await p.settle();
   assert.equal(p.$("merge-text").textContent, "The last merge failed. The failed check's whole output is in /wt/backend-b4/thread-3.check.log");
   assert.equal(p.$("merge-bar").className, "bar amber");
+  assert.equal(p.$("merge-dot").classList.contains("hidden"), true, "failed merge hides the active dot");
   assert.equal(p.$("stop-merge").classList.contains("hidden"), true);
+  assert.equal(p.$("state").textContent, "Idle", "header returns to Idle once the merge ends");
   const timers = p.book.timers.filter((t) => t.ms === 3000).length;
   p.$("merge-thread").click();
   await p.settle();

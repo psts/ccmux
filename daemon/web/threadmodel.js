@@ -28,7 +28,7 @@
     return { needs_input: "waiting", running: "running", done: "done" }[session.attention] || "idle";
   }
 
-  const labels = { running: "Running", waiting: "Needs you", done: "Done", idle: "Idle", asleep: "Asleep", ended: "Ended", unknown: "Unknown", stuck: "Could not start" };
+  const labels = { running: "Running", merging: "Merging", waiting: "Needs you", done: "Done", idle: "Idle", asleep: "Asleep", ended: "Ended", unknown: "Unknown", stuck: "Could not start" };
   const stateLabel = (state) => labels[state] || state;
 
   // ab is "↑2 ↓1" for a branch ahead and behind, "" when it is neither.

@@ -258,6 +258,7 @@
   function drawMerge() {
     const line = Team.mergeLine(mergeNow(), Date.now());
     $("merge-bar").className = "bar " + (line && !line.running ? "amber" : "blue") + (line ? "" : " hidden");
+    show("merge-dot", !!line && line.running);
     $("merge-text").textContent = line ? line.text : "";
     show("stop-merge", !!line && line.running && !line.stopping);
   }
@@ -477,6 +478,18 @@
     if (!here) select(r.lead ? { kind: "session", id: r.lead.id } : { kind: "draft", ws: r.id, as: "lead" });
   }
 
+  // isMerging says the picked session's thread has a merge job running right
+  // now: S.detail is freshest when loaded for this thread, else S.threads.
+  function isMerging(sess) {
+    const id = Team.teamId(sess, S.threads);
+    if (!id) return false;
+    if (S.detail && S.detail.thread.id === id) {
+      const m = S.detail.merge;
+      return (!!m && (m.state === "running" || m.state === "stopping")) || S.detail.thread.state === "merging";
+    }
+    return (S.threads || []).some((t) => t.id === id && t.state === "merging");
+  }
+
   // liveState is where the picked session is right now: its row's word,
   // sharpened by what its stream just said.
   function liveState(sess) {
@@ -484,7 +497,9 @@
     const state = Model.stateOf(sess);
     if (state === "ended" || state === "asleep" || state === "unknown" || state === "stuck") return state;
     if (S.stream.cards.length || sess.keyAsk) return "waiting";
-    return S.stream.busy ? "running" : state === "running" ? "idle" : state;
+    if (S.stream.busy) return "running";
+    if (isMerging(sess)) return "merging";
+    return state === "running" ? "idle" : state;
   }
 
   function headText(sess, ws) {

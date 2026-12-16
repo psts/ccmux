@@ -66,7 +66,11 @@ function taskOf(name, input, callID, now, stoppable) {
     const words = input.Role || input.Description || firstLine(input.Prompt) || "sub-agent";
     return { id: "agy-" + callID, type: "local_agent", description: String(words), agent, since: now, stoppable: false };
   }
-  if (name === "run_command" && input.WaitMsBeforeAsync !== undefined) {
+  if (name === "run_workflow") {
+    const words = input.Description || firstLine(input.ScriptPath) || firstLine(input.Script) || "workflow";
+    return { id: "agy-" + callID, type: "workflow", description: String(words), agent: "", since: now, stoppable: false };
+  }
+  if (name === "run_command" && (input.WaitMsBeforeAsync !== undefined || input.IsDaemon)) {
     const words = input.toolSummary || firstLine(input.CommandLine || input.command) || "command";
     return { id: "agy-" + callID, type: "local_bash", description: String(words), agent: "", since: now, stoppable: stoppable && !!lineOf(input) };
   }
@@ -85,6 +89,7 @@ export class LiveTasks {
     this.byCall = new Map();
     this.names = new Map(); // a call's name: a tool_call_update may leave it out
     this.lines = new Map(); // a command's whole line, by its call
+    this.detached = new Set(); // commands still running after their turn returned (e.g. IsDaemon)
   }
 
   // commandOf is what finds a running command's process: its whole line,
@@ -102,6 +107,16 @@ export class LiveTasks {
     return [...this.byCall.values()];
   }
 
+  // turnList is the tasks of the open turn only (excluding detached daemons
+  // left running from an earlier turn, which do not block queued prompts).
+  turnList() {
+    return [...this.byCall.entries()].filter(([c]) => !this.detached.has(c)).map(([, t]) => t);
+  }
+
+  hasDetached() {
+    return this.detached.size > 0;
+  }
+
   // observe folds one session/update in; true when the list changed.
   observe(update, nameOf) {
     if (!update || (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update")) return false;
@@ -113,6 +128,7 @@ export class LiveTasks {
     if (name === "invoke_subagent" && !failed) return this.add(name, update, callID); // completed means sent off
     if (ended.has(update.status)) {
       this.lines.delete(callID);
+      this.detached.delete(callID);
       return this.byCall.delete(callID);
     }
     return this.add(name, update, callID);
@@ -128,12 +144,77 @@ export class LiveTasks {
     return true;
   }
 
-  // clear ends every task: the turn is over. True when there were any.
+  // clearTurn ends a turn's tasks, keeping commands whose process is still
+  // running in /proc (such as IsDaemon: true dev servers that outlive a turn).
+  // True when the list changed.
+  clearTurn(countAlive) {
+    let changed = false;
+    const byLine = new Map();
+    for (const [callID, task] of [...this.byCall.entries()]) {
+      const line = task.type === "local_bash" ? this.lines.get(callID) || "" : "";
+      if (line && typeof countAlive === "function") {
+        let list = byLine.get(line);
+        if (!list) { list = []; byLine.set(line, list); }
+        list.push(callID);
+        continue;
+      }
+      this.dropCall(callID);
+      changed = true;
+    }
+    for (const [line, ids] of byLine) {
+      const alive = Math.max(0, Number(countAlive(line)) || 0);
+      const drop = Math.max(0, ids.length - alive);
+      for (let i = 0; i < drop; i++) {
+        this.dropCall(ids[i]);
+        changed = true;
+      }
+      for (let i = drop; i < ids.length; i++) this.detached.add(ids[i]);
+    }
+    return changed;
+  }
+
+  // pruneDetached drops detached commands whose process has exited in /proc.
+  // True when any task was removed.
+  pruneDetached(countAlive) {
+    if (!this.detached.size || typeof countAlive !== "function") return false;
+    let changed = false;
+    const byLine = new Map();
+    for (const callID of [...this.detached]) {
+      const line = this.lines.get(callID) || "";
+      if (!line || !this.byCall.has(callID)) {
+        this.dropCall(callID);
+        changed = true;
+        continue;
+      }
+      let list = byLine.get(line);
+      if (!list) { list = []; byLine.set(line, list); }
+      list.push(callID);
+    }
+    for (const [line, ids] of byLine) {
+      const alive = Math.max(0, Number(countAlive(line)) || 0);
+      const drop = Math.max(0, ids.length - alive);
+      for (let i = 0; i < drop; i++) {
+        this.dropCall(ids[i]);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  dropCall(callID) {
+    this.byCall.delete(callID);
+    this.names.delete(callID);
+    this.lines.delete(callID);
+    this.detached.delete(callID);
+  }
+
+  // clear ends every task: cancel, replay, or shutdown. True when there were any.
   clear() {
     const had = this.byCall.size > 0;
     this.byCall.clear();
     this.names.clear();
     this.lines.clear();
+    this.detached.clear();
     return had;
   }
 }

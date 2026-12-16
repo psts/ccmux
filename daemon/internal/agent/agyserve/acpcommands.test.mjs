@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { findCommand, parseStat, procFS } from "./acpcommands.mjs";
+import { countCommands, findCommand, parseStat, procFS } from "./acpcommands.mjs";
 import { LiveTasks } from "./acptasks.mjs";
 import { toolNameOf } from "./acptranslate.mjs";
 
@@ -41,6 +41,11 @@ test("a command's process is agy's own child, leading its group, running exactly
   });
   assert.deepEqual(findCommand({ agyPid: AGY, line, index: 0, count: 1, fs }), { pid: 600 });
   assert.deepEqual(findCommand({ agyPid: AGY, line: "sh -c other", index: 0, count: 1, fs }), { refuse: "the command's process is gone: it may have just ended" });
+  assert.equal(countCommands({ agyPid: AGY, line, fs }), 1);
+  assert.equal(countCommands({ agyPid: AGY, line: "sh -c other", fs }), 0);
+  assert.equal(countCommands({ agyPid: 0, line, fs }), 0);
+  assert.equal(countCommands({ agyPid: AGY, line: "", fs }), 0);
+  assert.equal(countCommands({ agyPid: AGY, line, fs: { pids: () => { throw new Error("ENOENT"); } } }), 0);
 });
 
 test("two commands alike are told apart by when they started; a count that does not fit stops nothing", () => {

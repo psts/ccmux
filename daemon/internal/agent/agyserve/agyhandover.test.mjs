@@ -287,3 +287,46 @@ test("Stop on a command's row ends that command's process group only, and the ag
   assert.deepEqual(texts(agy.acp.sent[2]), ["and now?"], "said once");
   await agent.shutdown();
 });
+
+test("a daemon command that outlives its turn stays in the tray until its process exits or is stopped", async () => {
+  const daemonCmd = {
+    sessionUpdate: "tool_call", toolCallId: "d1", name: "run_command", kind: "execute", status: "in_progress",
+    rawInput: { CommandLine: "npm run dev", IsDaemon: true, WaitMsBeforeAsync: 500, toolSummary: "Dev server" },
+  };
+  let turn2 = null;
+  const agy = fakeAgy([
+    ({ say, end }) => { say(daemonCmd); say(text("Started dev server.")); end(); },
+    (t) => { turn2 = t; t.say(text("Thinking...")); },
+    ({ end }) => end(),
+  ]);
+  const procs = { 620: "npm run dev" };
+  const killed = [];
+  const procFS = {
+    pids: () => Object.keys(procs).map(Number),
+    stat: (pid) => `${pid} (bash) S 500 ${pid} ${pid} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${pid} 0 0`,
+    cmdline: (pid) => ["bash", "-c", procs[pid]].join("\0") + "\0",
+  };
+  const { agent } = agentOn(agy, { procFS, bgPollMs: 25, quietMs: 20, kill: (pid, sig) => { killed.push([pid, sig]); delete procs[-pid]; } });
+
+  agent.prompt("start server", "inbox-d1");
+  await tick();
+  assert.equal(agent.snapshot().busy, false, "the turn returned while the daemon keeps running");
+  assert.deepEqual(tasksOf(agent), ["Dev server"], "the daemon stays visible in the tray across turns");
+
+  // A queued message in a later turn is not told it waits on the detached daemon.
+  agent.prompt("explain architecture", "inbox-d2");
+  await tick();
+  agent.prompt("also check tests", "inbox-d3");
+  await tick(50);
+  assert.equal(agent.snapshot().info.queuedBehind, undefined, "a detached daemon does not make a queued prompt say it waits on a command");
+  turn2.end();
+  await tick();
+  assert.deepEqual(tasksOf(agent), ["Dev server"], "still visible after the next turn too");
+
+  // Stopping it from the tray kills its process group and the poller removes it.
+  await agent.stopTask(agent.snapshot().info.tasks[0].id);
+  assert.deepEqual(killed, [[-620, "SIGTERM"]]);
+  await tick(60);
+  assert.deepEqual(agent.snapshot().info.tasks, [], "dropped once its process is gone");
+  await agent.shutdown();
+});

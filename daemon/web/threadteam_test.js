@@ -27,7 +27,9 @@ test("a thread needs you when any member does, and runs while any member runs", 
   assert.equal(t.teamState(lead, all), "running", "the lead is idle, admin is working");
   assert.equal(t.teamState(lead, [lead, { ...admin, attention: "needs_input" }, backend]), "waiting");
   assert.equal(t.teamState(lead, [lead, backend]), "idle", "a helper that finished does not make the thread run");
-  assert.equal(t.teamState({ ...lead, state: "done" }, all), "ended", "an ended lead is ended, whatever its helpers did last");
+  assert.equal(t.teamState(lead, [lead, backend], [{ id: 3, state: "merging" }]), "merging", "a running merge lights the thread up instead of looking idle");
+  assert.equal(t.teamState(lead, [lead, { ...admin, attention: "needs_input" }], [{ id: 3, state: "merging" }]), "waiting", "waiting still takes priority over merging");
+  assert.equal(t.teamState({ ...lead, state: "done" }, all, [{ id: 3, state: "merging" }]), "ended", "an ended lead is ended, whatever its helpers or merge did last");
   assert.equal(t.teamState(plain, all), "running");
 });
 

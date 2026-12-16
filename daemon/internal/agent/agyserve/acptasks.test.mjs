@@ -44,3 +44,25 @@ test("a queued prompt waits on the oldest running command once the agent has bee
   assert.equal(saysSomething({ sessionUpdate: "tool_call_update" }), false, "a command's own progress is not the agent at work");
   assert.equal(saysSomething(null), false);
 });
+
+test("run_workflow and IsDaemon commands are tracked; clearTurn keeps live commands across turns and pruneDetached drops exited ones", () => {
+  const t = new LiveTasks(() => 10, { stoppable: true });
+  assert.equal(t.observe(call("tool_call", "w1", "run_workflow", "in_progress", { Description: "Fan out reviews" }), toolNameOf), true);
+  assert.equal(t.observe(call("tool_call", "d1", "run_command", "in_progress", { CommandLine: "npm run dev", IsDaemon: true, toolSummary: "Dev server" }), toolNameOf), true);
+  assert.equal(t.observe(call("tool_call", "c1", "run_command", "in_progress", { CommandLine: "go test ./...", WaitMsBeforeAsync: 5000, toolSummary: "Go tests" }), toolNameOf), true);
+  assert.deepEqual(t.list().map((x) => [x.id, x.type, x.description]), [
+    ["agy-w1", "workflow", "Fan out reviews"],
+    ["agy-d1", "local_bash", "Dev server"],
+    ["agy-c1", "local_bash", "Go tests"],
+  ]);
+  const alive = new Map([["npm run dev", 1], ["go test ./...", 0]]);
+  assert.equal(t.clearTurn((line) => alive.get(line) || 0), true, "workflow and finished command drop, live daemon stays");
+  assert.deepEqual(t.list().map((x) => x.id), ["agy-d1"]);
+  assert.deepEqual(t.turnList(), [], "detached daemons do not count as holding the next turn open");
+  assert.equal(t.hasDetached(), true);
+  assert.equal(t.pruneDetached((line) => alive.get(line) || 0), false, "still alive: unchanged");
+  alive.set("npm run dev", 0);
+  assert.equal(t.pruneDetached((line) => alive.get(line) || 0), true, "process exited: dropped");
+  assert.deepEqual(t.list(), []);
+  assert.equal(t.hasDetached(), false);
+});

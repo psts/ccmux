@@ -52,6 +52,18 @@ function runs(pid, agyPid, line, fs) {
   }
 }
 
+// countCommands returns how many child processes of agyPid are currently
+// running line (same exact match as findCommand). Returns 0 when agyPid or
+// line is missing or /proc cannot be read.
+export function countCommands({ agyPid, line, fs }) {
+  if (!agyPid || !line || !fs) return 0;
+  try {
+    return fs.pids().reduce((n, pid) => n + (runs(pid, agyPid, line, fs) ? 1 : 0), 0);
+  } catch {
+    return 0;
+  }
+}
+
 // findCommand is the process group to end for one running command, as
 // {pid}, or {refuse: why} when it cannot be told for sure.
 //   agyPid: this session's `agy acp` process

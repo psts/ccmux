@@ -19,6 +19,7 @@ test("where a session is, as one word", () => {
   ];
   for (const [session, want] of rows) assert.equal(m.stateOf(session), want, JSON.stringify(session));
   assert.equal(m.stateLabel("waiting"), "Needs you");
+  assert.equal(m.stateLabel("merging"), "Merging");
   assert.equal(m.stateLabel("stuck"), "Could not start");
   assert.equal(m.stateLabel("something-new"), "something-new");
 });

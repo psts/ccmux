@@ -28,7 +28,7 @@ import {
 } from "./acptranslate.mjs";
 import { LiveTasks, QUIET_MS, queuedBehind, saysSomething } from "./acptasks.mjs";
 import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote, stoppedNote, turnResult } from "./acphandover.mjs";
-import { findCommand, procFS } from "./acpcommands.mjs";
+import { countCommands, findCommand, procFS } from "./acpcommands.mjs";
 import { agyRewind } from "./acprewind.mjs";
 import { fetchUsageLimit } from "./acpusage.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
@@ -125,6 +125,8 @@ export class AgyAgent {
     this.handedOver = false; // the next prompt follows a turn that was handed over
     this.handoverOff = false; // agy did not end a turn handed over: queue again
     this.handoverTimer = null;
+    this.bgPollMs = deps.bgPollMs ?? 3000;
+    this.bgTimer = null;
     this.agentNotes = []; // what ccmux tells the agent on top of its next prompt
   }
 
@@ -503,7 +505,10 @@ export class AgyAgent {
       this.learn(infoPatch);
     }
     if (!this.replaying) this.calls.observe(update, toolNameOf);
-    if (!this.replaying && this.tasks.observe(update, toolNameOf)) this.learn({ tasks: this.tasks.list() });
+    if (!this.replaying && this.tasks.observe(update, toolNameOf)) {
+      this.learn({ tasks: this.tasks.list() });
+      this.watchDetached();
+    }
     this.noteWork(update);
     if (context) {
       this.result = { ...(this.result || {}), context };
@@ -756,7 +761,7 @@ export class AgyAgent {
     if (this.stopping) return; // its clients are ended: say nothing more
     const waiting = this.inTurn && this.promptQueue.length > 0;
     const { behind, wait } = waiting
-      ? queuedBehind(this.tasks.list(), this.quietSince, this.now(), this.quietMs)
+      ? queuedBehind(this.tasks.turnList(), this.quietSince, this.now(), this.quietMs)
       : { behind: null, wait: -1 };
     if (wait >= 0) {
       this.queuedTimer = setTimeout(() => this.checkQueued(), wait);
@@ -765,9 +770,45 @@ export class AgyAgent {
     if (behind || this.info.queuedBehind) this.learn({ queuedBehind: behind });
   }
 
-  // endTasks clears the background work: a turn of agy's does not end
-  // while any of it still runs (acptasks.mjs).
+  // countCommandProcs counts live child processes of agy running line.
+  countCommandProcs(line) {
+    if (!this.tasks.stoppable) return 0;
+    const agyPid = this.acp && typeof this.acp.pid === "function" ? this.acp.pid() : 0;
+    if (!agyPid) return 0;
+    return countCommands({ agyPid, line, fs: this.sdk.procFS || procFS() });
+  }
+
+  // watchDetached polls /proc while commands that outlived a turn (e.g.
+  // IsDaemon: true) remain in the tray, dropping them once their process exits.
+  watchDetached(delayMs = this.bgPollMs) {
+    if (this.bgTimer) clearTimeout(this.bgTimer);
+    this.bgTimer = null;
+    if (this.stopping || !this.tasks.hasDetached()) return;
+    this.bgTimer = setTimeout(() => {
+      this.bgTimer = null;
+      if (this.stopping) return;
+      if (this.tasks.pruneDetached((line) => this.countCommandProcs(line))) {
+        this.learn({ tasks: this.tasks.list() });
+      }
+      this.watchDetached();
+    }, delayMs);
+    if (this.bgTimer.unref) this.bgTimer.unref();
+  }
+
+  // endTurnTasks clears the turn's tool calls and finished tasks, while
+  // keeping commands whose child process is still running in /proc.
+  endTurnTasks() {
+    this.calls.clear();
+    if (this.tasks.clearTurn((line) => this.countCommandProcs(line))) {
+      this.learn({ tasks: this.tasks.list() });
+    }
+    this.watchDetached();
+  }
+
+  // endTasks clears all background work (cancel, replay, or shutdown).
   endTasks() {
+    if (this.bgTimer) clearTimeout(this.bgTimer);
+    this.bgTimer = null;
     this.calls.clear();
     if (this.tasks.clear()) this.learn({ tasks: [] });
   }
@@ -932,7 +973,7 @@ export class AgyAgent {
     const over = !!(res && res.handedOver);
     this.transcript.endAssistantTurn();
     if (over) this.handedOver = true;
-    else this.endTasks();
+    else this.endTurnTasks();
     if (this.turns) this.turns.completed(item.uuid);
     this.result = turnResult(this.result, started, Date.now(), res);
     this.state.keepResult(this.sid, this.result);
@@ -948,7 +989,8 @@ export class AgyAgent {
     const text = err && err.message ? err.message : String(err);
     const cancelled = this.interrupting;
     this.interrupting = false;
-    this.endTasks();
+    if (cancelled) this.endTasks();
+    else this.endTurnTasks();
     if (this.turns) {
       this.turns.completed(item.uuid);
       this.persist();
@@ -1034,6 +1076,7 @@ export class AgyAgent {
     }
     this.log(`⚙ stopped the command "${task.description}" (process group ${found.pid})`);
     this.agentNotes.push(stoppedNote(task.description));
+    if (this.tasks.hasDetached()) this.watchDetached(Math.min(250, this.bgPollMs));
   }
 
   rewind(to, dry) {
@@ -1084,6 +1127,8 @@ export class AgyAgent {
     this.queuedTimer = null;
     if (this.handoverTimer) clearTimeout(this.handoverTimer);
     this.handoverTimer = null;
+    if (this.bgTimer) clearTimeout(this.bgTimer);
+    this.bgTimer = null;
     const wasBusy = this.busy;
     this.log("⚙ ending the Antigravity session");
     this.persistTranscript();
