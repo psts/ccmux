@@ -172,6 +172,15 @@ test("reportHtml draws headings, lists and code, and escapes every text", () => 
   assert.ok(!html.includes("<b>") && !html.includes('"a)'), html);
 });
 
+test("reportHtml draws every form threadmd.js reads, and a link to a file as its words", () => {
+  const md = require("./threadmd.js");
+  const esc = (x) => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  const html = L.reportHtml(md.parse("---\na: <b>\n---\n> [!TIP]\n> *it* ~~no~~ **a `b`**\n\n- [x] [plan](file:///p/\"x.md)\n- [ ] <i>\n\n---"), esc);
+  assert.equal(html, '<div class="md-front">a: &lt;b&gt;</div><div class="md-quote"><div class="md-alert-name">Tip</div><p class="md-p"><em>it</em> <del>no</del> <strong>a <code>b</code></strong></p></div>' +
+    '<div class="md-li" style="margin-left:0px"><span class="md-mark">☑</span><span class="md-item"><span title="/p/&quot;x.md">plan</span></span></div>' +
+    '<div class="md-li" style="margin-left:0px"><span class="md-mark">☐</span><span class="md-item">&lt;i&gt;</span></div><hr class="md-hr">');
+});
+
 test("reportHtml draws a table, escaping every cell", () => {
   const md = require("./threadmd.js");
   const esc = (x) => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");

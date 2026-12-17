@@ -236,20 +236,26 @@
   }
 
   // reportHtml draws a builder's report as markup, from threadmd.js's
-  // blocks (parse): headings, lists, code, tables. Every text and link goes
-  // through esc, so a report can never become markup of its own.
+  // blocks (parse). Every text and link goes through esc, so a report can
+  // never become markup of its own. A link to a file is its words: this page
+  // has no reader for files.
+  const spanTags = { code: "code", b: "strong", i: "em", s: "del" };
   function reportHtml(blocks, esc) {
     const inline = (list) => list.map((sp) => {
-      if (sp.t === "code") return `<code>${esc(sp.text)}</code>`;
-      if (sp.t === "b") return `<strong>${esc(sp.text)}</strong>`;
-      if (sp.t === "a") return `<a href="${esc(sp.href)}" target="_blank" rel="noopener noreferrer">${esc(sp.text)}</a>`;
-      return esc(sp.text);
+      const words = sp.kids ? inline(sp.kids) : esc(sp.text);
+      if (sp.t === "a") return `<a href="${esc(sp.href)}" target="_blank" rel="noopener noreferrer">${words}</a>`;
+      if (sp.t === "doc") return `<span title="${esc(sp.path)}">${words}</span>`;
+      return spanTags[sp.t] ? `<${spanTags[sp.t]}>${words}</${spanTags[sp.t]}>` : words;
     }).join("");
+    const mark = (b) => (b.done === undefined ? esc(b.marker) : b.done ? "☑" : "☐");
     const draw = {
       p: (b) => `<p class="md-p">${b.lines.map(inline).join("<br>")}</p>`,
       h: (b) => `<div class="md-h md-h${Math.min(b.level, 3)}">${inline(b.spans)}</div>`,
-      li: (b) => `<div class="md-li" style="margin-left:${b.depth * 16}px"><span class="md-mark">${esc(b.marker)}</span>` +
+      li: (b) => `<div class="md-li" style="margin-left:${b.depth * 16}px"><span class="md-mark">${mark(b)}</span>` +
         `<span class="md-item">${inline(b.spans)}</span></div>`,
+      hr: () => '<hr class="md-hr">',
+      front: (b) => `<div class="md-front">${esc(b.text)}</div>`,
+      quote: (b) => `<div class="md-quote">${b.alert ? `<div class="md-alert-name">${esc(b.alert[0].toUpperCase() + b.alert.slice(1))}</div>` : ""}${all(b.blocks)}</div>`,
       code: (b) => `<pre class="md-code"><code>${esc(b.text)}</code></pre>`,
       table: (b) => {
         const cell = (tag, c, i) => `<${tag}${b.align[i] ? ` style="text-align:${b.align[i]}"` : ""}>${inline(c)}</${tag}>`;
@@ -258,7 +264,8 @@
         return `<div class="md-table-wrap"><table class="md-table">${head}<tbody>${rows}</tbody></table></div>`;
       },
     };
-    return blocks.map((b) => draw[b.type](b)).join("");
+    const all = (list) => list.map((b) => draw[b.type](b)).join("");
+    return all(blocks);
   }
 
   const api = {

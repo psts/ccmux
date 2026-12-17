@@ -13,7 +13,7 @@ test("a line is text, code, bold and links, in the order written", () => {
 });
 
 test("only a web address becomes a link", () => {
-  for (const bad of ["[x](javascript:alert(1))", "[x](data:text/html,hi)", "[x](/v1/settings)", "[x](file:///etc/passwd)"]) {
+  for (const bad of ["[x](javascript:alert(1))", "[x](data:text/html,hi)", "[x](//evil.example/x.md)", "[x](ftp://x.dev/a.md)", "arr[0](foo)", "f[a](b, c)"]) {
     assert.deepEqual(md.spans(bad), [{ t: "text", text: bad }], bad);
   }
 });
@@ -119,4 +119,87 @@ test("a table is drawn as a table, its cells as text", () => {
   const td = tbody.children[0].children;
   assert.equal(td[0].children[0].textContent, "<b>1</b>");
   assert.equal(td[1].children[0].tag, "code");
+});
+
+const kinds = (text) => md.spans(text).map((x) => x.t + ":" + x.text);
+
+test("a link to a file is a doc span: its path decoded, its line end left out", () => {
+  const ref = (target) => { const [x] = md.spans(`[t](${target})`); return [x.t, x.path, x.md]; };
+  assert.deepEqual(ref("file:///home/pat/.gemini/brain/1/publish-checklist.md"), ["doc", "/home/pat/.gemini/brain/1/publish-checklist.md", true]);
+  assert.deepEqual(ref("file:///home/a%20b/x%C3%A5.md#L12-L30"), ["doc", "/home/a b/xå.md", true]);
+  for (const end of ["", "#L12", "#L12-L30", ":12", ":12-30", ":12:5", ' "a title"']) assert.deepEqual(ref("docs/x.md" + end), ["doc", "docs/x.md", true], end);
+  assert.deepEqual(ref("/a/my plan.md"), ["doc", "/a/my plan.md", true], "a space as it is");
+  assert.deepEqual(ref("<a b.MD>"), ["doc", "a b.MD", true]);
+  assert.deepEqual(ref("x(1).md"), ["doc", "x(1).md", true]);
+  assert.deepEqual(ref("notes.markdown"), ["doc", "notes.markdown", true]);
+  assert.deepEqual(ref("file:///etc/passwd"), ["doc", "/etc/passwd", false]);
+  assert.deepEqual(ref("src/main.go:40"), ["doc", "src/main.go", false]);
+  assert.deepEqual(ref("100%.md"), ["doc", "100%.md", true], "no escape: as it is");
+});
+
+test("code that is a markdown file's path carries it; a command that names one does not", () => {
+  const path = (c) => md.spans("`" + c + "`")[0].path;
+  assert.deepEqual(["README.md", "docs/a.md:12", "~/.claude/plans/p.md"].map(path), ["README.md", "docs/a.md", "~/.claude/plans/p.md"]);
+  for (const c of ["cat README.md", "*.md", ".md", "$X/a.md", "https://x.dev/a.md", "main.go", "--out=a.md", "docs/{a,b}.md"]) assert.equal(path(c), undefined, c);
+});
+
+test("bold, italic and struck hold code and links; sums and patterns stay as written", () => {
+  const [b] = md.spans("**run `x` or [y](https://y.dev)**");
+  assert.deepEqual([b.t, b.text, b.kids.map((k) => k.t)], ["b", "run x or y", ["text", "code", "text", "a"]]);
+  assert.deepEqual(kinds("*a* ~~b~~ ***c***"), ["i:a", "text: ", "s:b", "text: ", "b:c"]);
+  for (const same of ["2*3*4", "src/*.js and lib/*.js", "*.md and *.js", "2 ** 3 ** 4", "~5 to ~10 min", "**half typ", "*half", "[half](file:///ho", "snake_case_name"]) assert.deepEqual(kinds(same), ["text:" + same]);
+  assert.deepEqual(kinds("![a chart](x.png) and [![b](i.png)](https://x.dev)"), ["text:a chart and ", "a:b"], "a picture is its description");
+});
+
+test("quotes, alerts, rules, task lists and a front matter block", () => {
+  const b = md.parse("---\ntitle: Plan\n---\n> [!IMPORTANT]\n> Read **this**\n>\n> - one\n\n> said\n\n- [ ] open\n  on two lines\n- [x] done\n\n---\n* * *");
+  assert.deepEqual(b.map((x) => x.type), ["front", "quote", "quote", "li", "li", "hr", "hr"]);
+  assert.equal(b[0].text, "title: Plan");
+  assert.deepEqual([b[1].alert, b[1].blocks.map((x) => x.type), b[2].alert], ["important", ["p", "li"], ""]);
+  assert.deepEqual([b[3].done, b[3].spans[0].text, b[4].done], [false, "open on two lines", true]);
+  assert.deepEqual(md.parse("---\nnot a key\n---").map((x) => x.type), ["hr", "p", "hr"], "a rule at the top is a rule");
+  assert.ok(!("done" in md.parse("- plain")[0]));
+});
+
+test("a fence closes on its own mark; an indented one loses its indent", () => {
+  assert.deepEqual(md.parse("````md\n```js\nx\n```\n````\nafter").map((x) => [x.type, x.text]), [["code", "```js\nx\n```"], ["p", undefined]]);
+  assert.equal(md.parse("- a\n  ```\n  x\n    y\n  ```")[1].text, "x\n  y");
+});
+
+test("a file's wrapped lines are one paragraph; a reply's stay lines", () => {
+  const text = "one\ntwo  \nthree\\\nfour";
+  assert.deepEqual(md.parse(text, { soft: true })[0].lines.map(md.plain), ["one two", "three", "four"]);
+  assert.equal(md.parse(text)[0].lines.length, 4);
+});
+
+test("hostile text costs no time and no depth", () => {
+  const t = Date.now();
+  for (const h of ["**a", "[a", "*a ", "`a", "[![a](b)", "~~a", "[[a]", "**a `", "!["]) for (const n of [9000, 400000]) md.parse(h.repeat(n / h.length));
+  md.parse("> ".repeat(20000) + "x");
+  assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms`);
+});
+
+const drawInto = (text, opts) => md.render(fakeDoc(), { children: [], appendChild(c) { this.children.push(c); return c; } }, text, opts);
+const flat = (n) => [n, ...(n.children || []).flatMap(flat)];
+
+test("a markdown file opens by the opener alone, never by an address", () => {
+  const opened = [];
+  const text = "See [the plan](file:///p/plan.md), `docs/a.md` and [code](src/x.go).";
+  const all = flat(drawInto(text, { open: (p) => opened.push(p) }));
+  const buttons = all.filter((n) => n.tag === "button");
+  assert.deepEqual(buttons.map((b) => [b.type, b.title]), [["button", "/p/plan.md"], ["button", "docs/a.md"]]);
+  buttons.forEach((b) => b.onclick());
+  assert.deepEqual(opened, ["/p/plan.md", "docs/a.md"]);
+  const other = all.find((n) => n.tag === "span");
+  assert.deepEqual([other.textContent, other.title, other.onclick], ["code", "src/x.go", undefined]);
+  const closed = flat(drawInto(text));
+  assert.ok(closed.every((n) => n.tag !== "button" && n.tag !== "a" && !n.href), "no opener: text");
+  assert.ok(closed.some((n) => n.textContent === "the plan"));
+});
+
+test("nothing in a file becomes markup or an address of another kind", () => {
+  const all = flat(drawInto("> <img src=x onerror=alert(1)>\n\n- [x] [a](javascript:alert(1)) ![p](javascript:x)\n\n**[b](data:text/html,x)** <https://x.dev/a>", { open() {} }));
+  assert.deepEqual(all.filter((n) => n.href).map((n) => n.href), ["https://x.dev/a"]);
+  assert.ok(!all.some((n) => n.tag === "img" || n.tag === "button"));
+  assert.ok(all.some((n) => n.textContent === "<img src=x onerror=alert(1)>"));
 });

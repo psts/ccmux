@@ -49,6 +49,10 @@
 .tasks .tq-report .md-table { border-collapse: collapse; }
 .tasks .tq-report .md-table th, .tasks .tq-report .md-table td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; vertical-align: top; }
 .tasks .tq-report .md-table th { font-weight: 600; }
+.tasks .tq-report .md-quote { margin: 4px 0 8px; padding: 6px 10px; border-radius: 4px; border: 1px solid var(--line); }
+.tasks .tq-report .md-alert-name { font-weight: 600; }
+.tasks .tq-report .md-hr { border: 0; border-top: 1px solid var(--line); margin: 8px 0; }
+.tasks .tq-report .md-front { color: var(--muted); white-space: pre-wrap; }
 .tasks .tq-detail { padding: 0 10px 10px; display: flex; flex-direction: column; gap: 6px; }
 .tasks .tq-edit-title, .tasks .tq-edit-plan {
   background: var(--bg); color: var(--fg); border: 1px solid var(--line); border-radius: 4px;
