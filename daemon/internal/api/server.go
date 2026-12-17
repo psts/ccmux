@@ -90,6 +90,9 @@ type Server struct {
 	// routes. todoKeys names the list a folder's items go on.
 	todos    *todos.Book
 	todoKeys *todos.Keys
+
+	// docs is where this host keeps a session's documents (sessiondocroots.go).
+	docs DocPlaces
 	// keys are the API keys sessions may use (keys.go); nil answers 503 on
 	// their routes, and sessions are told of none.
 	keys *keyring
