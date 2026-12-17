@@ -135,8 +135,11 @@
   // A code span that names a markdown file carries its path.
   const spans = (text) => read(String(text), 0, false);
 
-  const fenceRE = /^(\s*)(`{3,}|~{3,})\s*([\w+-]*)[^`]*$/;
-  const headRE = /^(#{1,6})\s+(.*?)(?:\s+#+\s*)?$/;
+  // These run on whole lines of any length, so no two parts next to each
+  // other may match the same characters: that costs the length squared.
+  const fenceRE = /^(\s*)(`{3,}(?!`)|~{3,}(?!~))([^`]*)$/;
+  const langRE = /^\s*([\w+-]*)/;
+  const headRE = /^(#{1,6})\s+(.*)$/;
   const itemRE = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
   const taskRE = /^\[([ xX])\]\s+(.*)$/;
   const tableRE = /^\s*\|.*\|\s*$/;
@@ -154,13 +157,21 @@
     return hit ? hit[0] : "p";
   }
 
+  // headText is a heading's words without the #s that may close it.
+  function headText(text) {
+    const t = text.trimEnd();
+    let end = t.length;
+    while (t[end - 1] === "#") end--;
+    return /\s/.test(t[end - 1] || "") ? t.slice(0, end).trimEnd() : t;
+  }
+
   // goesOn adds line to prev when it is of the same type, else starts made.
   const goesOn = (type, line, prev) => (prev && prev.type === type ? (prev.raw.push(line), null) : { type, raw: [line] });
 
   // Each kind of line starts a block or goes on with the one before it.
   const starters = {
     hr: () => ({ type: "hr" }),
-    h: (line) => { const m = headRE.exec(line); return { type: "h", level: m[1].length, spans: spans(m[2]) }; },
+    h: (line) => { const m = headRE.exec(line); return { type: "h", level: m[1].length, spans: spans(headText(m[2])) }; },
     li: (line) => {
       const m = itemRE.exec(line), task = taskRE.exec(m[3]);
       const li = { type: "li", depth: Math.floor(m[1].length / 2), marker: /\d/.test(m[2]) ? m[2] : "•", raw: [task ? task[2] : m[3]] };
@@ -244,7 +255,7 @@
 
   function opened(line) {
     const m = fenceRE.exec(line);
-    return { type: "code", lang: m[3], indent: m[1], mark: m[2], raw: [] };
+    return { type: "code", lang: langRE.exec(m[3])[1], indent: m[1], mark: m[2], raw: [] };
   }
 
   const codeOf = (c) => ({ type: "code", lang: c.lang, text: c.raw.join("\n") });

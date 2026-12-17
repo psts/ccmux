@@ -176,6 +176,8 @@ test("hostile text costs no time and no depth", () => {
   const t = Date.now();
   for (const h of ["**a", "[a", "*a ", "`a", "[![a](b)", "~~a", "[[a]", "**a `", "!["]) for (const n of [9000, 400000]) md.parse(h.repeat(n / h.length));
   md.parse("> ".repeat(20000) + "x");
+  const gap = " ".repeat(400000);
+  for (const line of ["# a" + gap + "b", "# a" + " #".repeat(200000) + "b", "# " + "#".repeat(400000) + "b", "```" + "a".repeat(400000) + "`", "```" + gap + "`", "- [ ]" + gap + "b", "---" + gap + "b", "|" + gap + "b", "| ".repeat(200000) + "b"]) md.parse(line);
   assert.ok(Date.now() - t < 3000, `${Date.now() - t} ms`);
 });
 
@@ -202,4 +204,11 @@ test("nothing in a file becomes markup or an address of another kind", () => {
   assert.deepEqual(all.filter((n) => n.href).map((n) => n.href), ["https://x.dev/a"]);
   assert.ok(!all.some((n) => n.tag === "img" || n.tag === "button"));
   assert.ok(all.some((n) => n.textContent === "<img src=x onerror=alert(1)>"));
+});
+
+test("a heading's closing #s go, others stay; a fence says its language", () => {
+  const head = (t) => md.plain(md.parse(t)[0].spans);
+  assert.deepEqual(["# A ##", "# A #  ", "## C#", "# A #1", "# A # B"].map(head), ["A", "A", "C#", "A #1", "A # B"]);
+  const lang = (t) => md.parse(t)[0].lang;
+  assert.deepEqual(["```js\nx", "``` c++ title\nx", "~~~~py\nx", "```\nx"].map(lang), ["js", "c++", "py", ""]);
 });
