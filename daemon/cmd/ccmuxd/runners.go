@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"os/exec"
@@ -126,12 +127,34 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	w.mgr.RunnerLiveness = sup.Liveness
 	w.mgr.EndRunnerSession = func(id string) error { return sup.SetWanted(id, store.SessionDone) }
 	w.api.SetRunners(sup, w.st)
+	w.api.SetDocPlaces(docPlaces(paths))
 	w.api.SetSDKCatalog(hostSDKCatalog{agents: w.agents, agy: agy})
 	// After SetRunners: the door asks the supervisor.
 	w.mgr.SleepAgentSession = w.api.SleepAgentSession
 	w.api.SetRunnerDoors(runnerDoors(w.agents.Root, agy, paths, sup))
 	go sup.Run(ctx)
 	return jobWiring{mgr: jobMgr, off: jobsOff, team: team}
+}
+
+// docPlaces is where the thread page's reader finds what sessions write
+// outside their repo (api/sessiondocroots.go). An open session keeps one
+// state file per conversation, a walled one a single file in its own folder.
+func docPlaces(paths runner.Paths) api.DocPlaces {
+	home, _ := os.UserHomeDir()
+	return api.DocPlaces{
+		Home: home, ClaudeTmp: fmt.Sprintf("/tmp/claude-%d", os.Getuid()),
+		States: func(sess store.RunnerSession) []string {
+			files := []string{paths.WalledStateFile(sess.ID), paths.StateFile(sess.ConversationID()), paths.StateFile(sess.ID)}
+			for _, left := range sess.Left {
+				files = append(files, paths.StateFile(left.ID))
+			}
+			return files
+		},
+		Walled: func(sessionID string) bool {
+			_, err := os.Stat(paths.WalledStateFile(sessionID))
+			return err == nil
+		},
+	}
 }
 
 func findRunnerBinaries() (claude, agy string) {

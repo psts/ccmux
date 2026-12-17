@@ -216,7 +216,7 @@
     return step || "working…";
   }
 
-  const api = { rel, threadRoots, busMessage, outcome, step, summarize, blocks, liveStep, liveLine, workOut };
+  const api = { rel, threadRoots, busMessage, pathOf, family, outcome, step, summarize, blocks, liveStep, liveLine, workOut };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadWork = api;
 })(typeof window !== "undefined" ? window : this);

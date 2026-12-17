@@ -62,7 +62,8 @@
   }
 
   // create wires the page. d: {doc, media (a MediaQueryList or null),
-  // history, viewOpen(), toList(), swipe (drawerswipe.js or null)}.
+  // history, viewOpen(), toList(), over() (closes what lies over the view, true
+  // when something did), swipe (drawerswipe.js or null)}.
   function create(d) {
     const $ = (id) => d.doc.getElementById(id);
     const st = { screen: screen(d.viewOpen()), key: null, sheet: false };
@@ -89,6 +90,7 @@
 
     function back() {
       closeSheet();
+      if (d.over && d.over()) return;
       const depth = (d.history.state && d.history.state.view) || 0;
       if (depth && d.history.go) d.history.go(-depth);
       else d.toList();

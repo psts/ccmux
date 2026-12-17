@@ -165,7 +165,19 @@
     doc: document, history, location, swipe: window.ccmuxDrawerSwipe || null,
     media: window.matchMedia ? window.matchMedia("(max-width: 900px)") : null,
     viewOpen: () => S.sel.kind !== "none" || Tasks.isOpen() || Todo.isOpen(),
-    toList: () => select({ kind: "none" }),
+    toList: () => select({ kind: "none" }), over: () => Reader.over(),
+  });
+
+  // The markdown files a session writes for the person: a card under the
+  // turn that made one (threaddoccards.js), and the reader beside the
+  // conversation that a card or a link opens (threaddocctl.js).
+  const readDoc = (path) => call("GET", `/v1/sessions/${encodeURIComponent(S.sel.id)}/document?path=${encodeURIComponent(path)}`);
+  const DocCards = window.ccmuxThreadDocCards.create({ read: readDoc, changed: () => hold(drawStream), now: () => Date.now() });
+  const Reader = window.ccmuxThreadDocCtl.create({
+    doc: document, page: $("page"), panel: $("doc"), main: $("main"), read: readDoc, hold, learn: DocCards.learn,
+    session: () => (S.sel.kind === "session" ? S.sel.id : ""), changed: () => schedule(), ago: (ms) => Model.ago(ms, Date.now()),
+    avail: () => (window.innerWidth || 1440) - ($("side").offsetWidth || 0), // a phone's list is as wide as the window
+    history, entry: () => Phone.entry(true), storage, later: (fn, ms) => setTimeout(fn, ms),
   });
 
   // The Git tab (threadcommits.js): what the picked session's repo
@@ -297,6 +309,8 @@
   // pick puts sel on screen: select, minus closing the task queue and the
   // to-do list.
   function pick(sel, push = true) {
+    Reader.left(); // its file was the last session's
+    DocCards.reset();
     Past.reset();
     keepDraft(S.sel, sel);
     S.sel = sel;
@@ -436,6 +450,7 @@
     drawDetail();
     drawComposer();
     Live.draw();
+    Reader.watch(S.stream.turns, !!S.stream.busy);
     Phone.sync(R.threadHref(S.sel));
   }
 
@@ -702,7 +717,7 @@
       retry: retryPending,
       drop: dropPending,
       edit: S.sel.kind === "session" && !Past.on() ? (b) => Edit.edit(S.sel.id, b, agent) : null,
-      showEarlier,
+      showEarlier, openDoc: S.sel.kind === "session" ? Reader.open : null,
       step: Past.on() ? "" : Work.liveStep(S.stream.todos, isAgy), // what an Antigravity turn says it is on
     };
   };
@@ -768,7 +783,9 @@
   // left come only once it is known to be read whole.
   function saidBlocks(past, drawnKey) {
     const ws = workspace();
-    const toBlocks = (turns) => Work.blocks(turns, roots(), ws ? Model.repoName(ws) : "");
+    const dirs = roots();
+    const withDocs = (live) => (turns) => DocCards.blocks(turns, { dirs, live, open: Reader.path(), toBlocks: (round) => Work.blocks(round, dirs, ws ? Model.repoName(ws) : "") });
+    const toBlocks = withDocs(false);
     if (past) {
       const placed = Win.place(S.win, drawnKey, past);
       S.win = placed.win;
@@ -778,7 +795,7 @@
     const more = OlderView.more(S.stream);
     const known = S.stream.turns.length || S.stream.boot; // before its snapshot a conversation's length is not known
     const head = more ? [more] : !known ? [] : earlierBlocks(toBlocks);
-    return head.concat(toBlocks(S.stream.turns), Pending.blocks(settlePending(), R.threadHref(S.sel)));
+    return head.concat(withDocs(!!S.stream.busy)(S.stream.turns), Pending.blocks(settlePending(), R.threadHref(S.sel)));
   }
 
   // showEarlier draws more of a long conversation above what is on screen:
@@ -794,21 +811,28 @@
   }
 
   // keepPlace draws what change puts above what is on screen and keeps the
-  // reader where they were: the first block they see stays where it was.
+  // reader where they were (hold).
+  function keepPlace(change) {
+    hold(() => {
+      change();
+      S.jump = false;
+      drawStream();
+    });
+  }
+
+  // hold runs change, which moves things above or beside what is on screen,
+  // and puts the reader back: the first block they see stays where it was.
   // The browser's own scroll anchoring moves things too while blocks off
   // screen are still guessed at (content-visibility), so the block is
   // measured, not the conversation's height; with no block to measure, the
   // end stays as far below. A reader at the end stays at the end.
-  function keepPlace(change) {
+  function hold(change) {
     const box = $("stream");
     const below = box.scrollHeight - box.scrollTop;
     const mark = topBlock(box);
     const was = mark && mark.getBoundingClientRect().top;
     change();
-    S.jump = false;
-    const pinned = Follow.pinned();
-    drawStream();
-    if (pinned) return;
+    if (Follow.pinned()) { Follow.pin(); return; }
     if (mark && mark.isConnected) box.scrollTop += mark.getBoundingClientRect().top - was;
     else box.scrollTop = box.scrollHeight - below;
     Follow.mark();
@@ -1421,8 +1445,19 @@
   function onKey(e) {
     if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
+    if (e.key === "Escape") closeReader(e);
+    if (Reader.covers()) return; // a digit would answer a card nobody sees
     if (e.metaKey || e.ctrlKey || e.altKey || editable(e.target)) return; // a digit typed into the composer is a digit
     if ("1234".includes(e.key) && View.pressKey($("cards"), e.key)) e.preventDefault();
+  }
+
+  // closeReader is Escape on an open document, after everything that lies
+  // over the page or takes the key itself.
+  function closeReader(e) {
+    if (e.defaultPrevented || e.isComposing || $("clean-ask").open || Phone.sheetOpen() || (e.target && e.target.tagName === "SELECT")) return;
+    const more = $("more");
+    if (more.open && !Phone.inSheet()) more.open = false;
+    else Reader.escape();
   }
 
   // offered is the next message Claude Code predicts for the session on
@@ -1514,7 +1549,11 @@
     Follow.wire();
     document.addEventListener("keydown", onKey);
     document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); if (document.visibilityState === "hidden") Keys.hidden(); });
-    window.addEventListener("popstate", () => select(R.parseThread(location.search), false));
+    window.addEventListener("popstate", () => {
+      const sel = R.parseThread(location.search);
+      if (!Reader.popped(history.state, R.threadHref(sel) === R.threadHref(S.sel))) select(sel, false);
+    });
+    window.addEventListener("resize", Reader.resized);
     // A notification tap that lands on this page names where to go.
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });
     S.user = await identity();
@@ -1530,6 +1569,7 @@
     setInterval(loadLists, 20000);
     setInterval(() => drawGauge(session()), 15000);
     setInterval(drawMerge, 1000); // a running merge counts its seconds
+    setInterval(Reader.tick, 15000); // "Updated 2 min ago"
     setInterval(Live.tick, 30000); // background tasks count their minutes
   }
 

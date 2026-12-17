@@ -155,10 +155,12 @@ async function boot(opts = {}) {
     console, document: doc, fetch, URLSearchParams, URL: Object.assign(function (...a) { return new URL(...a); }, { createObjectURL: () => "blob:x", revokeObjectURL() {} }), Blob,
     location: { search: opts.search || "", protocol: "http:", host: "d", href: opts.phone ? "/threads.html" + (opts.search || "") : "" },
     history: {
-      state: null,
+      state: opts.state || null,
       pushState(state, _t, url) { this.state = state; book.pushed.push(url); },
       replaceState(state, _t, url) { this.state = state; (book.replaced ||= []).push(url); },
       go(n) { book.wentBack = n; },
+      // Back to what was there before the last push, as the document reader uses it.
+      back() { this.state = null; if (book.winpopstate) book.winpopstate(); },
     },
     localStorage: opts.storage || { getItem: () => "stored-name" }, navigator: opts.push ? pushBrowser(book).navigator : {},
     WebSocket: function (url) { const s = { url: String(url), readyState: 1, sent: [], send: (x) => s.sent.push(JSON.parse(x)), close() { s.closed = true; } }; book.sockets.push(s); return s; },
@@ -3291,4 +3293,187 @@ test("Restart on the row of a session that waits for a key asks first, and an id
   assert.deepEqual([asked.length, sent()], [1, []]);
   await restart(plainThread.title);
   assert.deepEqual([asked.length, sent()], [1, [`/v1/sessions/${plainThread.id}/restart`]]);
+});
+
+// --- the document reader (threaddocctl.js) ---
+
+const PAD = "/tmp/claude-1000/-p-app/lead1/scratchpad";
+const docTurn = (path, say) => [
+  { info: { id: "u1", role: "user" }, parts: [{ id: "u1.0", type: "text", text: "write it" }] },
+  { info: { id: "a1", role: "assistant" }, parts: [
+    { id: "a1.0", type: "tool", tool: "Write", callID: "c1", state: { status: "completed", input: { file_path: path }, diff: { path, added: 1, removed: 0, hunks: [{ oldStart: 0, lines: [] }] }, output: "" } },
+    { id: "a1.1", type: "text", text: say || `Read [the plan](${path}) and [the code](/p/app/x.go).` },
+  ] },
+];
+// docPage is the lead's conversation with one document; files is what the
+// daemon has by path, changed by a case as it goes.
+async function docPage(over = {}) {
+  const files = over.files || { [PAD + "/plan.md"]: "# The plan\n\nFirst. See [more](sub/more.md).", [PAD + "/sub/more.md"]: "# More" };
+  const asked = [];
+  const p = await boot({
+    sessions: [lead], search: "?s=lead1", phone: over.phone, globals: over.width ? { innerWidth: over.width } : {}, storage: over.storage, state: over.state,
+    routes: [[/^GET \/v1\/sessions\/lead1\/document/, () => {
+      const path = new URLSearchParams(p0().url.split("?")[1]).get("path");
+      asked.push(path);
+      return files[path] === undefined ? { fail: 404, error: "This file is gone" } : { path, name: path.split("/").pop(), content: files[path], size: 5000, modifiedAt: Date.now() };
+    }]],
+  });
+  function p0() { return book.calls[book.calls.length - 1]; }
+  const book = p.book;
+  await p.frame(snapshot({ messages: docTurn(PAD + "/plan.md"), ...over.snap }));
+  await p.settle();
+  const doc = p.$("doc");
+  return { p, files, asked, doc, open: () => !doc.classList.contains("hidden"), words: () => doc.querySelector(".doc-body").textContent,
+    link: () => p.$("blocks").querySelector(".md-doc"), card: () => p.$("blocks").querySelector(".b-doc"),
+    press: async (el) => { el.click(); await p.settle(); await p.settle(); },
+    escape: async (more) => { p.doc.handlers.keydown({ key: "Escape", target: p.doc.body, preventDefault() {}, ...more }); await p.settle(); } };
+}
+
+test("a document the session wrote has a card under its turn, and its link opens it beside the chat", async () => {
+  const k = await docPage();
+  assert.match(k.card().textContent, /The plan.*Markdown · 5 KB · just now.*Open/);
+  assert.equal(k.p.$("blocks").querySelectorAll(".md-doc").length, 1, "the .go file is no button");
+  const other = k.p.$("blocks").querySelector(".md-path");
+  assert.deepEqual([other.textContent, other.title], ["the code", "/p/app/x.go"]);
+  k.p.$("input").value = "half a thought";
+  await k.press(k.link());
+  assert.ok(k.open() && k.p.$("page").classList.contains("doc-side"));
+  assert.equal(k.doc.querySelector(".doc-name").textContent, "plan.md");
+  assert.equal(k.doc.querySelector(".doc-when").textContent, "Updated just now");
+  assert.match(k.words(), /The plan.*First/);
+  assert.ok(k.card().classList.contains("on"));
+  assert.equal(k.p.$("input").value, "half a thought");
+  await k.press(k.doc.querySelector(".doc-close"));
+  assert.ok(!k.open() && !k.p.$("page").classList.contains("doc-side") && !k.card().classList.contains("on"));
+});
+
+test("a document's own link opens in the reader from its folder, and the back button returns", async () => {
+  const k = await docPage();
+  await k.press(k.card());
+  const back = k.doc.querySelector(".doc-back");
+  assert.ok(back.classList.contains("hidden"));
+  await k.press(k.doc.querySelector(".md-doc"));
+  assert.equal(k.asked.pop(), PAD + "/sub/more.md");
+  assert.equal(k.words(), "More");
+  assert.ok(!back.classList.contains("hidden"));
+  await k.press(back);
+  assert.match(k.words(), /First/);
+  assert.ok(back.classList.contains("hidden"));
+});
+
+test("the open file is read again when the session changed it, keeps its place, and a failed read keeps the old text", async () => {
+  const k = await docPage();
+  await k.press(k.card());
+  const body = k.doc.querySelector(".doc-body"), path = PAD + "/plan.md";
+  body.scrollTop = 120;
+  const edit = async (id) => {
+    const at = docTurn(path);
+    at[1].parts.push(...Array.from({ length: id }, (_, i) => ({ id: "e" + i, type: "tool", tool: "Edit", state: { status: "completed", input: { file_path: path }, diff: { added: 1, removed: 1, hunks: [{ oldStart: 3, lines: [] }] } } })));
+    await k.p.frame(snapshot({ messages: at }));
+    await k.p.settle(); await k.p.settle();
+  };
+  k.files[path] = "# The plan\n\nSecond.";
+  await edit(1);
+  assert.match(k.words(), /Second/);
+  assert.equal(body.scrollTop, 120);
+  delete k.files[path];
+  await edit(2);
+  assert.match(k.words(), /Second/);
+  assert.match(k.doc.querySelector(".doc-note").textContent, /Not read again: This file is gone\. This is the text from before\./);
+  const reads = k.asked.length;
+  await k.p.frame(snapshot({ messages: docTurn(path) }));
+  assert.ok(k.asked.length - reads <= 2, "a failed read is not asked for over and over");
+});
+
+test("a file that cannot be opened says why, and a link to none has no card", async () => {
+  const k = await docPage({ files: {} });
+  assert.equal(k.card(), null);
+  await k.press(k.link());
+  assert.equal(k.doc.querySelector(".doc-note").textContent, "This file is gone.");
+  assert.equal(k.words(), "");
+});
+
+test("Escape closes the reader last: a dialog, a menu and the key's own taker go first", async () => {
+  const k = await docPage();
+  await k.press(k.card());
+  await k.escape({ defaultPrevented: true });
+  await k.escape({ isComposing: true });
+  k.p.$("clean-ask").open = true;
+  await k.escape();
+  k.p.$("clean-ask").open = false;
+  k.p.$("more").open = true;
+  await k.escape();
+  assert.ok(k.open());
+  assert.equal(k.p.$("more").open, false);
+  await k.escape();
+  assert.ok(!k.open());
+});
+
+test("picking another session closes the reader", async () => {
+  const k = await docPage();
+  await k.press(k.card());
+  k.p.$("new-thread").click();
+  await k.p.settle();
+  assert.ok(!k.open());
+});
+
+test("on a phone, and in a narrow window, the file takes the screen and Back closes it and nothing else", async () => {
+  for (const over of [{ phone: true, width: 390 }, { width: 700 }]) {
+    const k = await docPage(over);
+    const sockets = k.p.book.sockets.length;
+    const close = [() => k.press(k.doc.querySelector(".doc-close")), () => k.escape(), async () => { k.p.$("side-toggle").click(); await k.p.settle(); }];
+    for (const how of over.phone ? close : close.slice(0, 2)) {
+      await k.press(k.card());
+      assert.ok(k.p.$("page").classList.contains("doc-full"));
+      assert.equal(k.p.$("main").inert, true);
+      await how();
+      assert.ok(!k.open());
+      assert.equal(k.p.$("main").inert, false);
+      assert.ok(k.card(), "the conversation is still drawn");
+    }
+    assert.equal(k.p.book.sockets.length, sockets, "and was not opened anew");
+    assert.equal(k.p.book.wentBack, undefined, "nor was the list gone back to");
+  }
+});
+
+test("a page reloaded with a file open opens the next one on the same history entry, so one Back closes it", async () => {
+  const k = await docPage({ phone: true, width: 390 });
+  await k.press(k.card());
+  const pushed = k.p.book.pushed.length;
+  k.p.book.winpopstate(); // Forward to the entry: nothing to do
+  await k.p.settle();
+  assert.ok(k.open());
+  assert.equal(k.p.book.pushed.length, pushed);
+  const r = await docPage({ phone: true, width: 390, state: { view: 1, doc: true } });
+  const before = r.p.book.pushed.length;
+  await r.press(r.card());
+  assert.equal(r.p.book.pushed.length, before);
+  await r.press(r.doc.querySelector(".doc-close"));
+  assert.ok(!r.open() && r.card());
+});
+
+test("a digit answers no card under a document that covers the page", async () => {
+  const k = await docPage({ width: 700, snap: { questions: [question] } });
+  await k.press(k.card());
+  const before = k.p.posts().length;
+  k.p.doc.handlers.keydown({ key: "1", target: k.p.doc.body, preventDefault() {} });
+  await k.p.settle();
+  assert.equal(k.p.posts().length, before);
+});
+
+test("the reader's width is dragged within what the chat needs, and kept in this browser", async () => {
+  const kept = new Map();
+  const storage = { getItem: (key) => kept.get(key) ?? null, setItem: (key, v) => kept.set(key, v), removeItem: (key) => kept.delete(key) };
+  const k = await docPage({ storage, width: 1440 });
+  await k.press(k.card());
+  assert.equal(k.doc.style.width, "720px");
+  k.doc.getBoundingClientRect = () => ({ right: 1440 });
+  const grip = k.doc.querySelector(".doc-grip");
+  const drag = (x) => { grip.onpointerdown({ preventDefault() {} }); grip.onpointermove({ clientX: x }); grip.onpointerup({ type: "pointerup", clientX: x }); };
+  drag(840);
+  assert.deepEqual([k.doc.style.width, kept.get("ccmux-doc-width")], ["600px", "600"]);
+  drag(10);
+  assert.equal(k.doc.style.width, "1020px", "the chat keeps 420");
+  grip.ondblclick();
+  assert.deepEqual([k.doc.style.width, kept.has("ccmux-doc-width")], ["720px", false]);
 });

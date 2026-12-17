@@ -148,8 +148,24 @@
 
   function claude(b, ctx) {
     const head = add(el("div", "who"), el("span", "", ctx.who), whenSaid(b.at));
-    const said = add(el("div", "said"), head, MD.render(document, el("div", "md"), b.text));
+    const said = add(el("div", "said"), head, MD.render(document, el("div", "md"), b.text, { open: ctx.openDoc }));
     return add(el("div", "b-claude"), el("span", "avatar"), said);
+  }
+
+  // docCard is a document written for the person, under its turn
+  // (threaddoccards.js): a press opens it beside the conversation. b.on is
+  // the one open there now.
+  const page = '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6v18h12V7z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></svg>';
+  const docLine = (b, ctx) => `Markdown · ${b.size} · ${Model.ago(b.at, ctx.now)}`;
+
+  function docCard(b, ctx) {
+    const box = el("button", "b-doc" + (b.on ? " on" : ""));
+    box.type = "button";
+    box.title = b.path;
+    box.onclick = () => ctx.openDoc && ctx.openDoc(b.path);
+    const icon = el("span", "doc-icon");
+    icon.innerHTML = page; // a fixed icon, no data in it
+    return add(box, icon, add(el("span", "doc-what"), el("span", "doc-name", b.title), el("span", "doc-when", docLine(b, ctx))), el("span", "doc-open", b.on ? "Open now" : "Open"));
   }
 
   // note is a line beside the conversation. One Claude Code wrote into the
@@ -213,13 +229,14 @@
     return add(line, button);
   }
 
-  const draw = { user, claude, work, note, shell, bus, divider, live, more, error: (b) => el("div", "b-error", b.text) };
+  const draw = { user, claude, work, note, shell, bus, divider, live, more, doc: docCard, error: (b) => el("div", "b-error", b.text) };
 
   // block draws one block; sig is all of it that the drawing depends on, so
   // the page redraws a block only when its sig changed.
   const block = (b, ctx) => { const e = draw[b.kind](b, ctx); e.dataset.block = b.id; return e; };
 
   function sig(b, ctx) {
+    if (b.kind === "doc") return JSON.stringify([b, docLine(b, ctx)]);
     if (b.kind !== "work") return JSON.stringify(b);
     const open = ctx.isOpen(b.id);
     const steps = open ? b.steps.map((s) => [s.status, s.note, s.what, ((s.part.state || {}).output || "").length]) : b.steps.length;
