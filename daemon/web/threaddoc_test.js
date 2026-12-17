@@ -46,6 +46,17 @@ test("a repo's file gets a card when it is new and the same turn's reply links i
   assert.deepEqual([Doc.documents(first, ["/p/app"]), Doc.documents(later, ["/p/app"])], [[], []], "linked by a later turn's reply");
 });
 
+test("the shapes both runners really send: Antigravity's write_file, Claude's Write of a new file", () => {
+  const agy = (input, diff) => ({ type: "tool", id: "g" + ++n, tool: "write_file", state: { status: "completed", input: { Content: "x", Path: "/p/app/reports/a.md", ...input }, output: "{}", title: "a.md", diff } });
+  const made = agy({ Overwrite: true }, { path: "/p/app/reports/a.md", added: 88, removed: 0, hunks: [{ oldStart: 0, newStart: 1, lines: ["+x"] }] });
+  const more = agy({ Append: true }, { path: "/p/app/reports/a.md", added: 90, removed: 88, hunks: [{ oldStart: 1, newStart: 1, lines: ["-x", "+x"] }] });
+  const reply = said("See [a](file:///p/app/reports/a.md).");
+  assert.deepEqual(paths(made, reply), ["/p/app/reports/a.md"]);
+  assert.deepEqual(paths(more, reply), [], "added to a file that was there");
+  const claudeNew = { path: "/p/app/reports/a.md", added: 2, removed: 0, hunks: [{ oldStart: 0, newStart: 1, lines: ["+one", "+two"] }] };
+  assert.deepEqual(paths(wrote("/p/app/reports/a.md", { diff: claudeNew, output: "File created successfully at: /p/app/reports/a.md" }), reply), ["/p/app/reports/a.md"]);
+});
+
 test("one card per file and turn, with every change it was read after", () => {
   const docs = Doc.documents([user("go"), claude(wrote(PAD + "/a.md", { id: "1" }), wrote(PAD + "/b.md", { id: "2" })), claude(wrote(PAD + "/a.md", { id: "3", tool: "Edit", diff: OLD }))], []);
   assert.deepEqual(docs, [{ id: "1", path: PAD + "/a.md", writes: ["1", "3"] }, { id: "2", path: PAD + "/b.md", writes: ["2"] }]);
