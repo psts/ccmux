@@ -51,7 +51,7 @@
 
     const drag = dragging(st, d, setOrder);
     const side = {
-      folded, canFold, toggle, alert: (g) => P.alert(g, d.taskAlerts(g)), note: () => st.note,
+      folded, canFold, toggle, alert: (g) => P.alert(g, d.taskAlerts(g), d.taskActive ? d.taskActive(g) : 0), note: () => st.note,
       allHref: alone ? d.threadsPath : "",
       canDrag: (g) => !!g.id && !alone && st.order.length > 1 && fine(), ...drag.handlers,
     };

@@ -77,4 +77,8 @@ test("a folded group's alert: waiting beats done, threads and needy tasks count"
   assert.deepEqual(P.alert(withAgents([{ session: { id: "a" }, state: "waiting" }])), { cls: "waiting", count: 1, text: "1 needs you" }, "an agent session that needs you beats a finished repo");
   assert.deepEqual(P.alert(withAgents([{ session: { id: "a" }, state: "done" }])), { cls: "done", count: 2, text: "2 done, not seen" });
   assert.deepEqual(P.alert(withAgents([{ state: "waiting" }])), { cls: "done", count: 1, text: "1 done, not seen" }, "an agent in a terminal does not pulse, so it does not count");
+  assert.deepEqual(P.alert(g("d", "DASHA", [repo("idle")]), 0, 2), { cls: "working", count: 2, text: "2 tasks working" }, "active tasks show working when nothing waits or finished");
+  assert.deepEqual(P.alert(g("d", "DASHA", [repo("idle")]), 0, 1), { cls: "working", count: 1, text: "1 task working" });
+  assert.deepEqual(P.alert(g("d", "DASHA", [repo("done")]), 0, 2), { cls: "done", count: 1, text: "1 done, not seen" }, "done still beats working");
+  assert.deepEqual(P.alert(g("d", "DASHA", [repo("idle")]), 1, 2), { cls: "waiting", count: 1, text: "1 needs you" }, "waiting still beats working");
 });

@@ -141,6 +141,22 @@ a:hover { color: var(--blue-d); }
    menu whatever a pill says. The rest of its git state is in the Git tab. */
 .row-top.cols { display: grid; grid-template-columns: minmax(0, 1fr) 22px 38px; }
 .row-top.cols .sync { grid-column: 2; justify-self: end; }
+/* When a repo has an active task pill, reserve a column between its name and
+   the sync arrows so the name truncates with ellipsis and never sits behind
+   the pill; the pill itself is a sibling button in .repo's grid. */
+.repo.has-task .row-top.cols { grid-template-columns: minmax(0, 1fr) 52px 22px 38px; }
+.repo.has-task.has-task-more .row-top.cols { grid-template-columns: minmax(0, 1fr) 70px 22px 38px; }
+.repo.has-task .row-top.cols .sync { grid-column: 3; }
+.repo > .side-repo-task { grid-area: 1 / 1; align-self: center; justify-self: end; position: relative; margin-right: 72px; }
+.side-repo-task { display: inline-flex; align-items: center; gap: 3px; height: 19px; max-width: 54px; padding: 0 5px; border-radius: 999px; font-family: var(--mono); font-size: 10px; font-weight: 600; line-height: 1; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; color: var(--green-d); background: var(--green-bg); border: 1px solid var(--green-line); }
+.repo.has-task-more .side-repo-task { max-width: 72px; }
+.side-repo-task:hover { filter: brightness(.95); }
+:root[data-theme="dark"] .side-repo-task:hover { filter: brightness(1.12); }
+.side-repo-task:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.side-repo-task .st-spin { width: 9px; height: 9px; border-width: 1.5px; }
+.side-repo-task.needs { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-line); }
+.side-repo-task.needs:focus-visible { outline-color: var(--wait); }
+.srt-id { overflow: hidden; text-overflow: ellipsis; }
 .sync { display: flex; gap: 1px; font-size: 12px; font-weight: 700; line-height: 1; cursor: default; }
 .sync .up { color: var(--blue-d); }
 .sync .down { color: var(--amber); }
@@ -161,18 +177,37 @@ a:hover { color: var(--blue-d); }
 /* A group's Tasks row and, under a repo, the tasks it has a part in
    (threadview.js). The queue itself is tasks.css; while it is open it takes
    the conversation's place (#page.tasks-mode). */
-.side-tasks, .side-task { display: flex; gap: 10px; align-items: center; width: 100%; text-align: left; padding: 5px 8px; border-radius: 8px; border: 0; background: transparent; }
+.side-tasks, .side-task { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 5px 8px; border-radius: 8px; border: 0; background: transparent; }
 .side-task { gap: 8px; padding: 3px 8px 3px 22px; }
 .side-tasks:hover, .side-task:hover { background: var(--hover); }
 .side-tasks.on, .side-task.on { box-shadow: 0 1px 2px var(--lift); }
-.st-icon { width: 8px; flex: none; font-size: 12px; line-height: 20px; color: var(--muted); }
+.side-tasks.is-working { background: color-mix(in srgb, var(--green-bg) 70%, transparent); }
+.side-tasks.is-working:hover { background: var(--green-bg); }
+.side-tasks.is-working .st-name { color: var(--fg); font-weight: 600; }
+.side-tasks.att-waiting { background: rgba(180, 83, 9, .10); }
+.side-tasks.att-waiting .st-name { color: var(--wait); font-weight: 600; }
+@media (prefers-reduced-motion: no-preference) {
+  .side-tasks.att-waiting { animation: row-pulse-wait 1.6s ease-in-out infinite; }
+}
+.st-icon { width: 11px; flex: none; font-size: 12px; line-height: 20px; text-align: center; color: var(--muted); }
+.st-spin { width: 11px; height: 11px; flex: none; display: inline-block; border-radius: 50%; border: 1.75px solid color-mix(in srgb, var(--run) 25%, transparent); border-top-color: var(--run); }
+@media (prefers-reduced-motion: no-preference) {
+  .st-spin { animation: st-spin .9s linear infinite; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .st-spin { border: 0; background: var(--run); width: 7px; height: 7px; margin: 2px; }
+  .side-repo-task .st-spin, .group-head.att-working .st-spin { width: 6px; height: 6px; margin: 1.5px; }
+}
+@keyframes st-spin { to { transform: rotate(360deg); } }
+.st-live { flex: none; font-size: 11px; font-weight: 600; line-height: 17px; padding: 0 7px; border-radius: 999px; color: var(--green-d); background: var(--green-bg); border: 1px solid var(--green-line); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .st-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--run); }
 .side-task.alert .st-dot { background: var(--wait); }
 #tree .row.thread.task-alert .dot { background: var(--wait); }
 .st-id { flex: none; font-family: var(--mono); font-size: 11px; line-height: 19px; color: var(--muted); }
 .st-name { flex: 1; min-width: 0; font-size: 13px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.side-tasks .st-name { flex: 1 0 auto; }
 .side-task .st-name { font-size: 12.5px; font-weight: 400; color: var(--fg2); }
-.st-sub { flex: none; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.st-sub { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .st-alert { flex: none; background: var(--amber); color: var(--on-accent); border-radius: 8px; font-size: 10px; font-weight: 700; padding: 0 6px; line-height: 16px; }
 #page.tasks-mode #stream, #page.tasks-mode #goal, #page.tasks-mode #detail { display: none !important; }
 #main > #tasks { padding: 16px 24px 32px; }
@@ -853,10 +888,11 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .group-fold[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .group-sum { flex: none; font-size: 11.5px; color: var(--muted); white-space: nowrap; margin: 0 6px 0 4px; }
 .group-head[draggable="true"] { cursor: grab; }
-.group-head.att-waiting, .group-head.att-done { border-radius: 8px; padding: 2px 0; }
+.group-head.att-waiting, .group-head.att-done, .group-head.att-working { border-radius: 8px; padding: 2px 0; }
 .group-head.att-waiting { background: rgba(180, 83, 9, .10); }
 .group-head.att-waiting .group-name { color: var(--wait); }
 .group-head.att-done { background: rgba(21, 128, 61, .10); }
+.group-head.att-working { background: color-mix(in srgb, var(--green-bg) 65%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   .group-head.att-waiting { animation: row-pulse-wait 1.6s ease-in-out infinite; }
   .group-head.att-done { animation: row-pulse-done 1.6s ease-in-out infinite; }
@@ -864,6 +900,8 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .group-count { flex: none; min-width: 18px; padding: 0 6px; margin: 0 4px 0 0; border-radius: 9px; font-size: 11px; font-weight: 600; text-align: center; color: var(--on-accent); background: var(--muted); }
 .group-head.att-waiting .group-count { background: var(--wait); }
 .group-head.att-done .group-count { background: var(--run); }
+.group-head.att-working .group-count { display: inline-flex; align-items: center; gap: 4px; color: var(--green-d); background: var(--green-bg); border: 1px solid var(--green-line); }
+.group-head.att-working .group-count .st-spin { width: 9px; height: 9px; border-width: 1.5px; }
 .group.drop-before { box-shadow: 0 -3px 0 var(--blue); }
 .group.drop-after { box-shadow: 0 3px 0 var(--blue); }
 .side-note { font-size: 12px; color: var(--red); background: var(--red-bg); border: 1px solid var(--red-line); border-radius: 8px; padding: 6px 8px; }

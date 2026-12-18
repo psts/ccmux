@@ -81,15 +81,26 @@
   // "2 waiting" with nothing at work while the checks run.
   function summary(counts) {
     const c = counts || {};
-    const parts = [];
+    const running = c.running || 0;
     const merging = (c.ready_to_merge || 0) + (c.merging || 0);
-    if (c.running) parts.push(`${c.running} running`);
+    const waiting = c.waiting || 0;
+    const done = c.done || 0;
+    const parts = [];
+    if (running) parts.push(`${running} running`);
     if (merging) parts.push(`${merging} merging`);
-    if (c.waiting) parts.push(`${c.waiting} waiting`);
-    if (c.done) parts.push(`${c.done} done`);
+    if (waiting) parts.push(`${waiting} waiting`);
+    if (done) parts.push(`${done} done`);
     // merge_stuck: built ones whose merge waits on a repo's folder long
     // enough to ask a person (the daemon counts them).
-    return { text: parts.join(" · "), alert: (c.needs_you || 0) + (c.merge_failed || 0) + (c.merge_stuck || 0) };
+    return {
+      text: parts.join(" · "),
+      alert: (c.needs_you || 0) + (c.merge_failed || 0) + (c.merge_stuck || 0),
+      running,
+      merging,
+      active: running + merging,
+      waiting,
+      done,
+    };
   }
 
   // waitsOn says what a task waits for: nothing, the tasks it starts after
@@ -184,6 +195,25 @@
     return t.status === "needs_you" || t.status === "merge_failed" || !!(t.block && t.block.needsPerson);
   }
 
+  // activeRepoTask picks the compact pill a repo's 1-line sidebar row shows:
+  // a spinning green pill when the repo has an actively building or merging
+  // task (merging prioritized over running/ready_to_merge), else an amber
+  // pill when a task needs a person. Queued/planning-only tasks return null.
+  const SPIN_RANK = { merging: 0, running: 1, ready_to_merge: 2 };
+  function activeRepoTask(tasks) {
+    const list = tasks || [];
+    const spinning = list.filter((t) => SPIN_RANK[t.status] !== undefined && !needsPerson(t))
+      .sort((a, b) => SPIN_RANK[a.status] - SPIN_RANK[b.status]);
+    if (spinning.length) {
+      return { task: spinning[0], count: spinning.length, extra: spinning.length - 1, spinning: true, needsPerson: false };
+    }
+    const needy = list.filter(needsPerson);
+    if (needy.length) {
+      return { task: needy[0], count: needy.length, extra: needy.length - 1, spinning: false, needsPerson: true };
+    }
+    return null;
+  }
+
   // blockText says what holds a built task's merge once that asks a person,
   // "" before. when(ms) writes a time the way the page does.
   function blockText(t, when) {
@@ -270,7 +300,7 @@
 
   const api = {
     sections, repos, summary, waitsOn, moveLabel, partWord, builtWith, slotChoices, priorityChoices,
-    repoTasks, builderTasks, statusWord, needsPerson, blockText, buttons, forYou, preview, reportHtml, SECTIONS,
+    repoTasks, activeRepoTask, builderTasks, statusWord, needsPerson, blockText, buttons, forYou, preview, reportHtml, SECTIONS,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxTaskList = api;

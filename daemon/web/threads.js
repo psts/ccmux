@@ -42,7 +42,9 @@
   // (Move up/down, Open alone) lead the group's right-click menu.
   const Side = window.ccmuxThreadSideCtl.create({
     call, user: () => S.user, changed: () => { if (S.listed) schedule(); }, tree: () => $("tree"),
-    taskAlerts: (g) => (g.id ? Tasks.sidebar.taskSum(g).alert || 0 : 0), threadsPath: R.THREADS,
+    taskAlerts: (g) => (g.id ? Tasks.sidebar.taskSum(g).alert || 0 : 0),
+    taskActive: (g) => (g.id ? Tasks.sidebar.taskSum(g).active || 0 : 0),
+    threadsPath: R.THREADS,
   });
   // The sidebar's "+" (threadnewrepo.js) adds a repo, in a group it picks
   // or makes; a repo's "Move to group ›" and a group's "Add a repo here…"

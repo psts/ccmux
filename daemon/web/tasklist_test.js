@@ -31,9 +31,11 @@ test("a repo filter keeps the features with a part in that repo", () => {
 
 test("the summary counts running, merging, waiting and done, and alerts on what needs a person", () => {
   assert.deepStrictEqual(L.summary({ running: 1, waiting: 2, done: 4, needs_you: 1, merge_failed: 1, ready_to_merge: 2, merging: 1 }),
-    { text: "1 running · 3 merging · 2 waiting · 4 done", alert: 2 });
-  assert.deepStrictEqual(L.summary({ waiting: 2, merging: 1 }), { text: "1 merging · 2 waiting", alert: 0 });
-  assert.deepStrictEqual(L.summary(undefined), { text: "", alert: 0 });
+    { text: "1 running · 3 merging · 2 waiting · 4 done", alert: 2, running: 1, merging: 3, active: 4, waiting: 2, done: 4 });
+  assert.deepStrictEqual(L.summary({ waiting: 2, merging: 1 }),
+    { text: "1 merging · 2 waiting", alert: 0, running: 0, merging: 1, active: 1, waiting: 2, done: 0 });
+  assert.deepStrictEqual(L.summary(undefined),
+    { text: "", alert: 0, running: 0, merging: 0, active: 0, waiting: 0, done: 0 });
 });
 
 test("waitsOn names the task it waits for and flags a dead one", () => {
@@ -227,7 +229,22 @@ test("a young block neither asks nor shows; other folder blocks say which", () =
 });
 
 test("the sidebar alert counts the merges stuck long enough to ask a person", () => {
-  assert.deepStrictEqual(L.summary({ ready_to_merge: 1, merge_stuck: 1 }), { text: "1 merging", alert: 1 });
+  assert.deepStrictEqual(L.summary({ ready_to_merge: 1, merge_stuck: 1 }),
+    { text: "1 merging", alert: 1, running: 0, merging: 1, active: 1, waiting: 0, done: 0 });
+});
+
+test("activeRepoTask picks a spinning task first (merging over running), else a needy one, else null", () => {
+  assert.strictEqual(L.activeRepoTask([]), null);
+  assert.strictEqual(L.activeRepoTask([{ id: 1, status: "waiting" }, { id: 2, status: "planning" }]), null);
+  const runAndMerge = L.activeRepoTask([{ id: 10, status: "running" }, { id: 11, status: "merging" }, { id: 12, status: "waiting" }]);
+  assert.deepStrictEqual({ id: runAndMerge.task.id, count: runAndMerge.count, extra: runAndMerge.extra, spinning: runAndMerge.spinning, needsPerson: runAndMerge.needsPerson },
+    { id: 11, count: 2, extra: 1, spinning: true, needsPerson: false });
+  const needyOnly = L.activeRepoTask([{ id: 20, status: "needs_you" }, { id: 21, status: "waiting" }]);
+  assert.deepStrictEqual({ id: needyOnly.task.id, count: needyOnly.count, extra: needyOnly.extra, spinning: needyOnly.spinning, needsPerson: needyOnly.needsPerson },
+    { id: 20, count: 1, extra: 0, spinning: false, needsPerson: true });
+  const stuckMerge = L.activeRepoTask([{ id: 30, status: "ready_to_merge", block: { kind: "lock", needsPerson: true } }]);
+  assert.strictEqual(stuckMerge.spinning, false, "a merge stuck waiting on a person shows amber, not a green spinner");
+  assert.strictEqual(stuckMerge.needsPerson, true);
 });
 
 test("a repo's task is matched to its builder's session only by the repo's own part", () => {

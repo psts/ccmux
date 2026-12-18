@@ -7,6 +7,7 @@
   const MD = window.ccmuxThreadMD;
   const Model = window.ccmuxThreadModel;
   const Work = window.ccmuxThreadWork;
+  const L = window.ccmuxTaskList;
 
   const el = (tag, cls, text) => {
     const e = document.createElement(tag);
@@ -323,19 +324,54 @@
     return more;
   }
 
+  // spinEl is the green spinning ring shown while tasks are building or merging.
+  function spinEl() {
+    const s = el("span", "st-spin");
+    s.setAttribute("aria-hidden", "true");
+    return s;
+  }
+
   // tasksRow is a group's Tasks entry, on one line: its queue's counts on
   // the right, the number that needs a person highlighted (ctx.tasks,
-  // threadtasks.js). Its classes are
-  // its own, not a repo row's, so nothing that walks the repos finds it.
+  // threadtasks.js). When tasks are actively building or merging, the static
+  // icon becomes a green spinner and the active count is a green pill.
   function tasksRow(g, ctx) {
     const T = ctx.tasks;
     const s = T.taskSum(g);
-    const row = el("button", "side-tasks" + (T.tasksOn(g) ? " on" : ""));
+    const working = s.active > 0;
+    const row = el("button", "side-tasks" + (T.tasksOn(g) ? " on" : "") + (working ? " is-working" : "") + (s.alert ? " att-waiting" : ""));
     row.type = "button";
     row.title = "The group's task queue";
     row.onclick = () => T.openGroup(g);
-    return add(row, el("span", "st-icon", "☰"), el("span", "st-name", "Tasks"), el("span", "st-sub", s.text || (s.alert ? "needs you" : "nothing queued")),
-      s.alert ? el("span", "st-alert", String(s.alert)) : null);
+    const icon = working ? spinEl() : el("span", "st-icon", "☰");
+    if (!working) {
+      return add(row, icon, el("span", "st-name", "Tasks"), el("span", "st-sub", s.text || (s.alert ? "needs you" : "nothing queued")),
+        s.alert ? el("span", "st-alert", String(s.alert)) : null);
+    }
+    const liveText = s.running && s.merging ? `${s.active} working` : s.running ? `${s.running} running` : `${s.merging} merging`;
+    const restText = s.waiting ? `+${s.waiting}` : s.done ? `${s.done} done` : "";
+    return add(row, icon, el("span", "st-name", "Tasks"), el("span", "st-live", liveText),
+      restText ? el("span", "st-sub", restText) : null, s.alert ? el("span", "st-alert", String(s.alert)) : null);
+  }
+
+  // repoTaskPill is a compact 1-line pill on a repo's row when the repo has
+  // an active (running/merging) or needs-person task. Sits as a sibling of
+  // .row in .repo's grid (like todoBadge) so HTML stays valid and clicking
+  // the pill opens the task directly without firing the repo row click.
+  function repoTaskPill(r, ctx, g) {
+    const T = ctx.tasks;
+    if (!T || !g || !L) return null;
+    const info = L.activeRepoTask(T.repoTasks(g, r));
+    if (!info) return null;
+    const t = info.task;
+    const b = el("button", "side-repo-task" + (info.needsPerson ? " needs" : ""));
+    b.type = "button";
+    const status = L.statusWord(t.status);
+    b.title = `${status} #${t.id}: ${t.title || ""}`.trim();
+    b.setAttribute("aria-label", `${r.name} task ${b.title}`);
+    b.onclick = (e) => { if (e && e.stopPropagation) e.stopPropagation(); T.pickTask(g, r, t); };
+    const label = `#${t.id}` + (info.extra > 0 ? ` +${info.extra}` : "");
+    return { el: add(b, info.spinning ? spinEl() : null, el("span", "srt-id", label)), extra: info.extra };
   }
 
   // todoBadge is a repo's to-do list in the sidebar (ctx.todos,
@@ -373,9 +409,11 @@
   }
 
   // repoEl is strictly 1 row per repo: rolled-up state dot on the left,
-  // repo name, sync arrows, right-click menu button (phone), and to-do pill.
+  // repo name, optional active task pill, sync arrows, right-click menu
+  // button (phone), and to-do pill.
   function repoEl(r, ctx, g) {
-    const box = el("div", "repo");
+    const pill = repoTaskPill(r, ctx, g);
+    const box = el("div", "repo" + (pill ? " has-task" + (pill.extra > 0 ? " has-task-more" : "") : ""));
     const row = el("button", "row" + (ctx.inRepo(r) ? " on" : "") + attClass(r.state));
     row.type = "button";
     const statusText = r.alert && r.alert.task ? "task needs you" : Model.stateLabel(r.state).toLowerCase();
@@ -383,6 +421,7 @@
     row.onclick = () => ctx.pickRepo(r, g);
     const top = add(el("span", "row-top cols"), el("span", "row-name", r.name), syncMark(r.sync));
     add(box, add(row, el("span", "dot " + r.state), add(el("span", "row-body"), top)), withMenu(row, "repo", r, ctx));
+    if (pill) add(box, pill.el);
     const todo = todoBadge(r, ctx);
     if (todo) add(box, todo);
     return box;
@@ -439,8 +478,13 @@
     const alert = S.folded(g) ? S.alert(g) : null;
     if (alert && alert.cls) headEl.classList.add("att-" + alert.cls);
     if (S.canDrag(g)) dragHandle(headEl, g, S);
-    const count = alert && alert.count ? el("span", "group-count", String(alert.count)) : null;
-    if (count) count.title = alert.text;
+    let count = null;
+    if (alert && alert.count) {
+      count = el("span", "group-count");
+      if (alert.cls === "working") add(count, spinEl(), el("span", "", String(alert.count)));
+      else count.textContent = String(alert.count);
+      count.title = alert.text;
+    }
     const sum = S.folded(g) ? el("span", "group-sum", groupSum(g)) : null;
     return add(headEl, fold, name, sum, count, withMenu(headEl, "group", g, ctx));
   }

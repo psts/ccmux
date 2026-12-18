@@ -3629,3 +3629,73 @@ test("Dashboard compact To-dos and Tasks cards show at most 2 rows and open full
   assert.ok(p.$("page").classList.contains("dash-mode"), "← Dashboard returns to Dashboard");
   assert.ok(p.$("repo-todo").classList.contains("hidden"));
 });
+
+test("live Tasks row spins when active, pulses orange when waiting, and repo task pill opens the task without firing repo click", async () => {
+  const blog = { id: "ws2", name: "blog", repoPath: "/p/blog", git: { isGitRepo: true, branch: "main" } };
+  const docs = { id: "ws3", name: "docs", repoPath: "/p/docs", git: { isGitRepo: true, branch: "main" } };
+  const part = (id, repoPath) => ({ id, repoPath, repo: repoPath.split("/").pop(), status: "working", plan: "p" });
+  const tasks = [
+    { id: 354, windowId: "w1", title: "Live sidebar", status: "running", parts: [part(1, "/p/app")], moves: [] },
+    { id: 355, windowId: "w1", title: "Merge PR", status: "merging", parts: [part(2, "/p/app")], moves: [] },
+    { id: 356, windowId: "w1", title: "Blocked fix", status: "needs_you", parts: [part(3, "/p/blog")], moves: [] },
+    { id: 357, windowId: "w1", title: "Queued work", status: "waiting", parts: [part(4, "/p/docs")], moves: [] },
+  ];
+  const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "ws2", "ws3"], taskSlots: 2 }];
+  const p = await boot({
+    workspaces: [repo, blog, docs], windows, sessions: [lead], search: "?s=lead1",
+    routes: [
+      [/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { running: 1, merging: 1, waiting: 1, needs_you: 1, done: 52 } } })],
+    ],
+  });
+  const tree = p.$("tree");
+  const tasksRow = tree.querySelector(".side-tasks");
+  assert.ok(tasksRow.classList.contains("is-working"), "Tasks row gets active tint when tasks run or merge");
+  assert.ok(tasksRow.classList.contains("att-waiting"), "Tasks row pulses orange when a task needs a person");
+  assert.ok(tasksRow.querySelector(".st-spin"), "Tasks row replaces static icon with spinner");
+  assert.equal(tasksRow.querySelector(".st-icon"), null, "static ☰ icon is gone while spinning");
+  assert.equal(tasksRow.querySelector(".st-live").textContent, "2 working");
+  assert.equal(tasksRow.querySelector(".st-sub").textContent, "+1");
+  assert.equal(tasksRow.querySelector(".st-alert").textContent, "1");
+
+  const repoBox = (name) => tree.querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
+  // app has merging #355 and running #354 -> spinning pill #355 +1
+  const appPill = repoBox("app").querySelector(".side-repo-task");
+  assert.ok(appPill, "app gets compact task pill");
+  assert.ok(repoBox("app").classList.contains("has-task") && repoBox("app").classList.contains("has-task-more"));
+  assert.ok(appPill.querySelector(".st-spin"), "app pill spins");
+  assert.equal(appPill.textContent, "#355 +1");
+  assert.equal(appPill.parentNode, repoBox("app"), "pill is a sibling of .row, not nested inside button.row");
+  assert.equal(repoBox("app").querySelectorAll(".side-task").length, 0, "no extra sub-rows added");
+
+  // blog has needs_you #356 only -> amber pill, no spinner
+  const blogPill = repoBox("blog").querySelector(".side-repo-task");
+  assert.ok(blogPill && blogPill.classList.contains("needs"), "blog gets amber pill");
+  assert.equal(blogPill.querySelector(".st-spin"), null, "amber needs-you pill does not spin");
+  assert.equal(blogPill.textContent, "#356");
+
+  // docs has only waiting #357 -> no pill
+  assert.equal(repoBox("docs").querySelector(".side-repo-task"), null, "queued-only repo gets no pill");
+
+  // Clicking app's task pill opens Tasks view directly without triggering repo click (no dash-mode).
+  appPill.click();
+  await p.settle();
+  assert.ok(p.$("page").classList.contains("tasks-mode"), "clicking repo task pill opens Tasks view");
+  assert.ok(!p.$("page").classList.contains("dash-mode"), "does not fire repo row click");
+});
+
+test("folded group header shows green spinning indicator when tasks are active and nothing waits or finished", async () => {
+  const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1"], taskSlots: 1 }];
+  const quietLead = { id: "lead1", workspaceId: "ws1", kind: "lead", cwd: "/p/app", model: "", state: "running", attention: "idle", paneId: "pane1", createdAt: 1 };
+  const p = await boot({
+    workspaces: [repo], windows, sessions: [quietLead], search: "?s=lead1",
+    routes: [
+      [/^GET \/v1\/me\/sidebar/, () => ({ groups: [{ windowId: "w1", collapsed: true, position: 0 }] })],
+      [/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks: [], counts: { w1: { running: 1, waiting: 0, done: 5 } } })],
+    ],
+  });
+  const head = p.$("tree").querySelector(".group-head");
+  assert.ok(head.classList.contains("att-working"), "folded group header shows working class, got: " + head.className);
+  const count = head.querySelector(".group-count");
+  assert.ok(count && count.querySelector(".st-spin"), "folded group header shows spinning indicator");
+  assert.equal(count.textContent, "1");
+});

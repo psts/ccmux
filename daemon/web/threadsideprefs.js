@@ -97,11 +97,12 @@
 
   // alert is what a folded group's header says about what is inside it:
   // "waiting" (orange) when anything needs someone, else "done" (green)
-  // when anything finished unseen, with how many; the same states that
-  // make a row pulse (threadview attClass). taskAlerts are the group's
-  // queued tasks that need a person, and count as waiting. An agent counts
+  // when anything finished unseen, else "working" (green spinner) when
+  // tasks are actively running or merging, with how many. taskAlerts are
+  // the group's queued tasks that need a person, and count as waiting;
+  // taskActive are the group's running or merging tasks. An agent counts
   // when it runs as a session, the one kind of agent row that pulses.
-  function alert(g, taskAlerts) {
+  function alert(g, taskAlerts, taskActive) {
     let waiting = taskAlerts || 0, done = 0;
     const agents = ((g && g.agents) || []).filter((a) => a.session).map((a) => a.state);
     const states = ((g && g.repos) || []).flatMap((r) => [r.leadState !== undefined ? r.leadState : r.state, ...(r.threads || []).map((t) => t.state)]);
@@ -111,6 +112,8 @@
     }
     if (waiting) return { cls: "waiting", count: waiting, text: `${waiting} need${waiting === 1 ? "s" : ""} you` };
     if (done) return { cls: "done", count: done, text: `${done} done, not seen` };
+    const working = taskActive || 0;
+    if (working) return { cls: "working", count: working, text: `${working} task${working === 1 ? "" : "s"} working` };
     return { cls: "", count: 0, text: "" };
   }
 
