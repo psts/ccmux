@@ -45,6 +45,7 @@
   function threadHref(sel) {
     const p = new URLSearchParams();
     if (sel && sel.kind === "session" && sel.id) p.set("s", sel.id);
+    if (sel && sel.kind === "dash" && sel.ws) { p.set("ws", sel.ws); p.set("tab", "dashboard"); }
     if (sel && sel.kind === "draft" && sel.ws) { p.set("ws", sel.ws); p.set("new", sel.as === "thread" ? "thread" : "lead"); }
     const q = p.toString();
     return THREADS + (q ? "?" + q : "");
@@ -69,6 +70,7 @@
   function parseThread(search) {
     const p = new URLSearchParams(search || "");
     if (p.get("s")) return { kind: "session", id: p.get("s") };
+    if (p.get("ws") && p.get("tab") === "dashboard") return { kind: "dash", ws: p.get("ws") };
     if (p.get("ws")) return { kind: "draft", ws: p.get("ws"), as: p.get("new") === "thread" ? "thread" : "lead" };
     return { kind: "none" };
   }

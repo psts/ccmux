@@ -16,7 +16,7 @@
     ["sheet-picks", ["settings-pill"]],
     // "Restart" to apply a model change put off with Later: in the bar it
     // would leave the title no room beside Stop.
-    ["sheet-acts", ["restart-later", "past", "new-thread", "notes", "more"]],
+    ["sheet-acts", ["restart-later", "past", "notes", "more"]],
     ["sheet-gauge", ["gauge"]],
     ["sheet-detail", ["detail"]],
   ];

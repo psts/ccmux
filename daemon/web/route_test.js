@@ -161,13 +161,14 @@ test("another window shows w only while it is open and says so", () => {
   assert.strictEqual(R.othersShow(s, "me", ""), false);
 });
 
-test("the thread page's address names a session, or a lead or thread not made yet", () => {
+test("the thread page's address names a session, a dashboard, or a lead or thread not made yet", () => {
   assert.strictEqual(R.threadHref({ kind: "session", id: "0a1b" }), "/threads.html?s=0a1b");
+  assert.strictEqual(R.threadHref({ kind: "dash", ws: "ws1" }), "/threads.html?ws=ws1&tab=dashboard");
   assert.strictEqual(R.threadHref({ kind: "draft", ws: "ws1", as: "thread" }), "/threads.html?ws=ws1&new=thread");
   assert.strictEqual(R.threadHref({ kind: "draft", ws: "ws1", as: "lead" }), "/threads.html?ws=ws1&new=lead");
   assert.strictEqual(R.threadHref({ kind: "none" }), "/threads.html");
   assert.strictEqual(R.threadHref(null), "/threads.html");
-  for (const sel of [{ kind: "session", id: "0a1b" }, { kind: "draft", ws: "ws1", as: "thread" }, { kind: "draft", ws: "ws1", as: "lead" }, { kind: "none" }]) {
+  for (const sel of [{ kind: "session", id: "0a1b" }, { kind: "dash", ws: "ws1" }, { kind: "draft", ws: "ws1", as: "thread" }, { kind: "draft", ws: "ws1", as: "lead" }, { kind: "none" }]) {
     assert.deepStrictEqual(R.parseThread(R.threadHref(sel).split("?")[1] || ""), sel);
   }
 });

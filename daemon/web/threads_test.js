@@ -136,9 +136,11 @@ async function boot(opts = {}) {
   const lists = { windows: opts.windows || [{ id: "w1", name: "ChartLabs", workspaceIds: workspaces.map((w) => w.id) }], workspaces, sessions: opts.sessions || [] };
   const routes = [
     ...(opts.routes || []), // a case's own answers win over the usual ones
-    [/^GET \/v1\/windows/, () => lists.windows], [/^GET \/v1\/workspaces/, () => lists.workspaces], [/^GET \/v1\/sessions$/, () => ({ sessions: lists.sessions })],
+    [/^GET \/v1\/windows/, () => lists.windows], [/^GET \/v1\/workspaces$/, () => lists.workspaces], [/^GET \/v1\/sessions$/, () => ({ sessions: lists.sessions })],
+    [/^GET \/v1\/workspaces\/[^/]+\/docs$/, () => ({ dir: "/p/app/.ccmux/docs", tracked: false, docs: [], recent: [] })],
+    [/^GET \/v1\/workspaces\/[^/]+\/scratchpad/, () => ({ content: "", updatedAt: 0, updatedBy: "" })],
     [/^GET \/v1\/whoami/, () => ({ vouched: true, login: "pat@example.invalid", display: "Pat" })],
-    [/^POST \/v1\/sessions$/, (body) => { const made = { ...lead, id: body.kind === "lead" ? "lead1" : "t1", kind: body.kind || "", model: body.model }; lists.sessions = [...lists.sessions, made]; return made; }],
+    [/^POST \/v1\/sessions$/, (body) => { const made = { ...lead, id: body.kind === "lead" ? "lead1" : body.kind === "coworker" ? "cw1" : "t1", kind: body.kind || "", title: body.title || "", name: body.name || "", sdk: body.sdk || "", model: body.model || "" }; lists.sessions = [...lists.sessions, made]; return made; }],
     [/^POST \/v1\/sessions\/[^/]+\/images$/, () => ({ name: "0123456789abcdef0123456789abcdef.png" })],
   ];
   const fetch = async (url, init = {}) => {
@@ -162,7 +164,7 @@ async function boot(opts = {}) {
       // Back to what was there before the last push, as the document reader uses it.
       back() { this.state = null; if (book.winpopstate) book.winpopstate(); },
     },
-    localStorage: opts.storage || { getItem: () => "stored-name" }, navigator: opts.push ? pushBrowser(book).navigator : {},
+    localStorage: opts.storage || { getItem: (k) => (k === "ccmux-user" ? "stored-name" : null) }, navigator: opts.push ? pushBrowser(book).navigator : {},
     WebSocket: function (url) { const s = { url: String(url), readyState: 1, sent: [], send: (x) => s.sent.push(JSON.parse(x)), close() { s.closed = true; } }; book.sockets.push(s); return s; },
     requestAnimationFrame: (fn) => book.frames.push(fn), setTimeout: (fn, ms) => { book.timers.push({ fn, ms }); return book.timers.length; }, clearTimeout() {}, setInterval: (fn, ms) => { book.intervals.push({ fn, ms }); },
     open: (url, target) => book.opened.push([url, target]),
@@ -220,14 +222,20 @@ test("the page boots: the sidebar from the daemon's lists, the firehose under th
   assert.equal(p.$("composer").classList.contains("hidden"), true, "nothing picked, nothing to write to");
 });
 
-test("a repo with no lead opens as a draft, and its first message makes the lead and then sends", async () => {
+test("a repo with no lead opens its Dashboard, and the Claude tab opens a draft whose first message makes the lead", async () => {
   const p = await boot();
   p.$("tree").querySelector(".row").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard");
+  assert.equal(p.$("page").classList.contains("dash-mode"), true);
+  assert.equal(p.$("title").textContent, "app");
+  assert.equal(p.$("repo-tabs").classList.contains("hidden"), false, "top tab strip shows on a repo");
+  assert.ok(p.$("repo-tabs").querySelector("#add-coworker"), "tab strip offers + Co-worker");
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead-draft").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&new=lead");
   assert.equal(p.posts().length, 0, "looking at a repo starts nothing");
   assert.equal(p.$("title").textContent, "app");
-  assert.equal(p.$("new-thread").classList.contains("hidden"), false, "a repo's header offers New thread");
   p.$("input").value = "What landed since yesterday?";
   p.$("composer").onsubmit({ preventDefault() {} });
   await p.settle();
@@ -289,9 +297,10 @@ test("a message that cannot be sent stays where it was sent, says why, and is se
 });
 
 test("a failed message holds the ones after it until it is removed, and stays in its own conversation", async () => {
-  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
+  const other = { ...lead, id: "t2", kind: "coworker", title: "Other", createdAt: 2 };
   let n = 0;
   const p = await boot({ sessions: [lead, other], search: "?s=lead1", routes: [[/^POST \/v1\/sessions\/lead1\/prompt/, () => (++n === 1 ? { fail: 500, error: "boom" } : { id: "p" + n })]] });
+  const tab = (id) => p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === id);
   p.$("input").value = "first";
   p.$("composer").onsubmit({ preventDefault() {} });
   p.$("input").value = "second";
@@ -299,11 +308,11 @@ test("a failed message holds the ones after it until it is removed, and stays in
   await p.settle();
   assert.deepEqual(p.posts().map((c) => c.body.text), ["first"], "second does not go ahead of first");
   assert.deepEqual(p.$("blocks").querySelectorAll(".sending").map((x) => x.textContent.split(" Retry")[0]), ["Not sent: boom", "Waits for the message above"]);
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Other")).click();
+  tab("t2").click();
   await p.settle();
   assert.equal(p.$("input").value, "", "nothing of lead1's lands in another conversation's composer");
   assert.equal(p.$("blocks").querySelectorAll(".b-user").length, 0);
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("app")).click();
+  tab("lead1").click();
   await p.settle();
   p.$("blocks").querySelector(".sending").querySelectorAll("button").find((b) => b.textContent === "Remove").click();
   await p.settle();
@@ -332,9 +341,7 @@ test("a message shows the moment it is sent, and gives way to its turn once the 
 });
 
 test("two messages sent quickly go out in order, after the first one's session is made", async () => {
-  const p = await boot();
-  p.$("tree").querySelector(".row").click();
-  await p.settle();
+  const p = await boot({ search: "?ws=ws1&new=lead" });
   p.$("input").value = "first";
   p.$("composer").onsubmit({ preventDefault() {} });
   p.$("input").value = "second";
@@ -454,41 +461,41 @@ test("the wait over, the page asks for the events after the last one it has", as
 });
 
 test("each conversation keeps its own unsent text: it leaves with the conversation and comes back with it", async () => {
-  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
+  const other = { ...lead, id: "t2", kind: "coworker", title: "Other", createdAt: 2 };
   const p = await boot({ sessions: [lead, other], search: "?s=lead1" });
-  const go = async (name) => { p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes(name)).click(); await p.settle(); };
+  const go = async (id) => { p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === id).click(); await p.settle(); };
   p.$("input").value = "half a thought for app";
-  await go("Other");
+  await go("t2");
   assert.equal(p.$("input").value, "", "another conversation starts with its own empty box");
   p.$("input").value = "for Other";
-  await go("app");
+  await go("lead1");
   assert.equal(p.$("input").value, "half a thought for app", "the text comes back with its conversation");
-  await go("Other");
+  await go("t2");
   assert.equal(p.$("input").value, "for Other");
 });
 
 test("a picture attached in one conversation stays there and is not sent from another", async () => {
-  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
+  const other = { ...lead, id: "t2", kind: "coworker", title: "Other", createdAt: 2 };
   const p = await boot({ sessions: [lead, other], search: "?s=lead1", routes: [[/^POST \/v1\/sessions\/t2\/prompt/, () => ({ id: "p1" })]] });
-  const go = async (name) => { p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes(name)).click(); await p.settle(); };
+  const go = async (id) => { p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === id).click(); await p.settle(); };
   p.$("file").onchange({ target: { files: [{ type: "image/png", size: 100, name: "shot.png" }], value: "x" } });
   assert.equal(p.$("attached").children.length, 1);
-  await go("Other");
+  await go("t2");
   assert.equal(p.$("attached").children.length, 0, "Other opens with nothing attached");
   p.$("input").value = "words only";
   p.$("composer").onsubmit({ preventDefault() {} });
   await p.settle();
   assert.deepEqual(p.posts().map((c) => [c.url, c.body.images]), [["/v1/sessions/t2/prompt", []]], "lead1's picture is not sent to Other");
-  await go("app");
+  await go("lead1");
   assert.equal(p.$("attached").children.length, 1, "the picture waited in its own conversation");
 });
 
 test("a question card stays with its conversation: another one opens without it", async () => {
-  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
+  const other = { ...lead, id: "t2", kind: "coworker", title: "Other", createdAt: 2 };
   const p = await boot({ sessions: [lead, other], search: "?s=lead1" });
   await p.frame(snapshot({ questions: [question] }));
   assert.equal(p.$("cards").children.length, 1);
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Other")).click();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "t2").click();
   await p.settle();
   assert.equal(p.$("cards").children.length, 0, "lead1's question is not on Other's screen");
 });
@@ -568,7 +575,7 @@ test("an advisor picked is saved and applies on the next restart, on the same ba
   assert.equal(p.posts().pop().url, "/v1/sessions/lead1/restart");
 });
 
-test("a repo row is its name and arrows when it is not level with its trunk: the rest of its git is in the Git tab, and a click on the repo the page is in does nothing", async () => {
+test("a repo row is strictly 1 row with arrows and to-do pill; clicking active repo jumps to Dashboard, another repo opens its Dashboard", async () => {
   const other = { id: "ws2", name: "web", repoPath: "/p/web", git: { isGitRepo: true, branch: "main" } };
   const app = { ...repo, git: { isGitRepo: true, branch: "dev", trackingBranch: "origin/dev", ahead: 2, defaultBranch: "main", defaultRef: "origin/main", aheadOfDefault: 74, modifiedFiles: ["a.ts"] } };
   const p = await boot({ workspaces: [app, other], sessions: [lead], search: "?s=lead1" });
@@ -576,22 +583,22 @@ test("a repo row is its name and arrows when it is not level with its trunk: the
   assert.deepEqual(rows().map((r) => r.querySelector(".row-top").children.map((c) => c.className + ":" + c.textContent)), [["row-name:app", "sync:↑"], ["row-name:web"]], "an arrow, no numbers; no changes, upstream counts or branch");
   assert.equal(rows()[0].querySelector(".sync").title, "74 commits not on origin/main yet");
   assert.equal(p.$("tree").querySelector(".ship"), null);
-  rows()[0].click();
-  await p.settle();
-  assert.equal(p.book.pushed.length, 0, "the repo the page is in: no move");
-  assert.equal(rows()[0].className, "row on", "and nothing opens");
-  assert.deepEqual(p.$("tree").querySelectorAll(".repo")[0].children.map((c) => c.className), ["row on", "side-more", "side-todo"], "beside the card, not inside it: its menu button, which only a phone shows (threads.css), and the repo's to-do pill, both laid over the card");
+  assert.deepEqual(p.$("tree").querySelectorAll(".repo")[0].children.map((c) => c.className), ["row on", "side-more", "side-todo"], "strictly 1 row: row, phone menu button, to-do pill");
   const pill = p.$("tree").querySelectorAll(".repo")[0].querySelector(".side-todo");
   assert.equal(pill.querySelector(".sd-count").className, "sd-count", "the repo the page is in shows its pill with nothing on its list, so a first item can be added");
   assert.equal(pill.textContent, "0");
   assert.equal(pill.title, "To-do: nothing open");
   assert.equal(p.$("tree").querySelectorAll(".repo")[1].querySelector(".side-todo"), null, "another repo with nothing on its list has none");
+  rows()[0].click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard", "clicking quiet active repo on a session tab jumps to Dashboard");
+  assert.equal(rows()[0].className, "row on");
   rows()[1].click();
   await p.settle();
-  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws2&new=lead", "another repo: the page goes there");
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws2&tab=dashboard", "another quiet repo with no saved tab opens its Dashboard");
 });
 
-test("an agent that runs as a session opens its conversation here, and shows no model picker", async () => {
+test("an agent that runs as a session opens its conversation here, and shows no model picker or repo tabs", async () => {
   const home = { id: "radar", name: "radar", agent: "radar", status: "cold", panes: null };
   const sess = { id: "a1", workspaceId: "radar", kind: "agent", name: "radar", state: "asleep", agentVersion: "1.2.0" };
   const p = await boot({ workspaces: [repo, home], sessions: [sess], windows: [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "radar"] }] });
@@ -605,7 +612,7 @@ test("an agent that runs as a session opens its conversation here, and shows no 
   assert.match(p.$("meta").textContent, /ChartLabs · role agent · base 1\.2\.0/);
   assert.equal(p.$("model-box").classList.contains("hidden"), true, "its base names its model");
   assert.equal(p.$("rename").classList.contains("hidden"), true, "and its name");
-  assert.equal(p.$("new-thread").classList.contains("hidden"), true, "an agent's home holds no threads: no New thread in its header");
+  assert.equal(p.$("repo-tabs").classList.contains("hidden"), true, "an agent has no repo tab strip");
   assert.equal(p.$("composer").classList.contains("hidden"), false, "a message wakes it");
   assert.equal(p.$("input").attrs["aria-label"], "Message this agent");
 });
@@ -751,19 +758,19 @@ test("a new thread whose first message fails is not made twice by Retry, and a p
   let fail = true, release;
   const made = new Promise((r) => { release = r; });
   const p = await boot({ sessions: [lead], search: "?ws=ws1&new=thread", routes: [
-    [/^POST \/v1\/threads$/, async () => { await made; return { thread: { id: 3 }, session: { ...threadLead } }; }],
+    [/^POST \/v1\/threads$/, async () => { await made; return { thread: { id: 3 }, session: { ...threadLead, kind: "coworker" } }; }],
     [/^POST \/v1\/sessions\/t1\/prompt/, () => (fail ? { fail: 500, error: "boom" } : { id: "p2" })],
   ] });
   p.$("input").value = "Add CSV export";
   p.$("composer").onsubmit({ preventDefault() {} });
   await p.settle();
-  p.$("tree").querySelectorAll(".row")[0].click(); // away to the lead before the thread exists
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead1").click();
   await p.settle();
   const away = p.book.pushed[p.book.pushed.length - 1];
   release();
   await p.settle();
   assert.equal(p.book.pushed[p.book.pushed.length - 1], away, "the new thread does not pull the page back");
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Trade CSV export")).click();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "t1").click();
   await p.settle();
   const retry = p.$("blocks").querySelector(".sending").querySelectorAll("button").find((b) => b.textContent === "Retry");
   fail = false;
@@ -794,20 +801,20 @@ test("text typed for a new thread the page left before it was made waits in the 
   let release;
   const made = new Promise((r) => { release = r; });
   const p = await boot({ sessions: [lead], search: "?ws=ws1&new=thread", routes: [
-    [/^POST \/v1\/threads$/, async () => { await made; return { thread: { id: 3 }, session: { ...threadLead } }; }],
+    [/^POST \/v1\/threads$/, async () => { await made; return { thread: { id: 3 }, session: { ...threadLead, kind: "coworker" } }; }],
     [/^POST \/v1\/sessions\/t1\/prompt/, () => ({ id: "p1" })],
   ] });
   p.$("input").value = "Add CSV export";
   p.$("composer").onsubmit({ preventDefault() {} });
   await p.settle();
   p.$("input").value = "and a header row";
-  p.$("tree").querySelectorAll(".row")[0].click(); // away to the lead before the thread exists
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead1").click();
   await p.settle();
   p.$("input").value = "for the lead";
   release();
   await p.settle();
   assert.equal(p.$("input").value, "for the lead", "the lead's own box is untouched");
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Trade CSV export")).click();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "t1").click();
   await p.settle();
   assert.equal(p.$("input").value, "and a header row", "the thread's text waited for it");
 });
@@ -851,17 +858,15 @@ test("a new thread's advisor is picked before its first message and made with it
   assert.equal(p.$("model-bar").classList.contains("hidden"), true, "it starts with it: nothing to restart for");
 });
 
-test("a thread is filed under its lead's repo with who it works with, and its helper is no thread of the helper's repo", async () => {
+test("a team's waiting helper rolls up to its repo row, keeping the sidebar strictly 1 row per repo", async () => {
   const p = await team();
   const att = (r) => (r.className.match(/att-\w+/) || [""])[0];
-  const rows = p.$("tree").querySelectorAll(".row").map((r) => [r.querySelector(".row-name").textContent, r.title, att(r)]);
+  const rows = p.$("tree").querySelectorAll(".row").map((r) => [r.querySelector(".row-name").textContent, r.querySelector(".dot").className, att(r)]);
   assert.deepEqual(rows, [
-    ["app", "/p/app\nlead idle", ""],
-    ["Trade CSV export", "with backend · needs you", "att-waiting"],
-    ["backend", "/p/backend\nno lead yet", ""],
-  ], "no second line: the state is a hover tip, and a row that needs you pulses like the lens");
-  assert.equal(p.$("tree").querySelectorAll(".row-sub").length, 0);
-  assert.equal(p.$("tree").querySelectorAll(".row.thread")[0].querySelector(".dot").className, "dot waiting", "the helper's question shows on the thread");
+    ["app", "dot waiting", "att-waiting"],
+    ["backend", "dot asleep", ""],
+  ], "1 row per repo; the helper's waiting state rolls up to its lead's repo, not the helper's repo");
+  assert.equal(p.$("tree").querySelectorAll(".row.thread").length, 0);
   assert.equal(p.$("meta").textContent, "ChartLabs · lead: app · helper: backend");
 });
 
@@ -881,8 +886,7 @@ test("the Helpers tab lists the team, opens a member, and stands a helper down",
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?s=h1", "a member's row opens its own conversation");
   assert.equal(p.$("meta").textContent, "ChartLabs · helper in backend · lead: app");
-  assert.equal(p.$("merge-thread").classList.contains("hidden"), true, "merging is the lead's");
-  assert.equal(p.$("tab-team").querySelectorAll(".small").length, 0, "and so is standing a helper down");
+  assert.equal(p.$("tab-team").querySelectorAll(".small").length, 0, "only the lead stands helpers down");
 });
 
 test("a session in no thread has no team, and asks for none", async () => {
@@ -950,32 +954,6 @@ test("the Git tab's quiet lines: nothing waiting, no repo, a failed read", async
   assert.equal(none.book.calls.some((c) => c.url.includes("/commits")), false, "no session, no read");
 });
 
-test("Merge thread asks the daemon, and says what it said or why it would not", async () => {
-  let refuse = true;
-  const p = await team({ routes: [[/^POST \/v1\/threads\/3\/merge$/, () => (refuse ? { fail: 409, error: "backend-thread-3 is still working; wait for it to report, then merge" } : { message: "Merging thread #3: app." })]] });
-  assert.equal(p.$("merge-thread").classList.contains("hidden"), false);
-  p.$("merge-thread").click();
-  await p.settle();
-  assert.equal(p.$("error-bar").textContent, "backend-thread-3 is still working; wait for it to report, then merge");
-  assert.equal(p.$("notice-bar").classList.contains("hidden"), true);
-  refuse = false;
-  p.$("merge-thread").click();
-  await p.settle();
-  assert.equal(p.$("notice-bar").textContent, "Merging thread #3: app.");
-  assert.equal(p.$("error-bar").classList.contains("hidden"), true);
-  // A later refusal does not sit beside the earlier "merging".
-  refuse = true;
-  p.$("merge-thread").click();
-  await p.settle();
-  assert.equal(p.$("notice-bar").classList.contains("hidden"), true, "what the earlier merge said is gone");
-  assert.equal(p.$("error-bar").textContent, "backend-thread-3 is still working; wait for it to report, then merge");
-  p.$("end-thread").click();
-  await p.settle();
-  assert.equal(p.posts().pop().url, "/v1/threads/3/end");
-  const other = await boot({ sessions: [lead], search: "?s=lead1" });
-  assert.equal(other.$("merge-thread").classList.contains("hidden"), true, "a repo's own lead leads no thread");
-});
-
 test("a running merge shows its step and a Stop, is read again while it runs, and a failed one says where its output is", async () => {
   const merging = { job: "merge-thread-3-ab12cd", unit: "ccmux-job@merge-thread-3-ab12cd.service", state: "running", doing: "backend: checks running", startedAt: Date.now() - 5000, attempts: 1 };
   let now = { ...detail, thread: { ...detail.thread, state: "merging" }, merge: merging };
@@ -1010,10 +988,6 @@ test("a running merge shows its step and a Stop, is read again while it runs, an
   assert.equal(p.$("merge-dot").classList.contains("hidden"), true, "failed merge hides the active dot");
   assert.equal(p.$("stop-merge").classList.contains("hidden"), true);
   assert.equal(p.$("state").textContent, "Idle", "header returns to Idle once the merge ends");
-  const timers = p.book.timers.filter((t) => t.ms === 3000).length;
-  p.$("merge-thread").click();
-  await p.settle();
-  assert.equal(p.book.timers.filter((t) => t.ms === 3000).length, timers, "a merge that has ended is not polled");
   // A thread with no merge job has no bar; neither has a session in no thread.
   const quiet = await team();
   assert.equal(quiet.$("merge-bar").classList.contains("hidden"), true);
@@ -1091,92 +1065,23 @@ test("a right-click on a repo opens its menu, and Skills and plugins its panel; 
   assert.equal(p.$("caps-overlay").classList.contains("hidden"), true, "Escape closes it");
 });
 
-// --- a session row's own menu ---
+// --- the header's ⋯ menu on a session ---
 
-const plainThread = { id: "p1", workspaceId: "ws1", kind: "", title: "Plain notes", cwd: "/p/app", model: "", state: "running", attention: "idle", paneId: "pane-p1", createdAt: 4 };
-const agyThread = { ...threadLead, id: "g1", title: "Gemini work", sdk: "antigravity", threadId: 4, paneId: "pane-g1", name: "app-thread-4" };
+const plainThread = { id: "p1", workspaceId: "ws1", kind: "coworker", title: "Plain notes", cwd: "/p/app", model: "", state: "running", attention: "idle", paneId: "pane-p1", createdAt: 4 };
+const agyThread = { ...threadLead, id: "g1", kind: "coworker", title: "Gemini work", sdk: "antigravity", threadId: 0, paneId: "pane-g1", name: "app-agy" };
 const rowMenu = (over = {}) => boot({ sessions: [{ ...lead }, { ...threadLead }, { ...plainThread }, { ...agyThread }], search: "?s=lead1", ...over,
-  routes: [...(over.routes || []), [/^GET \/v1\/workspaces\/ws1\/memory-tidy$/, () => ({ on: true })], [/^GET \/v1\/threads$/, () => ({ threads: [detail.thread, { id: 4, state: "open", title: "Gemini work" }] })]] });
-const threadRowOf = (p, title) => p.$("tree").querySelectorAll(".row.thread").find((r) => r.querySelector(".row-name").textContent === title);
-const openRowMenu = async (p, title) => {
-  let prevented = false;
-  threadRowOf(p, title).oncontextmenu({ preventDefault: () => { prevented = true; }, clientX: 40, clientY: 300 });
-  await p.settle();
-  return prevented;
-};
-const menuItems = (p) => p.$("caps-menu").querySelector(".ctx-menu").children.map((c) => (c.matches(".ctx-sep") ? "—" : c.textContent));
-const pickItem = async (p, label) => { p.$("caps-menu").querySelectorAll(".ctx-item").find((b) => b.textContent === label).click(); await p.settle(); };
+  routes: [...(over.routes || []), [/^GET \/v1\/workspaces\/ws1\/memory-tidy$/, () => ({ on: true })], [/^GET \/v1\/threads$/, () => ({ threads: [detail.thread] })]] });
 
-test("a right-click on a thread row opens its own actions, a line, then its repo's settings, for Claude and Antigravity alike", async () => {
-  for (const title of ["Trade CSV export", "Gemini work"]) {
-    const p = await rowMenu();
-    assert.equal(await openRowMenu(p, title), true, "the browser's own menu stays shut");
-    assert.equal(p.$("caps-menu").classList.contains("hidden"), false);
-    const items = menuItems(p);
-    assert.deepEqual(items.slice(0, 9), ["Merge thread", "Close thread", "Restart", "Start over", "Rename", "Put to sleep", "End this session", "—", "Skills and plugins…"], title);
-    assert.match(items[9], /^Nightly memory: on/, "the repo's switch, read after the menu opened");
-    assert.deepEqual(items.slice(10, 12), ["Keys…", "Hostnames…"]);
-    assert.ok(items.some((t) => t.startsWith("Move to group")));
-    assert.equal(p.$("caps-menu").querySelector(".ctx-sep").attrs.role, "separator");
-  }
-});
-
-test("Skills and plugins on a thread row's menu opens its repo's panel", async () => {
-  const p = await rowMenu({ routes: capRoutes({}) });
-  await openRowMenu(p, "Trade CSV export");
-  await pickItem(p, "Skills and plugins…");
-  assert.equal(p.$("caps-menu").classList.contains("hidden"), true);
-  assert.equal(p.$("caps-overlay").classList.contains("hidden"), false);
-  assert.equal(p.$("caps-sheet").querySelector(".sheet-title").textContent, "app · skills and plugins");
-});
-
-test("a session in no thread has no Merge or Close on its row's menu, and keeps the rest", async () => {
-  const p = await rowMenu();
-  await openRowMenu(p, "Plain notes");
-  assert.deepEqual(menuItems(p).slice(0, 7), ["Restart", "Start over", "Rename", "Put to sleep", "End this session", "—", "Skills and plugins…"]);
-});
-
-test("a thread row's actions act on that session and leave the one on screen open", async () => {
-  const p = await rowMenu({ routes: [
-    [/^POST \/v1\/sessions\/t1\/title$/, (body) => ({ title: body.title })],
-    [/^POST \/v1\/threads\/3\/(merge|end)$/, () => ({ message: "Merging thread #3: app." })],
-  ] });
-  const run = async (label) => { await openRowMenu(p, "Trade CSV export"); await pickItem(p, label); const c = p.posts().pop(); return [c.url, c.body]; };
-  assert.deepEqual(await run("Restart"), ["/v1/sessions/t1/restart", undefined]);
-  assert.deepEqual(await run("Start over"), ["/v1/sessions/t1/start-over", undefined]);
-  assert.deepEqual(await run("Put to sleep"), ["/v1/sessions/t1/wanted", { wanted: "asleep" }]);
-  assert.deepEqual(await run("Merge thread"), ["/v1/threads/3/merge", undefined]);
-  assert.deepEqual(await run("Close thread"), ["/v1/threads/3/end", undefined]);
-  assert.deepEqual(await run("End this session"), ["/v1/sessions/t1/wanted", { wanted: "done" }]);
-  assert.deepEqual(await run("Rename"), ["/v1/sessions/t1/title", { title: "Renamed" }]);
-  assert.ok(threadRowOf(p, "Renamed"), "the row reads its new name");
-  assert.equal(p.$("tree").querySelector(".row.on").querySelector(".row-name").textContent, "app", "the session on screen is still the one picked");
-  assert.equal(p.posts().some((c) => c.url.startsWith("/v1/sessions/lead1/")), false, "nothing was sent to the one on screen");
-});
-
-test("Restart on another row leaves the one on screen alone, and asks first when that row is mid-answer", async () => {
-  const p = await rowMenu();
-  await p.frame(snapshot());
-  await openRowMenu(p, "Trade CSV export");
-  await pickItem(p, "Restart");
-  assert.equal(p.posts().pop().url, "/v1/sessions/t1/restart");
-  await p.frame({ t: "snapshot", boot: "b2", seq: 0, data: { messages: [], info: {} } });
-  assert.equal(p.$("restarted-bar").classList.contains("hidden"), true, "the one on screen was not waiting for a new runner");
-  let asked = "";
-  const busy = await rowMenu({ sessions: [{ ...lead }, { ...threadLead, attention: "running" }], confirm: (q) => { asked = q; return false; } });
-  await openRowMenu(busy, "Trade CSV export");
-  await pickItem(busy, "Restart");
-  assert.match(asked, /^Claude is still answering/);
-  assert.equal(busy.posts().some((c) => c.url.endsWith("/restart")), false, "a no restarts nothing");
-});
-
-test("the header's ⋯ still acts on the session on screen when its items are clicked", async () => {
+test("the header's ⋯ acts on the session on screen, has no Merge or Close, and ending a session returns to its repo Dashboard", async () => {
   const p = await rowMenu({ search: "?s=t1", routes: [[/^POST \/v1\/sessions\/t1\/title$/, (body) => ({ title: body.title })]] });
+  assert.equal(p.$("merge-thread"), null, "Merge thread is removed");
+  assert.equal(p.$("end-thread"), null, "Close thread is removed");
   const click = async (id) => { p.$(id).click(); await p.settle(); const c = p.posts().pop(); return [c.url, c.body]; };
   assert.deepEqual(await click("rename"), ["/v1/sessions/t1/title", { title: "Renamed" }]);
   assert.deepEqual(await click("sleep"), ["/v1/sessions/t1/wanted", { wanted: "asleep" }]);
   assert.deepEqual(await click("end"), ["/v1/sessions/t1/wanted", { wanted: "done" }]);
-  assert.equal(p.$("tree").querySelector(".row.on"), null, "ending the one on screen leaves it");
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard", "ending a repo session returns to its repo Dashboard");
+  assert.equal(p.$("page").classList.contains("dash-mode"), true);
 });
 
 test("a read that fails after another sheet was opened leaves that sheet alone", async () => {
@@ -1381,25 +1286,25 @@ test("a task whose builder session is listed shows once, as that session", async
   const p = await boot({ workspaces: [repo, blog], windows, sessions, search: "?s=lead1",
     routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { running: 2, waiting: 1, needs_you: 1 } } })]] });
   const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
-  const ids = (name) => repoBox(name).querySelectorAll(".side-task").map((t) => t.querySelector(".st-id").textContent);
-  assert.deepEqual(ids("app"), ["#5"], "only the task with no builder session listed keeps its row");
-  assert.deepEqual(ids("blog"), ["#7"], "blog lists no builder of #7's blog part, so its row stays there");
-  const rows = repoBox("app").querySelectorAll(".row.thread");
-  assert.equal(rows.length, 3);
-  const ask = rows.find((r) => r.querySelector(".row-name").textContent === "Task #6: x");
-  assert.ok(ask.classList.contains("task-alert"), "the builder of a task that needs a person is amber");
-  assert.match(ask.title, /^Needs you/);
-  assert.ok(!rows.find((r) => r.querySelector(".row-name").textContent === "Task #4: x").classList.contains("task-alert"));
-  ask.click();
+  assert.equal(repoBox("app").querySelectorAll(".side-task").length, 0, "sidebar is strictly 1 row per repo: no side-task rows");
+  assert.equal(repoBox("app").querySelectorAll(".row.thread").length, 0, "sidebar has no indented builder rows");
+  assert.ok(repoBox("app").querySelector(".row").classList.contains("att-waiting"), "a waiting task rolls up orange pulse to its repo row");
+  // Open Dashboard to see all repo tasks, with builder Open opening the builder as a temporary tab.
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
   await p.settle();
-  assert.equal(p.book.pushed.pop(), "/threads.html?s=b6", "the row still opens the builder's conversation");
+  const dashTasks = p.$("repo-dash").querySelectorAll(".dash-task-item");
+  assert.deepEqual(dashTasks.map((x) => x.querySelector(".dash-task-num").textContent), ["#6", "#4", "#7", "#5"], "needs-you task first");
+  assert.ok(dashTasks[0].classList.contains("needs"), "the task that needs a person is highlighted in amber");
+  dashTasks[0].querySelector("button").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=b6", "Open opens the builder's conversation");
+  assert.ok(p.$("repo-tabs").querySelector(".rtab.temp"), "builder appears as a temporary closable tab in the strip");
 });
 
 // The task queue on the thread page: a Tasks row per group with its counts,
-// under each repo the unfinished tasks it has a PART in (one with parts in
-// two repos is under both), the queue in place of the conversation, and the
-// header's two pickers storing the group's numbers.
-test("a group's tasks show under the group and under every repo they have a part in", async () => {
+// repo tasks inside each repo's Dashboard card, the queue in place of the
+// conversation, and the header's two pickers storing the group's numbers.
+test("a group's tasks show on the group row and in each repo's Dashboard card", async () => {
   const blog = { id: "ws2", name: "blog", repoPath: "/p/blog", git: { isGitRepo: true, branch: "main" } };
   const part = (id, repoPath) => ({ id, repoPath, repo: repoPath.split("/").pop(), status: "pending", plan: "p" });
   const tasks = [
@@ -1408,17 +1313,14 @@ test("a group's tasks show under the group and under every repo they have a part
     { id: 9, windowId: "w1", title: "Fix", status: "needs_you", parts: [part(4, "/p/blog")], moves: [] },
   ];
   const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "ws2"], taskSlots: 1 }];
-  const p = await boot({ workspaces: [repo, blog], windows, sessions: [lead], search: "?s=lead1",
+  const p = await boot({ workspaces: [repo, blog], windows, sessions: [lead], search: "?ws=ws2&tab=dashboard",
     routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { waiting: 1, done: 1, needs_you: 1 } } })]] });
   const tree = p.$("tree");
   assert.deepEqual(tree.querySelectorAll(".row-name").map((n) => n.textContent), ["app", "blog"], "the Tasks rows are not repos");
   const row = tree.querySelector(".side-tasks");
   assert.equal(row.querySelector(".st-sub").textContent, "1 waiting · 1 done");
   assert.equal(row.querySelector(".st-alert").textContent, "1");
-  const under = (name) => tree.querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name)
-    .querySelectorAll(".side-task").map((t) => t.querySelector(".st-id").textContent);
-  assert.deepEqual(under("app"), ["#7"], "done tasks are not listed");
-  assert.deepEqual(under("blog"), ["#9", "#7"], "the task with a part in blog is under blog too, what needs a person first");
+  assert.deepEqual(p.$("repo-dash").querySelectorAll(".dash-task-num").map((n) => n.textContent), ["#9", "#7"], "blog's Dashboard lists blog's unfinished tasks, needs_you first");
 
   row.click();
   await p.settle();
@@ -1441,11 +1343,6 @@ test("a group's tasks show under the group and under every repo they have a part
   await p.settle();
   assert.equal(reads(), before + 1, "a tasks-changed frame reads the queue again");
 
-  tree.querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === "blog").querySelector(".side-task").click();
-  await p.settle();
-  assert.ok(p.$("tree").querySelectorAll(".side-task").filter((t) => t.classList.contains("on")).length === 2, "blog's tasks are the ones on show");
-  assert.ok(!p.$("tree").querySelector(".side-tasks").classList.contains("on"));
-
   p.$("tree").querySelector(".row").click();
   await p.settle();
   assert.ok(!p.$("page").classList.contains("tasks-mode"), "picking a repo closes the queue");
@@ -1465,7 +1362,7 @@ test("a task part's builder opens as a conversation on this page, a tmux worker 
   const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1"], taskSlots: 1 }];
   const p = await boot({ workspaces: [repo], windows, sessions: [lead, builder], search: "?s=lead1",
     routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { running: 1 } } })]] });
-  assert.ok(p.$("tree").querySelectorAll(".row-name").map((n) => n.textContent).includes("Task #7: Export"), "the builder is a thread row of its repo");
+  assert.equal(p.$("tree").querySelectorAll(".row").length, 1, "sidebar stays 1 row per repo");
   p.$("tree").querySelector(".side-tasks").click();
   await p.settle();
   assert.ok(p.$("page").classList.contains("tasks-mode"));
@@ -1511,7 +1408,7 @@ test("the header's status is a dot and a word, and the main session's line is sh
   const p = await boot({ sessions: [{ ...lead, attention: "idle" }], search: "?s=lead1" });
   assert.equal(p.$("state").className, "status idle");
   assert.equal(p.$("state").textContent, "Idle");
-  assert.match(p.$("meta").textContent, / · main session · 0 threads$/);
+  assert.match(p.$("meta").textContent, / · main session$/);
   assert.match(p.$("model-shown").textContent, /^\S/, "the closed picker names a model");
   assert.equal(p.$("model-shown").textContent.includes("(default)"), false, "and drops (default)");
 });
@@ -1548,12 +1445,12 @@ async function todoPage(todos, opts = {}) {
   });
   const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
   const changes = () => p.book.calls.filter((c) => c.url.startsWith("/v1/todos") && c.method !== "GET").map((c) => [c.method, c.url, c.body]);
-  const items = () => p.$("repo-todo").querySelectorAll(".rt-item");
+  const items = () => p.$("repo-dash").querySelectorAll(".rt-item");
   const itemOf = (id) => items().find((i) => i.dataset.id === String(id));
   return { p, state, repoBox, changes, items, itemOf };
 }
 
-test("a repo's row shows how many to-do items wait and how urgent the worst is; the list opens in the conversation's place", async () => {
+test("a repo's row shows how many to-do items wait and how urgent the worst is; clicking the pill opens its Dashboard", async () => {
   const { p, repoBox, items } = await todoPage([
     todoItem(1), todoItem(2, { urgency: "high", addedBy: "app-task-7" }), todoItem(3, { urgency: "medium", status: "tasked", taskId: 41 }),
     todoItem(4, { status: "done", doneBy: "Pat", doneAt: 9000 }), todoItem(5, { repo: "/p/blog", urgency: "medium" }),
@@ -1568,13 +1465,11 @@ test("a repo's row shows how many to-do items wait and how urgent the worst is; 
 
   appRow.click();
   await p.settle();
-  assert.ok(p.$("page").classList.contains("todo-mode"), "the list takes the conversation's place");
-  assert.ok(!p.$("repo-todo").classList.contains("hidden"));
-  assert.equal(p.$("title").textContent, "To-do");
-  assert.match(p.$("meta").textContent, /^app · /);
-  assert.equal(p.book.pushed.pop(), "/threads.html", "the conversation is left");
-  assert.ok(repoBox("app").querySelector(".side-todo").classList.contains("on"));
-  assert.ok(p.$("composer").classList.contains("hidden"), "there is nobody to message on a list");
+  assert.ok(p.$("page").classList.contains("dash-mode"), "clicking the pill opens the repo Dashboard");
+  assert.ok(!p.$("repo-dash").classList.contains("hidden"));
+  assert.equal(p.$("title").textContent, "app");
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard");
+  assert.ok(p.$("composer").classList.contains("hidden"), "there is nobody to message on Dashboard");
 
   assert.deepEqual(items().map((i) => i.dataset.id), ["2", "3", "1", "4"], "high, then medium, then low; the done one last, folded");
   assert.deepEqual(items().map((i) => i.className), ["rt-item u-high s-open", "rt-item u-medium s-tasked", "rt-item u-low s-open", "rt-item s-done"]);
@@ -1582,7 +1477,7 @@ test("a repo's row shows how many to-do items wait and how urgent the worst is; 
   assert.equal(items()[1].querySelector(".rt-chip").textContent, "task #41");
   assert.deepEqual(items().map((i) => i.querySelectorAll(".rt-actions button").map((b) => b.textContent)),
     [["Make task", "Done", "Delete"], ["Done", "Delete"], ["Make task", "Done", "Delete"], ["Put back", "Delete"]]);
-  const fold = p.$("repo-todo").querySelector(".rt-done");
+  const fold = p.$("repo-dash").querySelector(".rt-done");
   assert.equal(fold.open, false, "what is done is folded away");
   assert.equal(fold.querySelector("summary").textContent, "Done (1)");
   assert.match(fold.querySelector(".rt-meta").textContent, /done by Pat/);
@@ -1608,7 +1503,7 @@ test("on a to-do item a person changes its urgency, ticks it off, puts it back, 
   ]);
   assert.deepEqual(state.confirmed, ["Delete to-do #2? It is gone for good."], "only a delete asks first");
 
-  const form = p.$("repo-todo").querySelector(".rt-add");
+  const form = p.$("repo-dash").querySelector(".rt-add");
   const text = form.querySelector(".rt-text");
   await form.onsubmit({ preventDefault() {} });
   assert.equal(changes().length, 4, "an empty line adds nothing");
@@ -1629,7 +1524,7 @@ test("a delete that is not confirmed deletes nothing, and a refusal is said on t
   assert.deepEqual(changes(), []);
   itemOf(1).querySelector(".rt-act-done").click();
   await p.settle();
-  const status = p.$("repo-todo").querySelector(".rt-status");
+  const status = p.$("repo-dash").querySelector(".rt-status");
   assert.equal(status.textContent, "the same thing is on the list already as #9");
   assert.ok(status.classList.contains("bad"));
 });
@@ -1653,20 +1548,20 @@ test("Make task puts the item in the repo's planning line through the daemon; on
   itemOf(1).querySelector(".rt-act-task").click();
   await p.settle();
   assert.deepEqual(changes(), [["POST", "/v1/todos/1/task", { workspaceId: "ws1", sender: "Pat", model: "" }]]);
-  assert.equal(p.$("repo-todo").querySelector(".rt-status").textContent, "Added #1 to app's planning line.");
+  assert.equal(p.$("repo-dash").querySelector(".rt-status").textContent, "Added #1 to app's planning line.");
   assert.equal(itemOf(1).className, "rt-item u-low s-planning", "the list is read again and shows it in the line");
   assert.equal(p.book.calls.filter((c) => c.method === "POST" && /^\/v1\/sessions/.test(c.url)).length, 0, "the daemon makes the planner; the page starts no session and prompts none");
 
   itemOf(2).querySelector(".rt-act-again").click();
   await p.settle();
   assert.deepEqual(changes()[1], ["POST", "/v1/todos/2/task", { workspaceId: "ws1", sender: "Pat", model: "" }]);
-  assert.equal(p.$("repo-todo").querySelector(".rt-status").textContent, "Sent #2 to app's planner again.");
+  assert.equal(p.$("repo-dash").querySelector(".rt-status").textContent, "Sent #2 to app's planner again.");
   itemOf(2).querySelector(".rt-act-reopen").click();
   await p.settle();
   assert.deepEqual(changes()[2], ["PATCH", "/v1/todos/2", { status: "open" }], "Put back takes it out of the line");
 });
 
-test("an item in the planning line links to the repo's planner, which is a session row called Planner", async () => {
+test("an item in the planning line links to the repo's planner, which opens as a temporary tab", async () => {
   const planner = { id: "plan1", workspaceId: "ws1", kind: "planner", title: "Planner", cwd: "/p/app", model: "", state: "running", attention: "idle", paneId: "pane9", createdAt: 5 };
   const blog = { id: "ws2", name: "blog", repoPath: "/p/blog-worktree", git: { isGitRepo: true, branch: "main" } };
   const p = await boot({
@@ -1675,24 +1570,25 @@ test("an item in the planning line links to the repo's planner, which is a sessi
     routes: [[/^GET \/v1\/todos$/, () => ({ todos: [todoItem(1, { status: "planning" }), todoItem(2, { repo: "/p/blog", status: "planning" })], repos: { ws1: "/p/app", ws2: "/p/blog" } })]],
   });
   const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
-  assert.match(p.$("meta").textContent, /main session · 0 threads/, "the planner is not counted as a thread of the main session");
-  assert.deepEqual(repoBox("app").querySelectorAll(".row-name").map((n) => n.textContent), ["app", "Planner"], "the planner is a row under its repo, by that name");
+  assert.match(p.$("meta").textContent, /main session$/);
+  assert.deepEqual(repoBox("app").querySelectorAll(".row-name").map((n) => n.textContent), ["app"], "sidebar is 1 row per repo: planner lives on Dashboard");
 
   repoBox("app").querySelector(".side-todo").click();
   await p.settle();
-  const chip = p.$("repo-todo").querySelectorAll(".rt-item").find((i) => i.dataset.id === "1").querySelector(".rt-chip");
+  const chip = p.$("repo-dash").querySelectorAll(".rt-item").find((i) => i.dataset.id === "1").querySelector(".rt-chip");
   assert.equal(chip.tagName, "A");
   assert.equal(chip.textContent, "planning");
   assert.equal(chip.getAttribute ? chip.getAttribute("href") || chip.href : chip.href, "/threads.html?s=plan1");
   chip.onclick({ preventDefault() {} });
   await p.settle();
-  assert.equal(p.$("page").classList.contains("todo-mode"), false, "the planner's conversation takes the list's place");
+  assert.equal(p.$("page").classList.contains("dash-mode"), false, "the planner's conversation opens");
   assert.equal(p.$("title").textContent, "Planner");
   assert.match(p.$("meta").textContent, /app's planner · plans to-do items and files them as tasks/);
+  assert.ok(p.$("repo-tabs").querySelector(".rtab.temp"), "planner shows as a temporary closable tab");
 
   repoBox("blog").querySelector(".side-todo").click();
   await p.settle();
-  const other = p.$("repo-todo").querySelectorAll(".rt-item").find((i) => i.dataset.id === "2").querySelector(".rt-chip");
+  const other = p.$("repo-dash").querySelectorAll(".rt-item").find((i) => i.dataset.id === "2").querySelector(".rt-chip");
   assert.equal(other.tagName, "SPAN", "blog has no planner: app's is not offered for its line");
 });
 
@@ -1716,16 +1612,16 @@ test("the planning chip follows the planner: made after the list was drawn, then
   live.sessions = [lead, { ...planner("plan1"), state: "done" }, planner("plan2")];
   await sessionsChanged();
   assert.equal(itemOf(1).querySelector(".rt-chip").href, "/threads.html?s=plan2", "never a link to a planner that ended");
-  assert.ok(p.$("page").classList.contains("todo-mode"), "the list stays on screen");
+  assert.ok(p.$("page").classList.contains("dash-mode"), "the Dashboard stays on screen");
 });
 
-test("a todos-changed frame reads the lists again, and picking a repo or the task queue closes the list", async () => {
+test("a todos-changed frame reads the lists again, and switching to Tasks or a session tab leaves Dashboard", async () => {
   const { p, state, repoBox, items } = await todoPage([todoItem(1)], { routes: [[/^GET \/v1\/tasks/, () => ({ tasks: [], counts: {} })]] });
   repoBox("app").querySelector(".side-todo").click();
   await p.settle();
   const reads = () => p.book.calls.filter((c) => c.method === "GET" && c.url === "/v1/todos").length;
   const before = reads();
-  const typed = p.$("repo-todo").querySelector(".rt-text");
+  const typed = p.$("repo-dash").querySelector(".rt-text");
   typed.value = "half a thou";
   state.todos = [todoItem(1), todoItem(7, { urgency: "high", addedBy: "app-task-9" })]; // an agent added one meanwhile
   p.book.sockets[0].onmessage({ data: JSON.stringify({ t: "todos-changed" }) });
@@ -1733,24 +1629,23 @@ test("a todos-changed frame reads the lists again, and picking a repo or the tas
   assert.equal(reads(), before + 1);
   assert.deepEqual(items().map((i) => i.dataset.id), ["7", "1"], "the new item is on the list, in its urgency's place");
   assert.equal(repoBox("app").querySelector(".sd-count").textContent, "2");
-  assert.equal(p.$("repo-todo").querySelector(".rt-text"), typed, "the line being typed on is the same element");
+  assert.equal(p.$("repo-dash").querySelector(".rt-text"), typed, "the line being typed on is the same element");
   assert.equal(typed.value, "half a thou", "and what was typed is still there");
 
   p.$("tree").querySelector(".side-tasks").click();
   await p.settle();
-  assert.ok(p.$("page").classList.contains("tasks-mode") && !p.$("page").classList.contains("todo-mode"), "the queue takes the list's place");
-  assert.ok(p.$("repo-todo").classList.contains("hidden"));
+  assert.ok(p.$("page").classList.contains("tasks-mode") && !p.$("page").classList.contains("dash-mode"), "the queue takes the Dashboard's place");
+  assert.ok(p.$("repo-dash").classList.contains("hidden"));
   assert.equal(p.$("title").textContent, "Tasks");
-  // With nothing picked, a repo's row is still there while its list has items.
   p.$("tree").querySelectorAll(".repo")[0].querySelector(".side-todo").click();
   await p.settle();
-  assert.ok(p.$("page").classList.contains("todo-mode") && !p.$("page").classList.contains("tasks-mode"), "and the list takes the queue's");
+  assert.ok(p.$("page").classList.contains("dash-mode") && !p.$("page").classList.contains("tasks-mode"), "and the Dashboard takes the queue's");
   assert.ok(p.$("tasks").classList.contains("hidden"));
 
-  p.$("tree").querySelector(".row").click();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead1").click();
   await p.settle();
-  assert.ok(!p.$("page").classList.contains("todo-mode"), "picking a repo closes the list");
-  assert.ok(p.$("repo-todo").classList.contains("hidden"));
+  assert.ok(!p.$("page").classList.contains("dash-mode"), "picking a session tab leaves Dashboard");
+  assert.ok(p.$("repo-dash").classList.contains("hidden"));
   assert.equal(p.$("title").textContent, "app");
 });
 
@@ -1927,7 +1822,7 @@ test("the sidebar's + adds a folder as a repo in the group on screen, and opens 
   await p.settle();
   assert.deepEqual(made, [{ name: "svc", repoPath: "/p/svc", createdBy: "web", startupCommand: "", group: "ChartLabs" }]);
   assert.ok(p.$("repo-overlay").classList.contains("hidden"), "the dialog closes");
-  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws9&new=lead", "and the new repo opens");
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws9&tab=dashboard", "and the new repo opens its Dashboard");
 });
 
 test("the + dialog makes a new group by name, refuses an empty one, and a group's menu opens it for that group", async () => {
@@ -2027,12 +1922,12 @@ test("a repo's lead has no Earlier", async () => {
 
 const notesShown = (p) => !p.$("notes").classList.contains("hidden");
 
-test("the header's Notes button shows for a repo and its to-do list, not for nothing picked, the task queue or an agent", async () => {
+test("the header's Notes button shows on repo session tabs, not on Dashboard, nothing picked, the task queue or an agent", async () => {
   assert.equal(notesShown(await boot()), false, "nothing picked");
   assert.equal(notesShown(await boot({ sessions: [lead], search: "?s=lead1" })), true, "a repo's main session");
   assert.equal(notesShown(await boot({ search: "?ws=ws1&new=lead" })), true, "a repo with no session yet");
-  const member = { ...lead, id: "t1", kind: "", threadId: 3, role: "lead", cwd: "/p/app-wt/thread-3" };
-  assert.equal(notesShown(await boot({ sessions: [lead, member], search: "?s=t1" })), true, "a thread, on its repo's notes");
+  const member = { ...lead, id: "t1", kind: "coworker", title: "agy", cwd: "/p/app" };
+  assert.equal(notesShown(await boot({ sessions: [lead, member], search: "?s=t1" })), true, "a co-worker, on its repo's notes");
   const home = { id: "radar", name: "radar", agent: "radar", status: "cold", panes: null };
   const agent = { id: "a1", workspaceId: "radar", kind: "agent", name: "radar", state: "running" };
   const a = await boot({ workspaces: [repo, home], sessions: [agent], search: "?s=a1", windows: [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "radar"] }] });
@@ -2040,7 +1935,7 @@ test("the header's Notes button shows for a repo and its to-do list, not for not
   const { p, repoBox } = await todoPage([todoItem(1)], { routes: [[/^GET \/v1\/tasks/, () => ({ tasks: [], counts: {} })]] });
   repoBox("app").querySelector(".side-todo").click();
   await p.settle();
-  assert.equal(notesShown(p), true, "the repo's to-do list");
+  assert.equal(notesShown(p), false, "Dashboard shows Notes inline instead of the modal button");
   p.$("tree").querySelector(".side-tasks").click();
   await p.settle();
   assert.equal(notesShown(p), false, "the task queue is a group's");
@@ -3069,13 +2964,13 @@ test("a read from another runner process, or above a turn that is gone, is dropp
 });
 
 test("a read that lands after another session was picked is dropped", async () => {
-  const other = { ...lead, id: "t2", kind: "", title: "Other", createdAt: 2 };
+  const other = { ...lead, id: "t2", kind: "coworker", title: "Other", createdAt: 2 };
   let release;
   const p = await boot({ sessions: [lead, other], search: "?s=lead1", routes: [beforeRoute(() => new Promise((r) => { release = () => r(before(3, 7, 7)); }))] });
   await p.frame(tail(3, 10, 10));
   p.$("blocks").children[0].querySelector(".b-more-btn").click();
   await p.settle();
-  p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes("Other")).click();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "t2").click();
   await p.settle();
   await p.frame(tail(2, 50, 5));
   release();
@@ -3118,7 +3013,7 @@ const keyAsk = (over) => ({ id: 7, sessionId: "lead1", workspaceId: "ws1", proje
 async function askPage(asks, opts = {}) {
   const state = { asks, cannot: "", origin: D, sent: [], ...opts.state };
   const p = await boot({
-    sessions: [{ ...lead, attention: "idle" }, { ...lead, attention: "idle", paneId: "pane2", id: "t2", kind: "", title: "Other", createdAt: 2 }], search: opts.search || "?s=lead1",
+    sessions: [{ ...lead, attention: "idle" }, { ...lead, attention: "idle", paneId: "pane2", id: "t2", kind: "coworker", title: "Other", createdAt: 2 }], search: opts.search || "?s=lead1",
     routes: [
       [/^GET \/v1\/key-asks$/, () => { if (state.down) throw new Error("gone"); return { asks: state.asks, cannot: state.cannot, origin: state.origin }; }],
       [/^POST \/v1\/key-asks\/7$/, (body) => { state.sent.push(body); if (state.refuse) return { fail: 409, error: state.refuse }; state.asks = state.asks.filter((a) => a.id !== 7); return { state: "allowed" }; }],
@@ -3128,18 +3023,19 @@ async function askPage(asks, opts = {}) {
   });
   const changed = async () => { p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "key-asks-changed" }) }); await p.settle(); };
   const row = (name) => p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes(name));
-  return { p, state, changed, row, box: p.$("key-asks"), card: () => p.$("key-asks").querySelector(".key-ask") };
+  const tab = (id) => p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === id);
+  return { p, state, changed, row, tab, box: p.$("key-asks"), card: () => p.$("key-asks").querySelector(".key-ask") };
 }
 const waits = (row) => row.classList.contains("att-waiting");
 
-test("an ask for a key is a card in its own session's conversation, marks its row, and is allowed once", async () => {
+test("an ask for a key is a card in its own session's conversation, marks its row and tab, and is allowed once", async () => {
   const k = await askPage([]);
   assert.equal(k.card(), null);
   k.state.asks = [keyAsk()];
   await k.changed();
   const text = k.card().textContent;
   for (const want of ["app wants to use PROD", "Live payments", "./deploy <b>now</b>"]) assert.ok(text.includes(want), want);
-  assert.ok(waits(k.row("app")) && !waits(k.row("Other")));
+  assert.ok(waits(k.row("app")) && waits(k.tab("lead1")) && !waits(k.tab("t2")));
   assert.equal(k.p.$("state").textContent, "Needs you");
   // The session's own signal does not take the mark away.
   k.p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "attention", pane: "pane1", state: "running" }) });
@@ -3149,10 +3045,10 @@ test("an ask for a key is a card in its own session's conversation, marks its ro
   k.p.doc.handlers.keydown({ key: "1", target: k.p.doc.body, preventDefault() {} });
   await k.p.settle();
   assert.deepEqual(k.state.sent, []);
-  k.row("Other").click();
+  k.tab("t2").click();
   await k.p.settle();
   assert.equal(k.card(), null, "not in another conversation");
-  k.row("app").click();
+  k.tab("lead1").click();
   await k.p.settle();
   press(k.box, "Allow once");
   await k.p.settle();
@@ -3280,19 +3176,22 @@ test("asks that cannot be read are said on the page and in Settings, not taken f
   assert.equal(tab.querySelectorAll(".key-ask").length, 1);
 });
 
-test("Restart on the row of a session that waits for a key asks first, and an idle one does not", async () => {
+test("Restart on a session that waits for a key asks first, and an idle one does not", async () => {
   const asked = [];
   const p = await boot({
-    sessions: [{ ...lead, attention: "idle" }, { ...threadLead, attention: "running", state: "running" }, { ...plainThread, attention: "idle", state: "running" }], search: "?s=lead1",
+    sessions: [{ ...lead, attention: "idle" }, { ...threadLead, attention: "running", state: "running" }], search: "?s=t1",
     confirm: (q) => { asked.push(q); return false; },
     routes: [[/^GET \/v1\/key-asks$/, () => ({ asks: [keyAsk({ sessionId: threadLead.id })], cannot: "", origin: D })], ...capRoutes({})],
   });
-  const restart = async (title) => { itemNamed(menuOf(p, title), "Restart").click(); await p.settle(); };
+  await p.frame(snapshot({ busy: true }));
   const sent = () => p.posts().filter((c) => c.url.endsWith("/restart")).map((c) => c.url);
-  await restart(threadLead.title);
+  p.$("restart").click();
+  await p.settle();
   assert.deepEqual([asked.length, sent()], [1, []]);
-  await restart(plainThread.title);
-  assert.deepEqual([asked.length, sent()], [1, [`/v1/sessions/${plainThread.id}/restart`]]);
+  const idle = await boot({ sessions: [{ ...lead, attention: "idle" }], search: "?s=lead1", confirm: (q) => { asked.push(q); return false; } });
+  idle.$("restart").click();
+  await idle.settle();
+  assert.deepEqual([asked.length, idle.posts().filter((c) => c.url.endsWith("/restart")).map((c) => c.url)], [1, ["/v1/sessions/lead1/restart"]]);
 });
 
 // --- the document reader (threaddocctl.js) ---
@@ -3409,10 +3308,10 @@ test("Escape closes the reader last: a dialog, a menu and the key's own taker go
   assert.ok(!k.open());
 });
 
-test("picking another session closes the reader", async () => {
+test("picking another tab closes the reader", async () => {
   const k = await docPage();
   await k.press(k.card());
-  k.p.$("new-thread").click();
+  k.p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
   await k.p.settle();
   assert.ok(!k.open());
 });
@@ -3476,4 +3375,181 @@ test("the reader's width is dragged within what the chat needs, and kept in this
   assert.equal(k.doc.style.width, "1020px", "the chat keeps 420");
   grip.ondblclick();
   assert.deepEqual([k.doc.style.width, kept.has("ccmux-doc-width")], ["720px", false]);
+});
+
+// --- Co-workers & 2-column Repo Dashboard (Option A) ---
+
+test("1-row sidebar click rule: flashing jumps to flashing session, quiet remembers last tab, active repo click jumps to Dashboard", async () => {
+  const kept = new Map();
+  const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v), removeItem: (k) => kept.delete(k) };
+  const other = { id: "ws2", name: "hq", repoPath: "/p/hq", git: { isGitRepo: true, branch: "main" } };
+  const appLead = { ...lead, id: "l1", workspaceId: "ws1", attention: "idle" };
+  const appAgy = { ...lead, id: "a1", workspaceId: "ws1", kind: "coworker", title: "agy", sdk: "antigravity", attention: "idle", createdAt: 2 };
+  const hqLead = { ...lead, id: "hl1", workspaceId: "ws2", attention: "done", attentionSince: 100, createdAt: 1 };
+  const hqAgy = { ...lead, id: "ha1", workspaceId: "ws2", kind: "coworker", title: "agy", sdk: "antigravity", attention: "needs_input", attentionSince: 200, createdAt: 2 };
+
+  const p = await boot({ workspaces: [repo, other], sessions: [appLead, appAgy, hqLead, hqAgy], storage });
+  const rowOf = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name).querySelector(".row");
+
+  // Flashing orange beats green: clicking hq jumps straight to agy (ha1).
+  assert.ok(rowOf("hq").classList.contains("att-waiting"), "hq pulses orange");
+  rowOf("hq").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=ha1", "jumped straight to the waiting coworker");
+
+  // Quiet app with no saved tab opens Dashboard; switching to agy saves it as last tab.
+  rowOf("app").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard");
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "a1").click();
+  await p.settle();
+  assert.equal(kept.get("ccmux-repo-tab:ws1"), "a1", "last tab saved in localStorage");
+
+  // Clicking already-selected quiet repo while on a session tab jumps to Dashboard.
+  rowOf("app").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard");
+
+  // Switch to a1, then move away to Tasks, then click quiet app -> reopens last tab a1.
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "a1").click();
+  await p.settle();
+  p.$("tree").querySelector(".side-tasks").click();
+  await p.settle();
+  rowOf("app").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=a1", "quiet repo reopens saved last tab");
+});
+
+test("+ Co-worker modal creates a coworker session via POST /v1/sessions and switches directly to its tab", async () => {
+  const sdks = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+  ];
+  const p = await boot({
+    sessions: [lead], search: "?ws=ws1&tab=dashboard",
+    routes: [[/^GET \/v1\/sdks$/, () => ({ sdks })]],
+  });
+  assert.equal(p.$("cw-overlay").classList.contains("hidden"), true);
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  assert.equal(p.$("cw-overlay").classList.contains("hidden"), false);
+  const sheet = p.$("cw-sheet");
+  assert.equal(sheet.querySelector("#cw-name").value, "agy", "defaults to agy when unused");
+  assert.equal(sheet.querySelector("#cw-sdk").value, "antigravity");
+  assert.equal(sheet.querySelector("#cw-model").value, "gemini-4-neon");
+
+  // Submit form -> POST /v1/sessions with kind: "coworker" and switch to new tab.
+  await sheet.querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.equal(p.$("cw-overlay").classList.contains("hidden"), true, "modal closes on success");
+  const post = p.posts().find((c) => c.url === "/v1/sessions");
+  assert.deepEqual(post.body, { workspaceId: "ws1", cwd: "/p/app", kind: "coworker", name: "agy", title: "agy", sdk: "antigravity", model: "gemini-4-neon" });
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=cw1", "switches directly to new coworker tab");
+  assert.ok(p.$("repo-tabs").querySelectorAll(".rtab").some((t) => t.dataset.tab === "cw1" && t.classList.contains("on")));
+});
+
+test("2-column Repo Dashboard: docs list, Track in git toggle, Save to Docs promote, inline Notes, and doc reader actions", async () => {
+  const now = Date.now();
+  const state = {
+    tracked: false,
+    docs: [{ name: "design.md", path: "/p/app/.ccmux/docs/design.md", title: "Design Plan", author: "agy", status: "active", updated: now - 60000, modifiedAt: now - 60000, tracked: false }],
+    recent: [{ sessionId: "cw1", path: "/brain/scratch.md", name: "scratch.md", title: "Scratch Ideas", source: "brain", modifiedAt: now - 120000, size: 420 }],
+    notes: "Shared note line",
+  };
+  const agy = { ...lead, id: "cw1", kind: "coworker", title: "agy", sdk: "antigravity", createdAt: 2 };
+  const planner = { ...lead, id: "pl1", kind: "planner", title: "Planner", createdAt: 3 };
+  const p = await boot({
+    sessions: [lead, agy, planner], search: "?ws=ws1&tab=dashboard",
+    routes: [
+      [/^GET \/v1\/workspaces\/ws1\/docs$/, () => ({ dir: state.tracked ? "/p/app/docs" : "/p/app/.ccmux/docs", tracked: state.tracked, docs: state.docs, recent: state.recent })],
+      [/^PUT \/v1\/workspaces\/ws1\/docs\/settings$/, (body) => { state.tracked = !!body.tracked; state.docs = state.docs.map((d) => ({ ...d, tracked: state.tracked })); return { dir: state.tracked ? "/p/app/docs" : "/p/app/.ccmux/docs", tracked: state.tracked }; }],
+      [/^POST \/v1\/workspaces\/ws1\/docs\/promote$/, () => {
+        const added = { name: "scratch.md", path: "/p/app/.ccmux/docs/scratch.md", title: "Scratch Ideas", author: "agy", status: "draft", updated: now, modifiedAt: now, tracked: state.tracked };
+        state.docs = [added, ...state.docs];
+        state.recent = [];
+        return added;
+      }],
+      [/^GET \/v1\/workspaces\/ws1\/docs\/file/, () => ({ ...state.docs[0], content: "# Design Plan\n\nDetails here." })],
+      [/^DELETE \/v1\/workspaces\/ws1\/docs\/file/, () => { state.docs = state.docs.slice(1); return {}; }],
+      [/^GET \/v1\/workspaces\/ws1\/scratchpad/, () => ({ content: state.notes, updatedAt: now, updatedBy: "Pat" })],
+      [/^PUT \/v1\/workspaces\/ws1\/scratchpad/, (body) => { state.notes = body.content; return { content: body.content, updatedAt: now, updatedBy: "Pat" }; }],
+      [/^POST \/v1\/todos$/, () => ({ id: 99 })],
+      [/^POST \/v1\/todos\/99\/task$/, () => ({ ok: true })],
+      [/^POST \/v1\/sessions\/lead1\/prompt$/, () => ({ id: "p99" })],
+    ],
+  });
+
+  // Mode chrome toggling: session-only controls hidden on Dashboard.
+  assert.equal(p.$("page").classList.contains("dash-mode"), true);
+  assert.equal(p.$("model-box").classList.contains("hidden"), true);
+  assert.equal(p.$("gauge").classList.contains("hidden"), true);
+  assert.equal(p.$("composer").classList.contains("hidden"), true);
+
+  // Docs & Plans card + Notes + Planner in Tasks card.
+  const dash = p.$("repo-dash");
+  assert.match(dash.querySelector(".dash-docs .dash-sub").textContent, /\.ccmux\/docs\/ \(excluded from git\)/);
+  assert.equal(dash.querySelectorAll(".dash-doc-row").length, 1);
+  assert.equal(dash.querySelectorAll(".dash-promote-row").length, 1);
+  assert.equal(dash.querySelector("#dash-notes-area").value, "Shared note line");
+  assert.match(dash.querySelector(".dash-tasks").textContent, /Planner/);
+
+  // Promote unsaved recent doc.
+  dash.querySelector(".dash-promote-row button").click();
+  await p.settle();
+  await p.settle();
+  assert.equal(dash.querySelectorAll(".dash-doc-row").length, 2);
+  assert.equal(dash.querySelectorAll(".dash-promote-row").length, 0);
+
+  // Toggle Track in git.
+  const chk = dash.querySelector("#dash-git-toggle");
+  chk.checked = true;
+  chk.onchange();
+  await p.settle();
+  await p.settle();
+  assert.match(dash.querySelector(".dash-docs .dash-sub").textContent, /app\/docs\/ \(tracked in git\)/);
+
+  // Open doc in side reader, verify actions (Ask Claude to review, Make task, Delete).
+  dash.querySelectorAll(".dash-doc-row")[0].click();
+  await p.settle();
+  await p.settle();
+  assert.equal(p.$("doc").classList.contains("hidden"), false);
+  assert.equal(p.$("page").classList.contains("doc-side"), true);
+  assert.match(p.$("doc").querySelector(".doc-review").textContent, /Ask Claude to review/, "defaults to non-author co-worker");
+  assert.ok(p.$("doc").querySelector(".doc-pick"), "dropdown shown when 2+ co-workers exist");
+
+  // Make task from doc reader.
+  p.$("doc").querySelector(".doc-maketask").click();
+  await p.settle();
+  assert.ok(p.posts().some((c) => c.url === "/v1/todos" && /scratch\.md/.test(c.body.text)));
+  assert.ok(p.posts().some((c) => c.url === "/v1/todos/99/task"));
+
+  // Delete doc from reader.
+  p.$("doc").querySelector(".doc-delete").click();
+  await p.settle();
+  assert.ok(p.book.calls.some((c) => c.method === "DELETE" && c.url.includes("/docs/file?name=scratch.md")));
+  assert.equal(p.$("doc").classList.contains("hidden"), true);
+
+  // Open remaining doc and Ask Claude to review -> sends prompt and switches to Claude tab.
+  dash.querySelectorAll(".dash-doc-row")[0].click();
+  await p.settle();
+  await p.settle();
+  p.$("doc").querySelector(".doc-review").click();
+  await p.settle();
+  const reviewPost = p.posts().find((c) => c.url === "/v1/sessions/lead1/prompt");
+  assert.ok(reviewPost && /Review .*design\.md/.test(reviewPost.body.text));
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=lead1");
+  assert.equal(p.$("page").classList.contains("dash-mode"), false, "switched to session tab, restoring session chrome");
+  assert.equal(p.$("composer").classList.contains("hidden"), false);
+
+  // Opening Planner from Dashboard shows temporary closable tab; clicking × returns to Dashboard.
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
+  await p.settle();
+  p.$("repo-dash").querySelector(".dash-tasks .dash-task-item button").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=pl1");
+  const x = p.$("repo-tabs").querySelector(".rtab-x");
+  assert.ok(x, "planner tab has close button");
+  x.click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard", "closing temporary tab returns to Dashboard");
 });

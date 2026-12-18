@@ -72,7 +72,8 @@ test("the sidebar is windows, then repos with their lead, then the threads filed
   assert.deepEqual(groups.map((g) => g.name), ["ChartLabs", "Other"], "a window with no repo is not listed");
   const [app, api] = groups[0].repos;
   assert.equal(app.lead.id, "lead");
-  assert.equal(app.state, "asleep");
+  assert.equal(app.leadState, "asleep");
+  assert.equal(app.state, "waiting", "rolled-up state across lead and non-ended sessions prioritizes waiting");
   assert.deepEqual(app.threads.map((t) => [t.session.id, t.title, t.state]), [["t1", "New thread", "waiting"], ["t2", "Drawings lost on exit", "running"]]);
   assert.deepEqual([api.name, api.lead, api.state, api.threads.length], ["backend", null, "asleep", 0]);
   assert.deepEqual(groups[0].repos.map((r) => r.name), ["app", "backend"], "repos by name, not the window's order");
@@ -208,4 +209,90 @@ test("sdkView and modelView switch catalogs cleanly between Claude and Antigravi
   assert.deepEqual(mv.options.map((o) => o.value), ["gemini-4-neon", "gemini-4-hydrogen"]);
   assert.equal(mv.wanted, "gemini-4-neon");
   assert.equal(m.defaultModelForSDK("antigravity", catalog), "gemini-4-neon");
+});
+
+test("rolled-up repo state priority: waiting > task waiting > done > running > stuck > idle > asleep", () => {
+  const ws = { id: "r1", name: "ccmux", repoPath: "/p/ccmux" };
+  const rowOf = (sessions) => m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], sessions)[0].repos[0];
+
+  const leadIdle = { id: "l", workspaceId: "r1", kind: "lead", state: "running", attention: "idle", createdAt: 1 };
+  const cwRun = { id: "c1", workspaceId: "r1", kind: "coworker", title: "agy", state: "running", attention: "running", createdAt: 2 };
+  const cwDone = { id: "c2", workspaceId: "r1", kind: "coworker", title: "rev", state: "running", attention: "done", attentionSince: 200, createdAt: 3 };
+  const cwWaitNew = { id: "c3", workspaceId: "r1", kind: "coworker", title: "w2", state: "running", attention: "needs_input", attentionSince: 500, createdAt: 4 };
+  const cwWaitOld = { id: "c4", workspaceId: "r1", kind: "coworker", title: "w1", state: "running", attention: "needs_input", attentionSince: 100, createdAt: 5 };
+
+  assert.equal(rowOf([]).state, "asleep");
+  assert.equal(rowOf([{ ...leadIdle, state: "asleep" }]).state, "asleep");
+  assert.equal(rowOf([leadIdle]).state, "idle");
+  assert.equal(rowOf([{ ...leadIdle, state: "asleep", stuck: true }]).state, "stuck");
+  assert.equal(rowOf([leadIdle, cwRun]).state, "running");
+  assert.equal(rowOf([leadIdle, cwRun, cwDone]).state, "done");
+  assert.equal(rowOf([leadIdle, cwRun, cwDone, cwWaitNew, cwWaitOld]).state, "waiting");
+  assert.equal(m.repoAlert(rowOf([leadIdle, cwWaitNew, cwWaitOld]), false).session.id, "c4", "oldest waiting session wins");
+
+  // Waiting task beats done/running/idle, but a waiting session beats a waiting task.
+  const doneRow = rowOf([leadIdle, cwDone]);
+  const taskAlert = m.repoAlert(doneRow, true);
+  assert.deepEqual([taskAlert.state, taskAlert.session, taskAlert.task], ["waiting", null, true]);
+  const waitRow = rowOf([leadIdle, cwWaitNew]);
+  const sessBeatsTask = m.repoAlert(waitRow, true);
+  assert.deepEqual([sessBeatsTask.state, sessBeatsTask.session.id, sessBeatsTask.task], ["waiting", "c3", false]);
+});
+
+test("repoClickTarget jumps to flashing session, active repo click opens Dashboard, quiet reopens last tab", () => {
+  const ws = { id: "r1", name: "ccmux", repoPath: "/p/ccmux" };
+  const lead = { id: "l", workspaceId: "r1", kind: "lead", state: "running", attention: "idle", createdAt: 1 };
+  const agy = { id: "a", workspaceId: "r1", kind: "coworker", title: "agy", sdk: "antigravity", state: "running", attention: "idle", createdAt: 2 };
+  const rowOf = (sessions) => m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], sessions)[0].repos[0];
+
+  // 1. Flashing orange -> flashing session; orange beats green.
+  const flashing = rowOf([{ ...lead, attention: "done", attentionSince: 10 }, { ...agy, attention: "needs_input", attentionSince: 20 }]);
+  assert.deepEqual(m.repoClickTarget(flashing, { sameRepo: false, lastTab: "dashboard" }), { kind: "session", id: "a" });
+
+  // 1b. Flashing green -> green session.
+  const green = rowOf([{ ...lead, attention: "done", attentionSince: 10 }, agy]);
+  assert.deepEqual(m.repoClickTarget(green, { sameRepo: true, activeTab: "a" }), { kind: "session", id: "l" });
+
+  // 1c. Only a task needs a person -> Dashboard.
+  const quiet = rowOf([lead, agy]);
+  assert.deepEqual(m.repoClickTarget(quiet, { taskNeeds: true, lastTab: "a" }), { kind: "dash", ws: "r1" });
+
+  // 2. Quiet + clicking active repo while on session tab -> Dashboard.
+  assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: true, activeTab: "a", lastTab: "a" }), { kind: "dash", ws: "r1" });
+
+  // 3. Quiet from another repo -> reopens last tab if still live, else Dashboard.
+  assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "a" }), { kind: "session", id: "a" });
+  assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "ended-id" }), { kind: "dash", ws: "r1" });
+  assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "" }), { kind: "dash", ws: "r1" });
+});
+
+test("repoTabs orders Dashboard, lead (or Claude draft), coworkers oldest first, and temporary tab", () => {
+  const ws = { id: "r1", name: "ccmux", repoPath: "/p/ccmux" };
+  const lead = { id: "l", workspaceId: "r1", kind: "lead", sdk: "claude", state: "running", attention: "idle", createdAt: 1 };
+  const agy = { id: "c1", workspaceId: "r1", kind: "coworker", title: "agy", sdk: "antigravity", state: "running", attention: "running", createdAt: 2 };
+  const rev = { id: "c2", workspaceId: "r1", kind: "coworker", title: "reviewer", sdk: "claude", state: "running", attention: "needs_input", createdAt: 3 };
+  const planner = { id: "p1", workspaceId: "r1", kind: "planner", title: "Planner", state: "running", attention: "idle", createdAt: 4 };
+  const builder = { id: "b1", workspaceId: "r1", role: "builder", title: "Task #42: Fix", state: "running", attention: "running", createdAt: 5 };
+  const r = m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], [rev, lead, agy, planner, builder])[0].repos[0];
+
+  const tabs = m.repoTabs(r, { activeTab: "dashboard", docCount: 3, taskNeeds: true, ws });
+  assert.deepEqual(tabs.map((t) => [t.id, t.label, t.tag || "", t.on]), [
+    ["dashboard", "Dashboard", "", true],
+    ["l", "Claude", "claude", false],
+    ["c1", "agy", "agy", false],
+    ["c2", "reviewer", "claude", false],
+  ]);
+  assert.equal(tabs[0].count, 3);
+  assert.equal(tabs[0].alert, "waiting");
+
+  const withBuilder = m.repoTabs(r, { activeTab: "b1", activeSession: builder, ws });
+  assert.equal(withBuilder[withBuilder.length - 1].label, "Task #42");
+  assert.equal(withBuilder[withBuilder.length - 1].temp, true);
+
+  const noLead = m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], [])[0].repos[0];
+  const draftTabs = m.repoTabs(noLead, { activeTab: "lead-draft", ws });
+  assert.deepEqual(draftTabs.map((t) => [t.id, t.kind, t.label, t.on]), [
+    ["dashboard", "dash", "Dashboard", false],
+    ["lead-draft", "draft", "Claude", true],
+  ]);
 });

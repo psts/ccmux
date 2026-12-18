@@ -9,6 +9,7 @@
   const node = typeof module !== "undefined" && module.exports;
   const Doc = node ? require("./threaddoc.js") : root.ccmuxThreadDoc;
   const MD = node ? require("./threadmd.js") : root.ccmuxThreadMD;
+  const Dash = node ? require("./threaddash.js") : root.ccmuxThreadDash;
   const KEY = "ccmux-doc-width";
 
   // create wires the panel. d: {doc, page, panel, main (elements), read(path),
@@ -17,7 +18,7 @@
   // right of the sidebar, none on a phone), history, entry() (the history
   // state of a view, threadphone.js), storage(), later(fn, ms)}.
   function create(d) {
-    const st = { path: "", view: null, error: "", back: [], asked: 0, reading: false, seen: null, last: "", busy: false, full: false, entry: false };
+    const st = { path: "", view: null, error: "", back: [], asked: 0, reading: false, seen: null, last: "", busy: false, full: false, entry: false, repo: null, feedback: "", pickedTarget: "", barSig: "" };
     const el = (tag, cls, text) => { const e = d.doc.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
     const button = (cls, text, label, fn) => { const b = el("button", cls, text); b.type = "button"; b.title = label; b.setAttribute("aria-label", label); b.onclick = fn; return b; };
     const isOpen = () => !!st.path;
@@ -33,22 +34,24 @@
       const head = el("div", "doc-head"), title = el("div", "doc-title");
       title.append(name, when);
       head.append(back, title, copy, close);
+      const bar = el("div", "doc-bar hidden");
       const note = el("div", "doc-note hidden");
       note.setAttribute("role", "status");
       const body = el("div", "doc-body");
       body.tabIndex = 0;
-      d.panel.append(grip, head, note, body);
+      d.panel.append(grip, head, bar, note, body);
       dragBy(grip);
-      return { back, name, when, copy, note, body };
+      return { back, name, when, copy, bar, note, body };
     }
 
     // --- reading ---
 
     async function load(place) {
-      const asked = ++st.asked, path = st.path;
+      const asked = ++st.asked, path = st.path, repo = st.repo;
       st.reading = true;
       if (st.view) st.seen = st.last;
-      const got = await d.read(path).then((view) => ({ view }), (e) => ({ error: e.message || "no answer" }));
+      const req = repo ? repo.read() : d.read(path);
+      const got = await req.then((view) => ({ view }), (e) => ({ error: e.message || "no answer" }));
       if (asked !== st.asked) return; // closed, or another file was opened
       st.reading = false;
       if (got.view && typeof got.view.content !== "string") got.error = "The file could not be read";
@@ -57,7 +60,7 @@
       Object.assign(st, { view: got.view, error: "" });
       if (!same) text(place);
       draw();
-      d.learn(got.view.path, got.view);
+      if (!repo) d.learn(got.view.path, got.view);
       d.changed();
     }
 
@@ -65,17 +68,97 @@
     function text(place) {
       const at = place === undefined ? ui.body.scrollTop : place;
       ui.body.textContent = "";
-      ui.body.appendChild(MD.render(d.doc, el("div", "md doc-text"), st.view.content, { soft: true, open: openFrom }));
+      const openLink = st.repo ? null : openFrom;
+      ui.body.appendChild(MD.render(d.doc, el("div", "md doc-text"), st.view.content, { soft: true, open: openLink }));
       ui.body.scrollTop = at || 0;
     }
 
-    // draw is everything but the text: the head, and what went wrong.
+    // drawBar renders metadata and actions (Ask to review, Make task, Delete)
+    // when viewing a Dashboard repo doc.
+    function drawBar() {
+      if (!st.repo || !st.view) {
+        ui.bar.classList.add("hidden");
+        st.barSig = "";
+        return;
+      }
+      const docView = { ...st.repo, ...st.view };
+      const targets = st.repo.targets ? st.repo.targets() : [];
+      const picked = targets.find((t) => t.id === st.pickedTarget) || (Dash ? Dash.pickReviewer(targets, docView.author) : targets[0]) || null;
+      if (picked) st.pickedTarget = picked.id;
+      const sig = JSON.stringify([st.repo.wsId, st.repo.name, docView.status, docView.author, docView.tracked, targets.map((t) => [t.id, t.label]), st.pickedTarget, st.feedback]);
+      ui.bar.classList.remove("hidden");
+      if (sig === st.barSig) return;
+      st.barSig = sig;
+      ui.bar.textContent = "";
+      const meta = el("div", "doc-bar-meta");
+      const badge = Dash && Dash.statusBadge(docView.status);
+      if (badge) meta.append(el("span", "dash-badge" + (badge.cls ? " " + badge.cls : ""), badge.text));
+      if (docView.tracked) meta.append(el("span", "dash-badge git", "git"));
+      if (docView.author) meta.append(el("span", "doc-bar-author", docView.author));
+      if (st.feedback) meta.append(el("span", "doc-bar-feedback", st.feedback));
+      const acts = el("div", "doc-bar-acts");
+      if (picked && st.repo.onReview) {
+        const reviewBtn = button("doc-btn doc-review", `Ask ${picked.label} to review`, `Ask ${picked.label} to review`, async () => {
+          const cur = targets.find((t) => t.id === st.pickedTarget) || picked;
+          reviewBtn.disabled = true;
+          try { await st.repo.onReview(cur, docView); } catch (e) { st.error = e.message || "Could not send"; draw(); }
+          reviewBtn.disabled = false;
+        });
+        if (targets.length > 1) {
+          const pick = el("select", "doc-pick");
+          pick.setAttribute("aria-label", "Co-worker to ask for review");
+          for (const t of targets) {
+            const opt = el("option", "", t.label);
+            opt.value = t.id;
+            pick.appendChild(opt);
+          }
+          pick.value = picked.id;
+          pick.onchange = () => {
+            st.pickedTarget = pick.value;
+            const cur = targets.find((t) => t.id === pick.value) || picked;
+            reviewBtn.textContent = `Ask ${cur.label} to review`;
+          };
+          acts.append(pick);
+        }
+        acts.append(reviewBtn);
+      }
+      if (st.repo.onMakeTask) {
+        const taskBtn = button("doc-btn doc-primary doc-maketask", "Make task", "Add a to-do and send to planner", async () => {
+          taskBtn.disabled = true;
+          try {
+            const msg = await st.repo.onMakeTask(docView);
+            st.feedback = msg || "Sent to planner";
+            st.error = "";
+            draw();
+          } catch (e) {
+            st.error = e.message || "Could not make task";
+            draw();
+          }
+          taskBtn.disabled = false;
+        });
+        acts.append(taskBtn);
+      }
+      if (st.repo.onDelete) {
+        const delBtn = button("doc-btn doc-danger doc-delete", "Delete", "Delete this document", async () => {
+          delBtn.disabled = true;
+          try { await st.repo.onDelete(docView); } catch (e) { st.error = e.message || "Could not delete"; draw(); }
+          delBtn.disabled = false;
+        });
+        acts.append(delBtn);
+      }
+      ui.bar.append(meta, acts);
+    }
+
+    // draw is everything but the text: the head, actions bar, and what went wrong.
     function draw() {
-      ui.name.textContent = Doc.nameOf(st.path);
-      ui.name.title = st.path;
-      ui.when.textContent = st.view ? `Updated ${d.ago(st.view.modifiedAt)}` : st.error ? "" : "Opening…";
+      const repoTitle = st.repo && ((st.view && st.view.title) || st.repo.title);
+      ui.name.textContent = repoTitle || Doc.nameOf(st.path);
+      ui.name.title = (st.view && st.view.path) || st.path;
+      const ts = st.view && (st.view.updated || st.view.modifiedAt);
+      ui.when.textContent = st.view ? `Updated ${d.ago(ts)}` : st.error ? "" : "Opening…";
       ui.back.classList.toggle("hidden", !st.back.length);
       ui.copy.classList.toggle("hidden", !st.view);
+      drawBar();
       const stale = st.view ? `Not read again: ${st.error}. This is the text from before.` : st.error + ".";
       ui.note.textContent = st.error ? stale.replace(/\.\./g, ".") : "";
       ui.note.classList.toggle("hidden", !st.error);
@@ -83,7 +166,7 @@
 
     // put has the reader show path from the start of it.
     function put(path, place) {
-      Object.assign(st, { path, view: null, error: "", seen: null, last: "" });
+      Object.assign(st, { path, view: null, error: "", seen: null, last: "", barSig: "" });
       ui.body.textContent = "";
       draw();
       load(place || 0);
@@ -94,8 +177,26 @@
       if (!d.session()) return;
       const was = isOpen();
       st.back = [];
-      if (was && (path === st.path || (st.view && path === st.view.path))) { load(); draw(); return; }
+      if (was && !st.repo && (path === st.path || (st.view && path === st.view.path))) { load(); draw(); return; }
+      Object.assign(st, { repo: null, feedback: "", pickedTarget: "", barSig: "" });
       put(path);
+      if (!was) show();
+      d.changed();
+    }
+
+    // openRepoDoc shows a shared Dashboard repo doc with review/task/delete actions.
+    function openRepoDoc(spec) {
+      if (!spec || !spec.name) return;
+      const was = isOpen();
+      if (was && st.repo && st.repo.wsId === spec.wsId && st.repo.name === spec.name) {
+        st.repo = spec;
+        load();
+        draw();
+        return;
+      }
+      st.back = [];
+      Object.assign(st, { repo: spec, feedback: "", pickedTarget: "", barSig: "" });
+      put(spec.path || spec.name);
       if (!was) show();
       d.changed();
     }
@@ -119,7 +220,7 @@
     function watch(turns, busy) {
       const ended = st.busy && !busy;
       st.busy = busy;
-      if (!isOpen()) return;
+      if (!isOpen() || st.repo) return;
       st.last = Doc.lastWrite(turns, st.view ? st.view.path : st.path);
       if (st.seen === null) st.seen = st.last;
       if (!st.reading && st.view && (ended || st.last !== st.seen)) load();
@@ -159,11 +260,12 @@
     function hide() {
       if (!isOpen()) return;
       st.asked++;
-      Object.assign(st, { path: "", view: null, error: "", back: [], reading: false, full: false });
+      Object.assign(st, { path: "", view: null, error: "", back: [], reading: false, full: false, repo: null, feedback: "", pickedTarget: "", barSig: "" });
       d.hold(() => {
         d.panel.classList.add("hidden");
         d.page.classList.remove("doc-side", "doc-full");
         d.main.inert = false;
+        ui.bar.classList.add("hidden");
         ui.body.textContent = "";
       });
       d.changed();
@@ -239,7 +341,13 @@
       grip.addEventListener("dblclick", () => { keep(0); d.hold(layout); });
     }
 
-    return { open, watch, popped, left, over, escape, covers: () => isOpen() && st.full, resized: () => { if (isOpen()) d.hold(layout); }, tick: () => { if (isOpen()) draw(); }, path: () => (st.view ? st.view.path : st.path) };
+    return {
+      open, openRepoDoc, close: closeIt, watch, popped, left, over, escape,
+      covers: () => isOpen() && st.full, resized: () => { if (isOpen()) d.hold(layout); },
+      tick: () => { if (isOpen()) draw(); },
+      path: () => (st.view ? st.view.path : st.path),
+      repoDocName: () => (st.repo ? st.repo.name : ""),
+    };
   }
 
   const api = { create, KEY };

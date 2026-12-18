@@ -85,27 +85,158 @@
 
   const repoName = (ws) => ws.name || String(ws.repoPath || "").split("/").filter(Boolean).pop() || "repo";
 
-  // titleOf is what a session's row and header show: a lead is its repo, a
-  // repo's planner (the session Make task sends to-do items to) is
-  // "Planner" and never its first prompt, a thread its title (its first
-  // prompt names it; until then it is new).
+  const shortName = (busName, repo) => {
+    const b = String(busName || "");
+    if (repo && b.startsWith(repo + "-")) return b.slice(repo.length + 1);
+    return b;
+  };
+
+  // titleOf is what a session's header shows: a lead is its repo, a
+  // co-worker its title or short name, a repo's planner (the session Make
+  // task sends to-do items to) is "Planner" and never its first prompt, a
+  // legacy thread its title.
   function titleOf(session, ws) {
     if (session.kind === "agent") return ws ? repoName(ws) : session.title || session.name || "agent";
     if (session.kind === "lead") return ws ? repoName(ws) : session.title || "lead";
+    if (session.kind === "coworker") return session.title || shortName(session.name, ws ? repoName(ws) : "") || sdkLabel(session.sdk);
     if (session.kind === "planner") return session.title || "Planner";
     return session.title || "New thread";
   }
 
-  // repoRow is one repo with its lead and its threads, oldest thread first.
-  // A thread's helper in this repo is no thread of the repo: it is filed
-  // under its own thread, in the repo that leads it (threadteam.js).
+  // tabLabel is what a session's tab in the top repo tab strip shows.
+  function tabLabel(session, ws) {
+    if (!session) return "Claude";
+    if (session.kind === "lead") return session.title || sdkLabel(session.sdk);
+    if (session.kind === "coworker") return session.title || shortName(session.name, ws ? repoName(ws) : "") || (normalizeSDK(session.sdk) === "antigravity" ? "agy" : "Claude");
+    if (session.kind === "planner") return session.title || "Planner";
+    if (session.role === "builder") {
+      const m = /task\s*#(\d+)/i.exec(session.title || "") || /-task-(\d+)$/i.exec(session.name || "");
+      if (m) return "Task #" + m[1];
+      return session.title || "Builder";
+    }
+    if (session.role === "helper") return session.title || shortName(session.name, ws ? repoName(ws) : "") || "Helper";
+    return session.title || "Thread";
+  }
+
+  const harnessTag = (sdk) => (normalizeSDK(sdk) === "antigravity" ? "agy" : "claude");
+
+  // repoAlert rolls up state across all non-ended sessions of repo r AND any
+  // unfinished task for that repo needing a person:
+  // waiting (orange) > done (green) > running > stuck > idle > unknown > asleep.
+  // Within waiting or done, the oldest waiting/done session wins.
+  function repoAlert(r, taskNeeds) {
+    const entries = [];
+    if (r && r.lead) entries.push({ session: r.lead, state: r.leadState !== undefined ? r.leadState : stateOf(r.lead) });
+    for (const t of (r && r.threads) || []) entries.push({ session: t.session, state: t.state !== undefined ? t.state : stateOf(t.session) });
+    const oldest = (list) => list.slice().sort((a, b) => ((a.session.attentionSince || a.session.createdAt || 0) - (b.session.attentionSince || b.session.createdAt || 0)))[0].session;
+    const by = (want) => entries.filter((e) => want.includes(e.state));
+    const waiting = by(["waiting"]);
+    if (waiting.length) return { state: "waiting", session: oldest(waiting), task: false };
+    if (taskNeeds) return { state: "waiting", session: null, task: true };
+    const done = by(["done"]);
+    if (done.length) return { state: "done", session: oldest(done), task: false };
+    const running = by(["running", "merging"]);
+    if (running.length) return { state: "running", session: running[0].session, task: false };
+    const stuck = by(["stuck"]);
+    if (stuck.length) return { state: "stuck", session: stuck[0].session, task: false };
+    if (by(["idle"]).length) return { state: "idle", session: null, task: false };
+    if (by(["unknown"]).length) return { state: "unknown", session: null, task: false };
+    return { state: "asleep", session: null, task: false };
+  }
+
+  // rollupRepo updates r.alert and r.state in place after team decoration
+  // and task checks have run.
+  function rollupRepo(r, taskNeeds) {
+    r.alert = repoAlert(r, !!taskNeeds);
+    r.state = r.alert.state;
+    return r;
+  }
+
+  // repoClickTarget picks where clicking a repo row in the sidebar lands:
+  // 1. Flashing (waiting or done): jump straight to the flashing session
+  //    (orange beats green, oldest first; task-only waiting opens Dashboard).
+  // 2. Quiet + clicking the already-selected repo while on a session tab:
+  //    jump to Dashboard.
+  // 3. Quiet otherwise: reopen the last open tab for this repo if still live,
+  //    else Dashboard.
+  function repoClickTarget(r, opts) {
+    const o = opts || {};
+    const alert = repoAlert(r, !!o.taskNeeds);
+    if (alert.state === "waiting" || alert.state === "done") {
+      return alert.session ? { kind: "session", id: alert.session.id } : { kind: "dash", ws: r.id };
+    }
+    if (o.sameRepo && o.activeTab && o.activeTab !== "dashboard") {
+      return { kind: "dash", ws: r.id };
+    }
+    if (o.lastTab && o.lastTab !== "dashboard") {
+      const live = [r.lead, ...((r.threads || []).map((t) => t.session))].filter(Boolean);
+      if (live.some((s) => s.id === o.lastTab && s.state !== "done")) return { kind: "session", id: o.lastTab };
+    }
+    return { kind: "dash", ws: r.id };
+  }
+
+  // repoTabs returns the slim top tab strip items for a repo workspace:
+  // Dashboard, then lead (or Claude draft), then coworkers oldest first,
+  // plus a temporary closable tab when viewing a planner/builder/legacy thread.
+  function repoTabs(r, opts) {
+    const o = opts || {};
+    const active = o.activeTab || "dashboard";
+    const tabs = [{
+      id: "dashboard", kind: "dash", ws: r.id, label: "Dashboard",
+      count: o.docCount || 0, alert: o.taskNeeds ? "waiting" : "", on: active === "dashboard",
+    }];
+    if (r.lead) {
+      tabs.push({
+        id: r.lead.id, kind: "session", session: r.lead, label: tabLabel(r.lead, o.ws),
+        tag: harnessTag(r.lead.sdk), state: r.leadState !== undefined ? r.leadState : stateOf(r.lead),
+        on: active === r.lead.id,
+      });
+    } else {
+      tabs.push({
+        id: "lead-draft", kind: "draft", ws: r.id, as: "lead", label: "Claude",
+        tag: "claude", state: "asleep", on: active === "lead-draft",
+      });
+    }
+    for (const t of (r.threads || []).filter((x) => x.session.kind === "coworker")) {
+      tabs.push({
+        id: t.session.id, kind: "session", session: t.session, label: tabLabel(t.session, o.ws),
+        tag: harnessTag(t.session.sdk), state: t.state, on: active === t.session.id,
+      });
+    }
+    const cur = o.activeSession;
+    if (cur && cur.workspaceId === r.id && !tabs.some((x) => x.id === cur.id)) {
+      tabs.push({
+        id: cur.id, kind: "session", session: cur, label: tabLabel(cur, o.ws),
+        tag: "", state: stateOf(cur), on: active === cur.id, temp: true,
+      });
+    }
+    return tabs;
+  }
+
+  const TAB_KEY = "ccmux-repo-tab:";
+  function readLastTab(st, wsId) {
+    if (!st || !wsId || typeof st.getItem !== "function") return "";
+    try { return st.getItem(TAB_KEY + wsId) || ""; } catch (_) { return ""; }
+  }
+  function saveLastTab(st, wsId, tab) {
+    if (!st || !wsId || !tab || typeof st.setItem !== "function") return;
+    try { st.setItem(TAB_KEY + wsId, String(tab)); } catch (_) {}
+  }
+
+  // repoRow is one repo with its lead, coworkers, and other non-ended
+  // sessions, plus its rolled-up state across all of them.
+  // A thread's helper in this repo is filed under its own team, never here.
   function repoRow(ws, sessions) {
     const mine = sessions.filter((s) => s.workspaceId === ws.id && s.state !== "done" && s.role !== "helper");
     const lead = mine.find((s) => s.kind === "lead") || null;
-    const threads = mine.filter((s) => s !== lead).sort((a, b) => a.createdAt - b.createdAt);
+    const threads = mine.filter((s) => s !== lead).sort((a, b) => a.createdAt - b.createdAt)
+      .map((s) => ({ session: s, title: titleOf(s, ws), state: stateOf(s) }));
+    const leadState = stateOf(lead);
+    const alert = repoAlert({ lead, leadState, threads }, false);
     return {
-      id: ws.id, name: repoName(ws), path: ws.repoPath || "", sync: syncOf(ws.git), lead, state: stateOf(lead),
-      threads: threads.map((s) => ({ session: s, title: titleOf(s, ws), state: stateOf(s) })),
+      id: ws.id, name: repoName(ws), path: ws.repoPath || "", sync: syncOf(ws.git),
+      lead, leadState, state: alert.state, alert, threads,
+      coworkers: threads.filter((t) => t.session.kind === "coworker"),
     };
   }
 
@@ -275,7 +406,11 @@
     return Math.round(s / 86400) + " d ago";
   }
 
-  const api = { SDKS, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tree, sdkView, defaultModelForSDK, modelView, ago };
+  const api = {
+    SDKS, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, harnessTag,
+    repoAlert, rollupRepo, repoClickTarget, repoTabs, readLastTab, saveLastTab, TAB_KEY,
+    tree, sdkView, defaultModelForSDK, modelView, ago,
+  };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadModel = api;
 })(typeof window !== "undefined" ? window : this);

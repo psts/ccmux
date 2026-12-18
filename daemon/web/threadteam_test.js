@@ -159,3 +159,15 @@ test("a planner's side helpers are its team, apart from the main session's", () 
   assert.equal(t.metaLine(planBackend, withPlanner, workspaces, "ChartLabs", bothSides), "ChartLabs · helper in backend · lead: app's planner");
   assert.equal(t.subLine(plannerApp, withPlanner, workspaces, undefined, bothSides), "with backend · idle");
 });
+
+test("a co-worker leads its own side thread of helpers", () => {
+  const cw = { id: "CW", workspaceId: "app", kind: "coworker", title: "agy", state: "running", attention: "idle", createdAt: 7, name: "app-agy" };
+  const cwHelper = { id: "CWH", workspaceId: "api", threadId: 12, role: "helper", state: "running", attention: "idle", createdAt: 8, name: "backend-for-app-agy", readOnly: true };
+  const sideList = [...bothSides, { id: 12, kind: "side", leadSession: "CW", state: "open" }];
+  assert.equal(t.leadsSide(cw), true);
+  assert.equal(t.teamId(cw, sideList), 12);
+  assert.deepEqual(t.helperRows(cw, [...withPlanner, cw, cwHelper], workspaces, sideList), [
+    { id: "CW", name: "app", bus: "app-agy", role: "lead", state: "idle", doing: "Idle.", where: "repo folder · co-worker" },
+    { id: "CWH", name: "backend", bus: "backend-for-app-agy", role: "helper", state: "idle", doing: "Idle.", where: "repo folder · read only" },
+  ]);
+});

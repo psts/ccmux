@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/settings.css">
   <link rel="stylesheet" href="/tasks.css">
   <link rel="stylesheet" href="/threadtodo.css">
+  <link rel="stylesheet" href="/threaddash.css">
 </head>
 <body>
   <!-- The thread page: runner sessions (Claude on the Agent SDK) worked with
@@ -39,8 +40,8 @@
 
     <main id="main">
       <header id="head">
-        <!-- A phone only (threadphone.js): back to the list of threads -->
-        <button id="side-toggle" type="button" aria-label="Back to the threads">&#8249; Threads</button>
+        <!-- A phone only (threadphone.js): back to the list of repos -->
+        <button id="side-toggle" type="button" aria-label="Back to the repos">&#8249; Repos</button>
         <div class="head-title">
           <div class="title-row">
             <h1 id="title">Threads</h1>
@@ -76,7 +77,6 @@
         </div>
         <span id="gauge" class="gauge hidden"></span>
         <button id="past" class="plain hidden" type="button" title="This agent's earlier conversations, read only">Earlier</button>
-        <button id="new-thread" class="primary-sm hidden" type="button" title="A new thread in this repo: its own session, and its own copy of the repo once it changes something">+ New thread</button>
         <button id="notes" class="head-icon hidden" type="button" title="Notes" aria-label="Notes">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l3 3v15H6z"/><path d="M9 9h6M9 13h6M9 17h4"/></svg>
           <span class="sheet-label">Notes</span>
@@ -84,8 +84,6 @@
         <details id="more" class="more hidden">
           <summary title="More">&#8943;</summary>
           <div class="more-menu">
-            <button id="merge-thread" type="button" title="Land every member's branch through its repo's checks">Merge thread</button>
-            <button id="end-thread" type="button" title="Stand every helper down and close the thread">Close thread</button>
             <button id="restart" type="button" title="Start this session again on the same conversation: it picks up new Claude Code, SDK, plugins and skills">Restart</button>
             <button id="start-over" type="button" title="A new conversation; this one stays above a divider">Start over</button>
             <button id="rename" type="button">Rename</button>
@@ -97,6 +95,9 @@
              holds the pickers, actions, gauge and the right panel there -->
         <button id="info" class="head-icon" type="button" title="Details" aria-label="Details and actions">&#9432;</button>
       </header>
+
+      <!-- Slim top tab strip for a repo: Dashboard, co-workers, + Co-worker -->
+      <div id="repo-tabs" class="tab-strip hidden" role="tablist" aria-label="Repo views"></div>
 
       <div id="model-bar" class="bar blue hidden" role="status">
         <span id="model-bar-text" class="grow"></span>
@@ -127,8 +128,12 @@
         <div id="blocks" class="blocks"></div>
         <div id="cards" class="cards"></div>
         <div id="key-asks" class="cards"></div>
-        <div id="empty" class="empty">Pick a repo on the left to talk to its lead, or start a thread.</div>
+        <div id="empty" class="empty">Pick a repo on the left to open its dashboard or co-workers.</div>
       </div>
+
+      <!-- A repo's 2-column Dashboard (threaddashctl.js): Docs & Plans, Notes,
+           Tasks and To-dos, in place of the conversation on the Dashboard tab. -->
+      <div id="repo-dash" class="dash hidden"></div>
 
       <!-- A group's task queue (taskview.js, threadtasks.js), in place of
            the conversation while it is open. -->
@@ -244,6 +249,11 @@
     <div id="notes-sheet" class="sheet notes-sheet" role="dialog" aria-modal="true" aria-label="Notes"></div>
   </div>
 
+  <!-- Add a co-worker session to a repo (threaddashctl.js). -->
+  <div id="cw-overlay" class="overlay hidden">
+    <div id="cw-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Add co-worker"></div>
+  </div>
+
   <!-- The Settings window (settingsmodal.js) makes its own markup, and each
        tab is its own file; the lens loads the same block. This page's own
        tabs join it from threadcapsctl.js (Skills and plugins) and
@@ -319,6 +329,8 @@
   <script src="/threadkeysctl.js"></script>
   <script src="/notes.js"></script>
   <script src="/threadnotesctl.js"></script>
+  <script src="/threaddash.js"></script>
+  <script src="/threaddashctl.js"></script>
   <script src="/drawerswipe.js"></script>
   <script src="/threadphone.js"></script>
   <script src="/threads.js"></script>

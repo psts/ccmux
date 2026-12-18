@@ -6,7 +6,6 @@
   "use strict";
   const MD = window.ccmuxThreadMD;
   const Model = window.ccmuxThreadModel;
-  const Tq = window.ccmuxTaskList;
   const Work = window.ccmuxThreadWork;
 
   const el = (tag, cls, text) => {
@@ -339,61 +338,10 @@
       s.alert ? el("span", "st-alert", String(s.alert)) : null);
   }
 
-  // repoTaskRows are the unfinished tasks a repo has a part in, under its
-  // row like its threads, one line each: a dot (amber when it waits on a
-  // person), its title and its number. Its status is in the row's title.
-  // One opens the group's queue at that task. list is the repo's tasks
-  // less those its builder's session row already stands for (repoEl).
-  function repoTaskRows(g, r, ctx, list) {
-    const T = ctx.tasks;
-    if (!list.length) return null;
-    const on = T.taskOn(g, r);
-    const box = el("div", "repo-tasks");
-    for (const t of list) {
-      const row = el("button", "side-task" + (on ? " on" : "") + (Tq.needsPerson(t) ? " alert" : ""));
-      row.type = "button";
-      row.title = Tq.statusWord(t.status) + ". Open it in the group's task queue";
-      row.onclick = () => T.pickTask(g, r, t);
-      add(box, add(row, el("span", "st-dot"), el("span", "st-name", t.title), el("span", "st-id", "#" + t.id)));
-    }
-    return box;
-  }
-
-  // repoTasksOf is a repo's unfinished tasks (ctx.tasks) split in two: the
-  // ones a builder session listed under the repo already stands for (by
-  // session id, Tq.builderTasks), and the rest, which keep their own rows.
-  // A running task so shows once, as its builder's conversation.
-  function repoTasksOf(g, r, ctx) {
-    const all = g && ctx.tasks ? ctx.tasks.repoTasks(g, r) : [];
-    const built = Tq.builderTasks(all, r.path, new Set(r.threads.map((t) => t.session.id)));
-    const shown = new Set(built.values());
-    return { built, rest: all.filter((t) => !shown.has(t)) };
-  }
-
-  // threadRow is one of a repo's sessions. task is the task it builds when
-  // that task's own row is left out: one that needs a person then puts the
-  // task row's amber on this row's dot, and its status in the title.
-  // A right-click opens its menu (ctx.menu "thread"): the session's own
-  // actions, then its repo's (r). It has no "⋯" of its own: the repo's
-  // grid pins that button to the repo's row (threads.css).
-  function threadRow(t, ctx, task, r) {
-    const ask = !!task && Tq.needsPerson(task);
-    const tr = el("button", "row thread" + (ctx.isSession(t.session) ? " on" : "") + attClass(t.state) + (ask ? " task-alert" : ""));
-    tr.type = "button";
-    tr.title = ask ? Tq.statusWord(task.status) + ": task #" + task.id + " waits on you" : t.sub || Model.stateLabel(t.state).toLowerCase();
-    tr.onclick = () => ctx.pickSession(t.session);
-    tr.oncontextmenu = (e) => { e.preventDefault(); ctx.menu("thread", { session: t.session, repo: r }, e); };
-    return add(tr, el("span", "dot " + t.state), add(el("span", "row-body"), el("span", "row-name", t.title)));
-  }
-
   // todoBadge is a repo's to-do list in the sidebar (ctx.todos,
-  // threadtodoview.js): a pill on the repo's row, left of its branch, with
-  // how many items wait for someone, coloured by the most urgent of them;
-  // its title says what they are. It opens the list in the main area. A
-  // repo with nothing on its list has none, except the repo the page is in,
-  // so a person can always add the first item. It is the row's sibling in
-  // the repo's grid, laid over the row (threads.css), not inside it: a
-  // button in a button is not allowed, and its click would pick the repo.
+  // threadtodoview.js): a pill on the repo's row, right of its sync arrows,
+  // with how many items wait for someone, coloured by the most urgent of them;
+  // clicking it opens the repo's Dashboard focused on the To-dos card.
   function todoBadge(r, ctx) {
     const D = ctx.todos;
     if (!D) return null;
@@ -424,21 +372,56 @@
     return mark;
   }
 
+  // repoEl is strictly 1 row per repo: rolled-up state dot on the left,
+  // repo name, sync arrows, right-click menu button (phone), and to-do pill.
   function repoEl(r, ctx, g) {
     const box = el("div", "repo");
-    const row = el("button", "row" + (ctx.isLead(r) ? " on" : "") + attClass(r.state));
+    const row = el("button", "row" + (ctx.inRepo(r) ? " on" : "") + attClass(r.state));
     row.type = "button";
-    row.title = (r.path ? r.path + "\n" : "") + (r.lead ? "lead " + Model.stateLabel(r.state).toLowerCase() : "no lead yet");
-    row.onclick = () => ctx.pickRepo(r);
-    // Only whether it is level with its trunk shows here; the rest of its
-    // git state is in the Git tab (threadcommits.js).
+    const statusText = r.alert && r.alert.task ? "task needs you" : Model.stateLabel(r.state).toLowerCase();
+    row.title = (r.path ? r.path + "\n" : "") + statusText;
+    row.onclick = () => ctx.pickRepo(r, g);
     const top = add(el("span", "row-top cols"), el("span", "row-name", r.name), syncMark(r.sync));
     add(box, add(row, el("span", "dot " + r.state), add(el("span", "row-body"), top)), withMenu(row, "repo", r, ctx));
     const todo = todoBadge(r, ctx);
     if (todo) add(box, todo);
-    const tasks = repoTasksOf(g, r, ctx);
-    for (const t of r.threads) add(box, threadRow(t, ctx, tasks.built.get(t.session.id), r));
-    return add(box, g ? repoTaskRows(g, r, ctx, tasks.rest) : null);
+    return box;
+  }
+
+  // tabStrip draws the slim top repo tab strip under the repo header:
+  // [ Dashboard (count) ] [ ● Claude (claude) ] [ ● agy (agy) ] [ + Co-worker ]
+  function tabStrip(box, tabs, ctx) {
+    box.textContent = "";
+    for (const t of tabs) {
+      const att = t.kind === "dash" ? (t.alert ? " att-" + t.alert : "") : attClass(t.state);
+      const btn = el("button", "rtab" + (t.on ? " on" : "") + att + (t.temp ? " temp" : ""));
+      btn.type = "button";
+      btn.setAttribute("role", "tab");
+      btn.setAttribute("aria-selected", String(!!t.on));
+      btn.dataset.tab = t.id;
+      if (t.kind !== "dash") add(btn, el("span", "dot " + t.state));
+      add(btn, el("span", "rtab-label", t.label));
+      if (t.kind === "dash" && t.count > 0) add(btn, el("span", "rtab-tag", String(t.count)));
+      if (t.tag) add(btn, el("span", "rtab-tag", t.tag));
+      btn.onclick = () => ctx.pickTab(t);
+      if (t.temp) {
+        const wrap = el("span", "rtab-wrap" + (t.on ? " on" : ""));
+        const close = el("button", "rtab-x", "×");
+        close.type = "button";
+        close.title = "Close tab and return to Dashboard";
+        close.setAttribute("aria-label", `Close ${t.label} tab`);
+        close.onclick = () => ctx.closeTemp();
+        add(box, add(wrap, btn, close));
+      } else {
+        add(box, btn);
+      }
+    }
+    const addBtn = el("button", "rtab-add", "+ Co-worker");
+    addBtn.type = "button";
+    addBtn.id = "add-coworker";
+    addBtn.title = "Add a co-worker session in this repo";
+    addBtn.onclick = () => ctx.addCoworker();
+    add(box, addBtn);
   }
 
   // groupHead is a group's name; a group that is a window (not "Other")
@@ -597,5 +580,5 @@
     }
   }
 
-  window.ccmuxThreadView = { el, block, sig, card, pressKey, frameAnswer, sidebar, helpersTab, stepsTab, diff, mediaURL };
+  window.ccmuxThreadView = { el, block, sig, card, pressKey, frameAnswer, sidebar, tabStrip, helpersTab, stepsTab, diff, mediaURL };
 })();

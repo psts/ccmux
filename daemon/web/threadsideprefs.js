@@ -104,7 +104,7 @@
   function alert(g, taskAlerts) {
     let waiting = taskAlerts || 0, done = 0;
     const agents = ((g && g.agents) || []).filter((a) => a.session).map((a) => a.state);
-    const states = ((g && g.repos) || []).flatMap((r) => [r.state, ...(r.threads || []).map((t) => t.state)]);
+    const states = ((g && g.repos) || []).flatMap((r) => [r.leadState !== undefined ? r.leadState : r.state, ...(r.threads || []).map((t) => t.state)]);
     for (const s of [...states, ...agents]) {
       if (s === "waiting") waiting++;
       else if (s === "done") done++;

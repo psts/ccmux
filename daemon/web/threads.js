@@ -10,6 +10,7 @@
   const Work = window.ccmuxThreadWork, View = window.ccmuxThreadView, Img = window.ccmuxThreadImage, Attach = window.ccmuxThreadAttach, Team = window.ccmuxThreadTeam;
   const Pending = window.ccmuxThreadPending, Cmds = window.ccmuxThreadCmds, Advisor = window.ccmuxThreadAdvisor;
   const EarlierView = window.ccmuxThreadEarlier, Win = window.ccmuxThreadWindow, OlderView = window.ccmuxThreadOlder;
+  const Tq = window.ccmuxTaskList, DashLogic = window.ccmuxThreadDash;
   const storage = () => { try { return window.localStorage; } catch (_) { return null; } }; // blocked: nothing kept
   const $ = (id) => document.getElementById(id);
   const show = (id, on) => $(id).classList.toggle("hidden", !on);
@@ -48,7 +49,7 @@
   // are threadgroupsctl.js's. Both end in the lists being read again.
   const NewRepo = window.ccmuxThreadNewRepo.create({
     call, windows: () => S.windows, changed: () => loadLists(), overlay: () => $("repo-overlay"), sheet: () => $("repo-sheet"),
-    opened: (wsId) => select({ kind: "draft", ws: wsId, as: "lead" }),
+    opened: (wsId) => select({ kind: "dash", ws: wsId }),
   });
   const Groups = window.ccmuxThreadGroupsCtl.create({
     call, windows: () => S.windows, changed: () => loadLists(), confirm: (q) => confirm(q), prompt: (q) => prompt(q),
@@ -150,11 +151,16 @@
     },
   });
 
-  // A repo's to-do list (threadtodoview.js) takes the main area the same
-  // way, and the two never show together: opening one closes the other.
+  // A repo's to-do list (threadtodoview.js) renders inline on the repo's
+  // Dashboard; clicking a sidebar pill opens that repo's Dashboard and
+  // focuses the To-dos card.
   const Todo = window.ccmuxThreadTodoView.create({
     user: () => S.user, model: () => S.draftModel, sdk: () => (S.draftSDK === "antigravity" ? "antigravity" : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
     leave: () => { Tasks.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
+    openTodo: (r) => {
+      select({ kind: "dash", ws: r.id });
+      Dash.focusTodos();
+    },
     // An item in a planning line links to the repo's planner.
     sessions: () => S.sessions, sessionHref: (id) => R.threadHref({ kind: "session", id }), openSession: (id) => select({ kind: "session", id }),
   });
@@ -190,6 +196,33 @@
     call, fetch: (url, init) => fetch(url, init), user: () => S.user, repo: () => notesRepo(), storage,
     overlay: () => $("notes-overlay"), sheet: () => $("notes-sheet"),
     later: (fn, ms) => setTimeout(fn, ms), cancel: (t) => clearTimeout(t), listen: (type, fn) => window.addEventListener(type, fn),
+  });
+
+  // The 2-column Repo Dashboard and "+ Co-worker" modal (threaddashctl.js).
+  const Dash = window.ccmuxThreadDashCtl.create({
+    box: () => $("repo-dash"),
+    overlay: () => $("cw-overlay"),
+    sheet: () => $("cw-sheet"),
+    call, fetch: (url, init) => fetch(url, init), user: () => S.user, storage,
+    later: (fn, ms) => setTimeout(fn, ms), cancel: (t) => clearTimeout(t), listen: (type, fn) => window.addEventListener(type, fn),
+    sdks: () => S.sdks, sessions: () => S.sessions,
+    groupOf: (ws) => windowObjOf(ws),
+    repoRow: (ws) => repoRowOf(ws),
+    repoTasks: (ws) => { const g = windowObjOf(ws); return g ? Tasks.sidebar.repoTasks(g, { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" }) : []; },
+    todo: Todo,
+    openAllTasks: (ws) => { const g = windowObjOf(ws); if (g) Tasks.sidebar.openGroup(g); },
+    openTask: (ws, t) => { const g = windowObjOf(ws); if (g) Tasks.sidebar.pickTask(g, { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" }, t); },
+    openSession: (id) => select({ kind: "session", id }),
+    openDoc: (doc, ws) => openRepoDoc(doc, ws),
+    openDocName: () => Reader.repoDocName(),
+    onCoworkerCreated: (made) => {
+      if (made && made.id) {
+        S.sessions = S.sessions.filter((s) => s.id !== made.id).concat(made);
+        select({ kind: "session", id: made.id });
+      }
+      loadLists();
+    },
+    changed: () => schedule(),
   });
 
   // --- the daemon ---
@@ -282,17 +315,69 @@
   const isCurrent = (sess) => !!sess && S.sel.kind === "session" && S.sel.id === sess.id;
   const workspace = () => {
     const sess = session();
-    const id = sess ? sess.workspaceId : S.sel.kind === "draft" ? S.sel.ws : "";
+    const id = sess ? sess.workspaceId : (S.sel.kind === "draft" || S.sel.kind === "dash") ? S.sel.ws : "";
     return S.workspaces.find((w) => w.id === id) || null;
   };
+  const windowObjOf = (ws) => (ws && S.windows.find((x) => (x.workspaceIds || []).includes(ws.id))) || null;
+  function repoRowOf(ws) {
+    if (!ws || ws.agent) return null;
+    const g = Model.tree(S.windows, [ws], S.sessions)[0];
+    return g && g.repos[0] ? g.repos[0] : null;
+  }
+  const activeTabOf = () => (S.sel.kind === "dash" ? "dashboard" : S.sel.kind === "session" ? S.sel.id : S.sel.kind === "draft" && S.sel.as === "lead" ? "lead-draft" : "");
+  function rememberTab(sel) {
+    if (!sel) return;
+    if (sel.kind === "dash" && sel.ws) { Model.saveLastTab(storage(), sel.ws, "dashboard"); return; }
+    if (sel.kind === "session") {
+      const s = S.sessions.find((x) => x.id === sel.id);
+      if (s && (s.kind === "lead" || s.kind === "coworker")) Model.saveLastTab(storage(), s.workspaceId, s.id);
+    }
+  }
+  async function openRepoDoc(doc, ws) {
+    const enc = encodeURIComponent;
+    Reader.openRepoDoc({
+      wsId: ws.id, name: doc.name, title: doc.title, path: doc.path, status: doc.status, author: doc.author, tracked: !!doc.tracked,
+      read: () => call("GET", `/v1/workspaces/${enc(ws.id)}/docs/file?name=${enc(doc.name)}`),
+      targets: () => DashLogic.reviewTargets(repoRowOf(ws), ws),
+      onReview: async (target, docView) => {
+        let targetId = target.id;
+        if (target.draft) {
+          const made = await call("POST", "/v1/sessions", { cwd: ws.repoPath, workspaceId: ws.id, kind: "lead", model: S.draftModel });
+          S.sessions = S.sessions.filter((s) => s.id !== made.id).concat(made);
+          targetId = made.id;
+        }
+        await call("POST", `/v1/sessions/${enc(targetId)}/prompt`, { text: DashLogic.reviewPrompt(docView, ws.repoPath), sender: S.user });
+        Reader.close();
+        select({ kind: "session", id: targetId });
+        loadLists();
+      },
+      onMakeTask: async (docView) => {
+        const created = await call("POST", "/v1/todos", { repo: ws.repoPath, text: DashLogic.taskTodoText(docView, ws.repoPath), urgency: "medium", by: S.user });
+        const body = { workspaceId: ws.id, sender: S.user, model: S.draftModel };
+        if (S.draftSDK === "antigravity") body.sdk = "antigravity";
+        if (created && created.id) await call("POST", `/v1/todos/${created.id}/task`, body);
+        Todo.refresh();
+        Tasks.refresh();
+        loadLists();
+        return created && created.id ? `Added #${created.id} to planning line` : "Added to planning line";
+      },
+      onDelete: async (docView) => {
+        if (!confirm(`Delete "${docView.title || docView.name}"? It is gone for good.`)) return;
+        await call("DELETE", `/v1/workspaces/${enc(ws.id)}/docs/file?name=${enc(docView.name)}`);
+        Reader.close();
+        Dash.noteDeleted(ws.id, docView.name);
+      },
+    });
+  }
   // roots are the folders the picked session's paths are written without:
   // its repo's, and a thread member's worktree (threadwork.js).
   const roots = () => { const ws = workspace(); return Work.threadRoots(session(), ws ? ws.repoPath || "" : "", S.stream.turns); };
-  // notesRepo is the repo whose Notes the header offers: the one on screen,
-  // or the one whose to-do list is open; none for the task queue, which is
-  // a group's, or for a role agent, which has no repo.
+  // notesRepo is the repo whose Notes the header offers: the one on screen
+  // when on a session tab (Dashboard shows Notes inline); none for the task
+  // queue or a role agent.
   function notesRepo() {
-    const id = Todo.isOpen() ? Todo.repoId() : Tasks.isOpen() ? "" : (workspace() || {}).id;
+    if (S.sel.kind === "dash" || Tasks.isOpen()) return null;
+    const id = Todo.isOpen() ? Todo.repoId() : (workspace() || {}).id;
     const ws = id ? S.workspaces.find((w) => w.id === id) : null;
     return ws && !ws.agent ? { id: ws.id, name: Model.repoName(ws) } : null;
   }
@@ -314,6 +399,7 @@
     Past.reset();
     keepDraft(S.sel, sel);
     S.sel = sel;
+    rememberTab(sel);
     if (push) history.pushState(Phone.entry(sel.kind !== "none"), "", Side.keepAlone(R.threadHref(sel)));
     S.stream = Stream.fresh();
     S.drawn.clear();
@@ -442,8 +528,14 @@
   }
 
   function drawAll() {
+    const ws = workspace();
+    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !Tasks.isOpen();
+    $("page").classList.toggle("dash-mode", isDash);
+    show("repo-dash", isDash);
     drawSide();
     drawHead();
+    drawRepoTabs(ws);
+    if (isDash) Dash.draw(ws); else Dash.leave();
     drawLoadout();
     drawBars();
     drawStream();
@@ -454,13 +546,39 @@
     Phone.sync(R.threadHref(S.sel));
   }
 
+  function drawRepoTabs(ws) {
+    const on = !!ws && !ws.agent && !Tasks.isOpen() && !Todo.isOpen();
+    show("repo-tabs", on);
+    if (!on) return;
+    const r = repoRowOf(ws);
+    if (!r) return;
+    if (!Dash.hasLoaded(ws.id)) Dash.loadDocs(ws.id, false);
+    const g = windowObjOf(ws);
+    const taskNeeds = g ? Tasks.sidebar.repoTasks(g, r).some(Tq.needsPerson) : false;
+    const tabs = Model.repoTabs(r, {
+      activeTab: activeTabOf(),
+      activeSession: session(),
+      docCount: Dash.docCount(ws.id),
+      taskNeeds,
+      ws,
+    });
+    View.tabStrip($("repo-tabs"), tabs, {
+      pickTab: (t) => {
+        if (t.kind === "dash") select({ kind: "dash", ws: ws.id });
+        else if (t.kind === "draft") select({ kind: "draft", ws: ws.id, as: t.as || "lead" });
+        else select({ kind: "session", id: t.id });
+      },
+      closeTemp: () => select({ kind: "dash", ws: ws.id }),
+      addCoworker: () => Dash.openCoworker(ws),
+    });
+  }
+
   // drawSide leaves the sidebar alone while a group is being dragged: a
   // redraw would take away the element the drag started on.
   function drawSide() {
     const sess = session();
     const ws = workspace();
     if (!Side.dragging()) drawTree(sess, ws);
-    show("new-thread", !!ws && !ws.agent); // in the header of a repo; an agent's home holds its one session, no threads
     const info = S.stream.info || {};
     if (info.runtime === "antigravity") {
       const ver = info.agyVersion || S.stream.sdk;
@@ -472,10 +590,16 @@
 
   function drawTree(sess, ws) {
     const groups = Team.decorate(Model.tree(S.windows, S.workspaces, S.sessions), S.sessions, S.workspaces, S.threads);
+    for (const g of groups) {
+      for (const r of g.repos) {
+        const needs = g.id ? Tasks.sidebar.repoTasks(g, r).some(Tq.needsPerson) : false;
+        Model.rollupRepo(r, needs);
+      }
+    }
     View.sidebar($("tree"), Side.arrange(groups), {
-      isLead: (r) => (sess ? !!r.lead && r.lead.id === sess.id : S.sel.kind === "draft" && S.sel.as === "lead" && S.sel.ws === r.id),
+      isLead: (r) => !Tasks.isOpen() && !!ws && ws.id === r.id,
       isSession: (s) => !!sess && s.id === sess.id,
-      inRepo: (r) => !!ws && ws.id === r.id,
+      inRepo: (r) => !Tasks.isOpen() && !!ws && ws.id === r.id,
       pickRepo,
       pickSession: (s) => select({ kind: "session", id: s.id }),
       openAgent: (a, g) => { location.href = R.href(g.id, a.id); },
@@ -486,11 +610,20 @@
     });
   }
 
-  // pickRepo goes to a repo's lead, or a draft for one when it has none.
-  // Its git state is in the Git tab.
-  function pickRepo(r) {
-    const here = S.sel.kind === "session" ? !!r.lead && r.lead.id === S.sel.id : S.sel.kind === "draft" && S.sel.as === "lead" && S.sel.ws === r.id;
-    if (!here) select(r.lead ? { kind: "session", id: r.lead.id } : { kind: "draft", ws: r.id, as: "lead" });
+  // pickRepo applies the 1-row sidebar click rule:
+  // flashing -> flashing session; quiet + same repo on session tab -> Dashboard;
+  // quiet otherwise -> last open tab for this repo (or Dashboard).
+  function pickRepo(r, g) {
+    const curWs = workspace();
+    const sameRepo = !Tasks.isOpen() && !Todo.isOpen() && !!curWs && curWs.id === r.id;
+    const taskNeeds = g && g.id ? Tasks.sidebar.repoTasks(g, r).some(Tq.needsPerson) : !!(r.alert && r.alert.task);
+    const target = Model.repoClickTarget(r, {
+      taskNeeds,
+      sameRepo,
+      activeTab: sameRepo ? activeTabOf() : "",
+      lastTab: Model.readLastTab(storage(), r.id),
+    });
+    if (R.threadHref(target) !== R.threadHref(S.sel) || Tasks.isOpen() || Todo.isOpen()) select(target);
   }
 
   // isMerging says the picked session's thread has a merge job running right
@@ -522,19 +655,27 @@
     if (Todo.isOpen()) return Todo.title();
     const repo = ws ? Model.repoName(ws) : "";
     const group = groupOf(ws);
+    if (S.sel.kind === "dash" && ws) {
+      const cws = S.sessions.filter((s) => s.workspaceId === ws.id && (s.kind === "lead" || s.kind === "coworker") && s.state !== "done").length;
+      const docsWhere = Dash.trackedOf(ws.id) ? "docs in git" : ".ccmux/docs";
+      return { title: repo, meta: `${group} · ${cws} co-worker${cws === 1 ? "" : "s"} · ${docsWhere}` };
+    }
     if (sess && sess.threadId) return { title: Model.titleOf(sess, ws), meta: Team.metaLine(sess, S.sessions, S.workspaces, group, S.threads) };
     if (sess && sess.kind === "agent") return { title: Model.titleOf(sess, ws), meta: `${group} · role agent${sess.agentVersion ? " · base " + sess.agentVersion : ""} · a message starts it` };
     if (sess && sess.kind === "planner") return { title: Model.titleOf(sess, ws), meta: `${group} · ${repo}'s planner · plans to-do items and files them as tasks` };
+    if (sess && sess.kind === "coworker") {
+      return { title: repo || Model.titleOf(sess, ws), meta: `${group} · co-worker · ${Model.tabLabel(sess, ws)}` };
+    }
     if (sess) {
       const lead = sess.kind === "lead";
-      const filed = S.sessions.filter((s) => s.workspaceId === sess.workspaceId && s.kind !== "lead" && s.kind !== "planner" && s.state !== "done").length;
-      return { title: Model.titleOf(sess, ws), meta: lead ? `${group} · main session · ${filed} thread${filed === 1 ? "" : "s"}` : `${group} · lead: ${repo}` };
+      const cws = S.sessions.filter((s) => s.workspaceId === sess.workspaceId && s.kind === "coworker" && s.state !== "done").length;
+      return { title: Model.titleOf(sess, ws), meta: lead ? `${group} · main session${cws ? ` · ${cws} co-worker${cws === 1 ? "" : "s"}` : ""}` : `${group} · lead: ${repo}` };
     }
     if (S.sel.kind === "draft" && ws) {
       const lead = S.sel.as === "lead";
       return { title: lead ? repo : "New thread", meta: `${group} · ${lead ? "main session for " + repo : "a new thread under " + repo} · it starts with your first message` };
     }
-    if (S.sel.kind === "none") return { title: "Threads", meta: "" };
+    if (S.sel.kind === "none") return { title: "Repos", meta: "" };
     // Named in the address but not in the lists: not read yet, or gone.
     return S.listed ? { title: "Not found", meta: "This session or repo is not on this host any more." } : { title: "…", meta: "" };
   }
@@ -542,6 +683,7 @@
   function drawHead() {
     const sess = session();
     const ws = workspace();
+    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !Tasks.isOpen();
     const text = headText(sess, ws);
     $("title").textContent = text.title;
     $("meta").textContent = text.meta;
@@ -552,26 +694,19 @@
     status.textContent = { starting: "Starting", updating: "Updating" }[state] || Model.stateLabel(state);
     const live = !!sess && sess.state !== "done";
     const agent = !!sess && sess.kind === "agent"; // its base names its model, and its name
-    const canPick = (live && !agent) || (S.sel.kind === "draft" && !!ws);
+    const canPick = !isDash && ((live && !agent) || (S.sel.kind === "draft" && !!ws));
     show("model-box", canPick);
     const sv = Model.sdkView(sess || { sdk: S.draftSDK }, S.stream.info, S.sdks);
     show("sdk-box", canPick && (sv.multi || sv.wanted === "antigravity"));
     show("past", agent);
-    show("stop", live && (S.stream.busy || S.stream.cards.length > 0));
-    // The bar's places are kept from the first moment (a new thread, a
-    // session before its first reply): an item that fills in later never
-    // moves the ones beside it. A kept place is blank until it has
-    // something to show.
-    const bar = live || (S.sel.kind === "draft" && !!ws);
+    show("stop", !isDash && live && (S.stream.busy || S.stream.cards.length > 0));
+    const bar = !isDash && (live || (S.sel.kind === "draft" && !!ws));
     show("more", bar);
     show("notes", !!notesRepo());
     $("more").classList.toggle("blank", !live);
     show("start-over", live && !agent);
     show("restart", live && !agent); // an agent restarts from its editor
     show("rename", !!sess && sess.kind !== "lead" && !agent);
-    const leads = live && !!sess.threadId && sess.role === "lead";
-    show("merge-thread", leads);
-    show("end-thread", leads);
     drawModel(sess);
     drawGauge(sess, bar);
   }
@@ -1337,9 +1472,10 @@
     const sess = target || session();
     await call("POST", `/v1/sessions/${sess.id}/wanted`, { wanted });
     $("more").open = false;
+    const ws = workspace();
     const here = isCurrent(sess);
     await loadLists();
-    if (wanted === "done" && here) select({ kind: "none" });
+    if (wanted === "done" && here) select(ws && !ws.agent ? { kind: "dash", ws: ws.id } : { kind: "none" });
   });
 
   function endSession(target) {
@@ -1349,23 +1485,17 @@
   const rename = (target) => act(async () => {
     const sess = target || session();
     $("more").open = false;
-    const title = prompt("Name this thread:", sess.title || "");
+    const title = prompt(sess && sess.kind === "coworker" ? "Name this co-worker:" : "Name this session:", sess.title || "");
     if (title === null) return;
     const named = (await call("POST", `/v1/sessions/${sess.id}/title`, { title })).title;
     for (const s of [sess, S.sessions.find((x) => x.id === sess.id)]) if (s) s.title = named;
   });
 
-  // threadItems are a sidebar session row's own entries (its right-click
-  // menu, above its repo's), by the rules the header's ⋯ shows them by
-  // (drawHead), each acting on that session, not the one on screen.
+  // threadItems are a session's own entries when opened from a context menu.
   function threadItems(sess) {
     const live = !!sess && sess.state !== "done";
     const agent = !!sess && sess.kind === "agent";
-    const leads = live && !!sess.threadId && sess.role === "lead";
-    const closeAsk = "Close this thread? Its helpers are stood down. Work that is not merged stays on its branch.";
     return [
-      [leads, "Merge thread", () => threadAct("merge", undefined, undefined, sess)],
-      [leads, "Close thread", () => threadAct("end", undefined, closeAsk, sess)],
       [live && !agent, "Restart", () => restartFromMenu(sess)],
       [live && !agent, "Start over", () => startOver(sess)],
       [!!sess && sess.kind !== "lead" && !agent, "Rename", () => rename(sess)],
@@ -1406,7 +1536,7 @@
     ["attention", noteAttention],
     ["sessions-changed", reloadSoon], ["workspace-added", reloadSoon], ["workspace-removed", reloadSoon],
     ["workspace-status", reloadSoon], ["workspace-git", reloadSoon],
-    ["workspace-scratchpad", (m) => { Notes.remote(m.workspace); }], // someone saved a repo's notes
+    ["workspace-scratchpad", (m) => { Notes.remote(m.workspace); Dash.remoteNotes(m.workspace); }], // someone saved a repo's notes
   ]);
 
   const reportPresence = () => {
@@ -1443,7 +1573,7 @@
   const editable = (t) => !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
   function onKey(e) {
-    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
+    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
     if (e.key === "Escape") closeReader(e);
     if (Reader.covers()) return; // a digit would answer a card nobody sees
@@ -1521,13 +1651,10 @@
     $("rename").onclick = () => rename();
     $("start-over").onclick = () => startOver();
     $("restart").onclick = () => restartFromMenu();
-    $("merge-thread").onclick = () => threadAct("merge");
-    $("end-thread").onclick = () => threadAct("end", undefined, "Close this thread? Its helpers are stood down. Work that is not merged stays on its branch.");
     $("stop-merge").onclick = () => threadAct("stop-merge", undefined, "Stop this merge? Its checks are ended. A repo that already landed stays landed.");
     $("past").onclick = (e) => Past.open(e);
     $("notes").onclick = () => Notes.open();
     $("past-back").onclick = () => Past.back();
-    $("new-thread").onclick = () => { const ws = workspace(); if (ws) select({ kind: "draft", ws: ws.id, as: "thread" }); };
     $("side-toggle").onclick = Phone.back;
     $("add-repo").onclick = () => { // in the group of the repo on screen, if any
       const ws = workspace(), win = ws ? window.ccmuxThreadGroups.windowOf(S.windows, ws.id) : null;

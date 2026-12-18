@@ -15,9 +15,9 @@
   const isHelper = (s) => !!s && s.role === "helper";
 
   // leadsSide says session leads a side thread of its own: a repo's main
-  // session, or its planner (the session that turns the repo's to-do items
-  // into tasks). Both are in no thread themselves.
-  const leadsSide = (s) => !!s && !s.threadId && (s.kind === "lead" || s.kind === "planner");
+  // session, a co-worker, or its planner (the session that turns the repo's
+  // to-do items into tasks). All are in no thread themselves.
+  const leadsSide = (s) => !!s && !s.threadId && (s.kind === "lead" || s.kind === "coworker" || s.kind === "planner");
 
   // sideOf is a main session's or a planner's side thread: the helpers it
   // asked for when it named another repo (the daemon's threads/side.go, a
@@ -90,12 +90,17 @@
   }
 
   // decorate gives each thread row of the sidebar's tree (threadmodel.tree)
-  // its team's state and line.
+  // its team's state and line, then rolls up each repo's state.
   function decorate(tree, sessions, workspaces, threads) {
     const rows = new Map((threads || []).map((t) => [t.id, t]));
-    for (const group of tree) for (const repo of group.repos) for (const t of repo.threads) {
-      t.state = teamState(t.session, sessions, threads);
-      t.sub = subLine(t.session, sessions, workspaces, rows.get(t.session.threadId), threads);
+    for (const group of tree) {
+      for (const repo of group.repos) {
+        for (const t of repo.threads) {
+          t.state = teamState(t.session, sessions, threads);
+          t.sub = subLine(t.session, sessions, workspaces, rows.get(t.session.threadId), threads);
+        }
+        if (Model.rollupRepo) Model.rollupRepo(repo, false);
+      }
     }
     return tree;
   }
@@ -124,7 +129,7 @@
 
   // whereOf is where one member of a team works, in a few words.
   function whereOf(s, side) {
-    if (!s.threadId) return s.kind === "planner" ? "repo folder · planner" : "repo folder · main session";
+    if (!s.threadId) return s.kind === "planner" ? "repo folder · planner" : s.kind === "coworker" ? "repo folder · co-worker" : "repo folder · main session";
     if (!s.worktree) return "repo folder · read only";
     return side ? "scratch copy · never merged" : "worktree · " + (s.branch || "");
   }
