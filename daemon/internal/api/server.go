@@ -30,6 +30,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/passkeys"
 	"ccmux.dev/ccmuxd/internal/peers"
+	"ccmux.dev/ccmuxd/internal/repodocs"
 	"ccmux.dev/ccmuxd/internal/repoowns"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/tailnet"
@@ -93,6 +94,8 @@ type Server struct {
 
 	// docs is where this host keeps a session's documents (sessiondocroots.go).
 	docs DocPlaces
+	// repoDocs is each repo's shared Markdown docs shelf and git-track switch (repodocs.go).
+	repoDocs *repodocs.Switches
 	// keys are the API keys sessions may use (keys.go); nil answers 503 on
 	// their routes, and sessions are told of none.
 	keys *keyring
@@ -487,6 +490,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /v1/tasks/{id}", s.deleteTask)
 	mux.HandleFunc("POST /v1/panes/{id}/tasks", s.paneTasks)
 	s.todoRoutes(mux)
+	s.repoDocRoutes(mux)
 	s.keyRoutes(mux)
 	s.passkeyRoutes(mux)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-signal", s.agentSignal)

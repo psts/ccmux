@@ -90,6 +90,7 @@ var gatedRoutes = []string{
 	"GET /v1/attach", "GET /v1/events", "PUT /v1/settings", "GET /v1/settings", "POST /v1/upgrade", "POST /v1/projects",
 	"POST /v1/capabilities/import", "PUT /v1/windows/w1/slots",
 	"GET /v1/workspaces/w1/memory-tidy", "PUT /v1/workspaces/w1/memory-tidy",
+	"GET /v1/workspaces/w1/docs", "GET /v1/workspaces/w1/docs/file?name=a.md", "PUT /v1/workspaces/w1/docs/settings", "POST /v1/workspaces/w1/docs/promote", "DELETE /v1/workspaces/w1/docs/file?name=a.md",
 	"GET /v1/llm/accounts/main/key",
 	"GET /v1/workspaces/w1/keys", "POST /v1/workspaces/w1/keys", "GET /v1/workspaces/w1/keys/uses", "GET /v1/windows/w1/keys", "POST /v1/windows/w1/keys",
 	"GET /v1/keys", "POST /v1/keys", "GET /v1/keys/uses", "PATCH /v1/keys/1", "DELETE /v1/keys/1",

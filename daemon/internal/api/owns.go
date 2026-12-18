@@ -62,9 +62,14 @@ func (s *Server) readerOfPane(paneID, fallback string) buscontext.Reader {
 			if main || coworker {
 				partners = s.partnersOf(ws, info.SessionID)
 			}
+			docsDir, docsTracked := "", false
+			if main || coworker || info.Planner {
+				docsDir, docsTracked = s.repoDocsFor(ws)
+			}
 			return buscontext.Reader{
 				Self: repoBusName(ws.Name, ws.RepoPath), Main: main, Planner: info.Planner, Coworker: coworker,
 				Partners: partners, CanUseKeys: can, Keys: list,
+				DocsDir: docsDir, DocsTracked: docsTracked,
 			}
 		}
 	}

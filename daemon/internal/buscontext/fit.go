@@ -30,7 +30,7 @@ func Fit(r Reader, sessions []Session, shared string, agents []Agent, room int) 
 		if len(out) <= room {
 			break
 		}
-		out = sessionsShort(r, sessions, f.owns) + partnersParagraph(r, f.partnerFull) + keysParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
+		out = sessionsShort(r, sessions, f.owns) + partnersParagraph(r, f.partnerFull) + docsParagraph(r, f.partnerFull) + keysParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
 	}
 	return out
 }

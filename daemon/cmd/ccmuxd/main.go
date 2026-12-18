@@ -233,6 +233,7 @@ func runDaemon() {
 	// Wired before wireRunners: the startup thread-to-coworker migration may
 	// file to-dos for preserved worktrees before sessions start.
 	apiSrv.SetTodos(st)
+	apiSrv.SetRepoDocs(st)
 	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
