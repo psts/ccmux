@@ -6,24 +6,32 @@ import { ACPTranscript, toolNameOf } from "./acptranslate.mjs";
 const cmd = { id: "agy-c1", type: "local_bash", description: "Poll the training run", since: 1000 };
 const base = { calls: ["run_command"], tasks: [cmd], cards: 0, spoke: true, interrupting: false, off: false, quietSince: 1000, now: 1000 + HANDOVER_QUIET_MS };
 
-test("a turn that only waits on commands is handed over once the agent has been quiet", () => {
-  assert.deepEqual(handover(base), { go: true, wait: -1 });
+test("proven-safe mid-turn states hand over once the agent has been quiet", () => {
+  assert.equal(HANDOVER_QUIET_MS, 250);
+  assert.deepEqual(handover(base), { go: true, wait: -1 }, "one command");
   assert.deepEqual(handover({ ...base, calls: ["run_command", "run_command"] }), { go: true, wait: -1 }, "two commands");
   assert.deepEqual(handover({ ...base, tasks: [] }), { go: true, wait: -1 }, "a command the tray does not list is a command still");
+  assert.deepEqual(handover({ ...base, calls: [], tasks: [] }), { go: true, wait: -1 }, "between tool calls / thinking / pause in streaming");
+  assert.deepEqual(handover({ ...base, calls: ["read_file"], tasks: [] }), { go: true, wait: -1 }, "in-flight file read");
+  assert.deepEqual(handover({ ...base, calls: ["run_command", "read_file"] }), { go: true, wait: -1 }, "command plus file read");
+  assert.deepEqual(handover({ ...base, calls: ["call_mcp_tool"], tasks: [] }), { go: true, wait: -1 }, "in-flight MCP tool call");
+  assert.deepEqual(handover({ ...base, calls: ["mcp__claude-peers__send_message"], tasks: [] }), { go: true, wait: -1 }, "eager MCP tool call");
+  assert.deepEqual(handover({ ...base, calls: [], tasks: [{ type: "local_agent", description: "Lister" }] }), { go: true, wait: -1 }, "sub-agent running");
+  assert.deepEqual(handover({ ...base, tasks: [cmd, { type: "local_agent", description: "Lister" }] }), { go: true, wait: -1 }, "command plus sub-agent");
 });
 
 test("the agent still at work keeps the queue, and says how long until it could be handed over", () => {
-  assert.deepEqual(handover({ ...base, now: 1000 + HANDOVER_QUIET_MS - 300 }), { go: false, wait: 300 });
+  assert.deepEqual(handover({ ...base, now: 1000 + HANDOVER_QUIET_MS - 100 }), { go: false, wait: 100 });
   assert.deepEqual(handover({ ...base, quietMs: 50, now: 1049 }), { go: false, wait: 1 });
   assert.deepEqual(handover({ ...base, quietMs: 50, now: 1050 }), { go: true, wait: -1 });
 });
 
-test("everything that was not seen live keeps the queue, however quiet", () => {
+test("unsafe and unprobed states keep the queue, however quiet", () => {
   const never = { go: false, wait: -1 };
-  assert.deepEqual(handover({ ...base, calls: [] }), never, "nothing open: the turn is about to end by itself");
-  assert.deepEqual(handover({ ...base, calls: ["run_command", "read_file"] }), never, "another tool call is open");
-  assert.deepEqual(handover({ ...base, calls: ["mcp__claude-peers__send_message"] }), never);
-  assert.deepEqual(handover({ ...base, tasks: [cmd, { type: "local_agent", description: "Lister" }] }), never, "a sub-agent is out");
+  assert.deepEqual(handover({ ...base, calls: ["ask_question"], tasks: [] }), never, "question tool call open before elicitation arrives");
+  assert.deepEqual(handover({ ...base, calls: ["run_workflow"], tasks: [] }), never, "workflow tool call is unprobed");
+  assert.deepEqual(handover({ ...base, calls: [], tasks: [{ type: "workflow", description: "Audit" }] }), never, "running workflow task is unprobed");
+  assert.deepEqual(handover({ ...base, calls: [], tasks: [{ type: "unknown_future", description: "X" }] }), never, "unknown task type fails closed");
   assert.deepEqual(handover({ ...base, cards: 1 }), never, "a card waits on the person");
   assert.deepEqual(handover({ ...base, interrupting: true }), never, "the turn is being stopped");
   assert.deepEqual(handover({ ...base, spoke: false }), never, "the agent has not answered this turn's own message yet");
@@ -61,7 +69,7 @@ test("OpenCalls keeps the calls agy started and has not ended, by name", () => {
   assert.deepEqual(c.names(), []);
 });
 
-test("the note on top of the next prompt says why the turn ended and what still runs", () => {
+test("the note on top of the next prompt lists running commands, or uses the general mid-turn note", () => {
   const one = handoverNote([cmd], 1000 + 4 * 60000);
   assert.match(one, /^\[ccmux: this message came in while you were waiting on a command, so ccmux ended that turn/);
   assert.match(one, /\n- Poll the training run \(running for 4 min\)\n/);
@@ -71,24 +79,37 @@ test("the note on top of the next prompt says why the turn ended and what still 
   assert.match(two, /\n- npm test \(running for under a minute\)\n/);
   assert.match(two, /told when they end/);
   assert.doesNotMatch(two, /Lister/);
+  const mid = handoverNote([], 2000);
+  assert.equal(mid, "[ccmux: new message from the user while you were working. Fold it into your current work and carry on without dropping what you were doing.]");
+  assert.equal(handoverNote([{ type: "local_agent", description: "Lister" }], 2000), mid, "sub-agent without commands uses general mid-turn note");
 });
 
 test("the note is taken off again when agy replays the prompt as the person's words", () => {
   const note = handoverNote([{ ...cmd, description: "echo ] [ccmux: x]" }], 2000);
+  const mid = handoverNote([], 2000);
   assert.equal(stripNotes(note + "\nStatus?"), "Status?");
   assert.equal(stripNotes(note), "");
+  assert.equal(stripNotes(mid + "\nAlso include PINEAPPLE"), "Also include PINEAPPLE");
+  assert.equal(stripNotes(mid), "");
   assert.equal(stripNotes("Status?"), "Status?");
   assert.equal(stripNotes("[ccmux: 1 image attached to this message could not be read]"), "[ccmux: 1 image attached to this message could not be read]");
   assert.equal(stripNotes(undefined), "");
   const stopped = stoppedNote('echo "] [ccmux: x"');
   assert.match(stopped, /^\[ccmux: the person stopped your command "echo .*" \(Stop on its row in the tray\)\. Do not start it again unless they ask\.\]$/);
   assert.equal(stripNotes(stopped + "\n" + note + "\nStatus?"), "Status?", "both notes, in the order they are sent");
+  assert.equal(stripNotes(stopped + "\n" + mid + "\nCarry on"), "Carry on", "stopped note plus general mid-turn note");
   assert.equal(stripNotes(stopped), "");
   assert.equal(stripNotes("[ccmux: the person stopped your command and the note was cut"), "[ccmux: the person stopped your command and the note was cut", "half a note is left as it is");
+  assert.equal(stripNotes("[ccmux: new message from the user while you were working. cut"), "[ccmux: new message from the user while you were working. cut", "half a mid-turn note is left as it is");
   const t = new ACPTranscript("s1", () => 5);
   t.applyUpdate({ sessionUpdate: "user_message_chunk", content: { type: "text", text: note } });
   t.applyUpdate({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "Status?" } });
-  assert.deepEqual(t.messages().map((m) => [m.info.role, m.parts.map((p) => p.text).join("")]), [["user", "Status?"]]);
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Running." } });
+  t.applyUpdate({ sessionUpdate: "user_message_chunk", content: { type: "text", text: mid + "\nAlso PINEAPPLE" } });
+  assert.deepEqual(
+    t.messages().map((m) => [m.info.role, m.parts.map((p) => p.text).join("")]),
+    [["user", "Status?"], ["assistant", "Running."], ["user", "Also PINEAPPLE"]],
+  );
 });
 
 test("a command's end is written on its own tool call, turns after the one that started it", () => {

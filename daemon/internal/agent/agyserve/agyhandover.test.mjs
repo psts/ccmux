@@ -123,13 +123,13 @@ test("a message sent while the turn only waits on a command ends that turn, and 
   await agent.shutdown();
 });
 
-test("a turn with other work open keeps the queue, and is handed over once only the command is left", async () => {
+test("a turn with an unprobed workflow open keeps the queue, and hands over once the workflow ends", async () => {
   let first = null;
   const agy = fakeAgy([
     (t) => {
       first = t;
       t.say(command("c1", "in_progress"));
-      t.say({ sessionUpdate: "tool_call", toolCallId: "c2", name: "read_file", kind: "read", status: "in_progress", rawInput: { Path: "/tmp/x" } });
+      t.say({ sessionUpdate: "tool_call", toolCallId: "w1", name: "run_workflow", status: "in_progress", rawInput: { Description: "Audit all files" } });
     },
     ({ say, end }) => { say(command("c1", "completed")); say(text("Done.")); end(); },
   ]);
@@ -138,19 +138,66 @@ test("a turn with other work open keeps the queue, and is handed over once only 
   await tick();
   agent.prompt("Status?", "inbox-2");
   await tick(80);
-  assert.equal(agy.acp.sent.length, 1, "a file read is open: the agent is at work");
+  assert.equal(agy.acp.sent.length, 1, "an unprobed workflow is open: keeps the queue");
   assert.deepEqual(agent.snapshot().info.queuedBehind?.description, "Poll the training run", "and the page still says what the message waits on");
-  first.say({ sessionUpdate: "tool_call_update", toolCallId: "c2", status: "completed" });
+  first.say({ sessionUpdate: "tool_call_update", toolCallId: "w1", status: "completed" });
   await tick(80);
-  assert.equal(agy.acp.sent.length, 2, "only the command is left: handed over");
+  assert.equal(agy.acp.sent.length, 2, "workflow ended: handed over");
   assert.equal(agent.snapshot().info.queuedBehind, null);
   assert.equal(agent.snapshot().busy, false);
   assert.deepEqual(agent.snapshot().info.tasks, []);
   await agent.shutdown();
 });
 
-test("a card that waits on the person keeps the queue", async () => {
-  const agy = fakeAgy([({ say }) => { say(command("c1", "in_progress")); }, ({ end }) => end()]);
+test("mid-turn messages hand over between tool calls, during MCP calls, and with a sub-agent running", async () => {
+  const agy = fakeAgy([
+    ({ say }) => {
+      say({ sessionUpdate: "tool_call", toolCallId: "r1", name: "read_file", kind: "read", status: "in_progress", rawInput: { Path: "/tmp/a.txt" } });
+      say({ sessionUpdate: "tool_call_update", toolCallId: "r1", status: "completed" });
+    },
+    ({ say }) => {
+      say({ sessionUpdate: "tool_call", toolCallId: "m1", name: "call_mcp_tool", status: "in_progress", rawInput: { ServerName: "s", ToolName: "slow" } });
+      say({ sessionUpdate: "tool_call", toolCallId: "sub1", name: "invoke_subagent", status: "in_progress", rawInput: { Role: "Inspector" } });
+      say({ sessionUpdate: "tool_call_update", toolCallId: "sub1", status: "completed" });
+    },
+    ({ say, end }) => {
+      say({ sessionUpdate: "tool_call_update", toolCallId: "m1", status: "completed" });
+      say(text("All done with PINEAPPLE and KIWI."));
+      end();
+    },
+  ]);
+  const { agent, events } = agentOn(agy);
+  agent.prompt("read files and write summary", "m-1");
+  await tick();
+  agent.prompt("Also include PINEAPPLE", "m-2");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 2, "handed over between tool calls with no command running");
+  assert.equal(
+    agy.acp.sent[1][0].text,
+    "[ccmux: new message from the user while you were working. Fold it into your current work and carry on without dropping what you were doing.]",
+  );
+  assert.deepEqual(texts(agy.acp.sent[1]).slice(1), ["Also include PINEAPPLE"]);
+  assert.equal(events.filter((e) => e.type === "session.idle").length, 0, "still busy during handover");
+
+  agent.prompt("Also include KIWI", "m-3");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 3, "handed over while MCP tool and sub-agent are in flight");
+  assert.equal(
+    agy.acp.sent[2][0].text,
+    "[ccmux: new message from the user while you were working. Fold it into your current work and carry on without dropping what you were doing.]",
+  );
+  assert.deepEqual(texts(agy.acp.sent[2]).slice(1), ["Also include KIWI"]);
+  assert.equal(agent.snapshot().busy, false);
+  assert.deepEqual(tasksOf(agent), []);
+  assert.equal(events.filter((e) => e.type === "session.idle").length, 1);
+  await agent.shutdown();
+});
+
+test("a card that waits on the person keeps the queue, and hands over once answered", async () => {
+  const agy = fakeAgy([
+    ({ say }) => { say(command("c1", "in_progress")); },
+    ({ say, end }) => { say(command("c1", "completed")); say(text("Answered.")); end(); },
+  ]);
   const { agent } = agentOn(agy);
   agent.prompt("train it", "inbox-1");
   await tick();
@@ -161,9 +208,33 @@ test("a card that waits on the person keeps the queue", async () => {
   await tick();
   agent.prompt("Status?", "inbox-2");
   await tick(80);
-  assert.equal(agy.acp.sent.length, 1);
+  assert.equal(agy.acp.sent.length, 1, "does not butt in while permission card is open");
   agent.replyPermission(agent.pendingPermissions()[0].id, "once");
   await answer;
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 2, "hands over after the card is answered and debounce passes");
+  assert.equal(agent.snapshot().busy, false);
+  await agent.shutdown();
+});
+
+test("an ask_question tool call keeps the queue even before elicitation arrives", async () => {
+  let first = null;
+  const agy = fakeAgy([
+    (t) => {
+      first = t;
+      t.say({ sessionUpdate: "tool_call", toolCallId: "q1", name: "ask_question", status: "in_progress" });
+    },
+    ({ say, end }) => { say(text("Got it.")); end(); },
+  ]);
+  const { agent } = agentOn(agy);
+  agent.prompt("help me pick", "q-1");
+  await tick();
+  agent.prompt("pick option A", "q-2");
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 1, "ask_question open blocks handover");
+  first.say({ sessionUpdate: "tool_call_update", toolCallId: "q1", status: "completed" });
+  await tick(80);
+  assert.equal(agy.acp.sent.length, 2, "hands over once ask_question closes");
   await agent.shutdown();
 });
 
@@ -288,15 +359,42 @@ test("Stop on a command's row ends that command's process group only, and the ag
   await agent.shutdown();
 });
 
+test("a question card keeps the queue, and hands over once answered or rejected", async () => {
+  for (const reject of [false, true]) {
+    const agy = fakeAgy([
+      ({ say }) => { say(text("Need input.")); },
+      ({ say, end }) => { say(text("Got it.")); end(); },
+    ]);
+    const { agent } = agentOn(agy);
+    agent.prompt("pick one", "qc-1");
+    await tick();
+    const answer = agy.ask("elicitation/create", {
+      message: "Choose a color",
+      requestedSchema: { type: "object", properties: { color: { type: "string", enum: ["red", "blue"] } } },
+    });
+    await tick();
+    agent.prompt("actually make it green", "qc-2");
+    await tick(80);
+    assert.equal(agy.acp.sent.length, 1, "does not butt in while question card is open");
+    const qid = agent.pendingQuestions()[0].id;
+    if (reject) agent.rejectQuestion(qid);
+    else agent.replyQuestion(qid, [["red"]]);
+    await answer;
+    await tick(80);
+    assert.equal(agy.acp.sent.length, 2, "hands over once question card closes");
+    assert.equal(agent.snapshot().busy, false);
+    await agent.shutdown();
+  }
+});
+
 test("a daemon command that outlives its turn stays in the tray until its process exits or is stopped", async () => {
   const daemonCmd = {
     sessionUpdate: "tool_call", toolCallId: "d1", name: "run_command", kind: "execute", status: "in_progress",
     rawInput: { CommandLine: "npm run dev", IsDaemon: true, WaitMsBeforeAsync: 500, toolSummary: "Dev server" },
   };
-  let turn2 = null;
   const agy = fakeAgy([
     ({ say, end }) => { say(daemonCmd); say(text("Started dev server.")); end(); },
-    (t) => { turn2 = t; t.say(text("Thinking...")); },
+    ({ say }) => { say(text("Thinking...")); },
     ({ end }) => end(),
   ]);
   const procs = { 620: "npm run dev" };
@@ -313,14 +411,19 @@ test("a daemon command that outlives its turn stays in the tray until its proces
   assert.equal(agent.snapshot().busy, false, "the turn returned while the daemon keeps running");
   assert.deepEqual(tasksOf(agent), ["Dev server"], "the daemon stays visible in the tray across turns");
 
-  // A queued message in a later turn is not told it waits on the detached daemon.
+  // A queued message in a later turn is not told it waits on the detached daemon,
+  // and if it hands over mid-turn it gets the general mid-turn note (not the daemon command).
   agent.prompt("explain architecture", "inbox-d2");
   await tick();
   agent.prompt("also check tests", "inbox-d3");
-  await tick(50);
+  await tick(80);
   assert.equal(agent.snapshot().info.queuedBehind, undefined, "a detached daemon does not make a queued prompt say it waits on a command");
-  turn2.end();
-  await tick();
+  assert.equal(agy.acp.sent.length, 3, "handed over mid-turn while daemon runs in background");
+  assert.equal(
+    agy.acp.sent[2][0].text,
+    "[ccmux: new message from the user while you were working. Fold it into your current work and carry on without dropping what you were doing.]",
+    "detached daemon from an earlier turn is not listed as a running turn command",
+  );
   assert.deepEqual(tasksOf(agent), ["Dev server"], "still visible after the next turn too");
 
   // Stopping it from the tray kills its process group and the poller removes it.

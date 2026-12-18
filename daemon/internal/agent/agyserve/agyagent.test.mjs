@@ -827,6 +827,7 @@ async function queuedBehindRun(shutDown) {
     exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
     createACPClient: stub.factory, now: () => clock, quietMs: 40,
   });
+  agent.handoverOff = true; // exercise the queuedBehind fallback when handover is disabled
   agent.prompt("train it", "inbox-1");
   await new Promise((r) => setTimeout(r, 10));
   assert.equal(agent.snapshot().info.queuedBehind, undefined, "nothing queued, nothing said");
@@ -1223,4 +1224,48 @@ test("a settings.json that does not parse still starts the session and is said o
     await bad.end();
     await none.end();
   }
+});
+
+test("AgyAgent delivers a follow-up mid-turn after a tool completes without cancelling work, and waits while !spoke", async () => {
+  const stub = makeStubACP();
+  let opts = null;
+  const baseFactory = stub.factory;
+  stub.factory = (o) => { opts = o; return baseFactory(o); };
+  const sent = [];
+  let openResolve = null;
+  stub.acp.prompt = (sid, blocks) => {
+    if (openResolve) openResolve({ stopReason: "end_turn" });
+    sent.push(blocks);
+    return new Promise((resolve) => {
+      openResolve = resolve;
+      if (sent.length === 2) {
+        opts.onUpdate({ sessionId: sid, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Folded it in." } } });
+        openResolve = null;
+        resolve({ stopReason: "end_turn", usage: { inputTokens: 12 } });
+      }
+    });
+  };
+  const files = {};
+  const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-mid"]);
+  const agent = new AgyAgent(o, {
+    cwd: "/tmp/repo", env: {},
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+    createACPClient: stub.factory, handoverMs: 25, handoverReplyMs: 50,
+  });
+  agent.prompt("read files", "mid-1");
+  await new Promise((r) => setTimeout(r, 15));
+  agent.prompt("also include PINEAPPLE", "mid-2");
+  await new Promise((r) => setTimeout(r, 60));
+  assert.equal(sent.length, 1, "does not butt in before the agent has started speaking or calling tools");
+
+  opts.onUpdate({ sessionId: "acp-1", update: { sessionUpdate: "tool_call", toolCallId: "t1", name: "read_file", status: "in_progress" } });
+  opts.onUpdate({ sessionId: "acp-1", update: { sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" } });
+  await new Promise((r) => setTimeout(r, 70));
+  assert.equal(sent.length, 2, "hands over right after the tool step once debounce passes");
+  assert.match(sent[1][0].text, /^\[ccmux: new message from the user while you were working\./);
+  assert.equal(sent[1][1].text, "also include PINEAPPLE");
+  assert.equal(agent.snapshot().busy, false);
+  await agent.shutdown();
 });

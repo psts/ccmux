@@ -713,6 +713,7 @@ export class AgyAgent {
     this.log(`? ${card.request.permission}: ${card.request.patterns[0]}`);
     return new Promise((resolve) => {
       this.permissions.set(id, { request: card.request, resolve: (reply) => resolve(card.resolveReply(reply)) });
+      this.checkHandover();
       this.broadcast({ type: "permission.asked", properties: card.request });
       this.signal("permission");
       this.relayAsk({
@@ -747,6 +748,7 @@ export class AgyAgent {
         resolveAnswers: (answers) => resolve(card.resolveAnswers(answers)),
         reject: () => resolve(card.reject()),
       });
+      this.checkHandover();
       this.broadcast({ type: "question.asked", properties: card.request });
       this.signal("question");
       this.relayAsk({ kind: "question", id, text: questionCardText(card.request) });
@@ -765,17 +767,17 @@ export class AgyAgent {
     this.checkHandover();
   }
 
-  // checkHandover ends the wait on the open turn when it only waits on
-  // commands and a prompt is queued behind it, so that prompt is sent now
+  // checkHandover ends the wait on the open turn when it is in a safe state
+  // and a prompt is queued behind it, so that prompt is sent right away
   // (acphandover.mjs says when, and what agy does then). It looks again
-  // when the agent's quiet would make it so.
+  // when the short quiet debounce would make it so.
   checkHandover() {
     if (this.handoverTimer) clearTimeout(this.handoverTimer);
     this.handoverTimer = null;
     if (!this.handOver || !this.promptQueue.length || this.stopping) return;
     const { go, wait } = handover({
       calls: this.calls.names(),
-      tasks: this.tasks.list(),
+      tasks: this.tasks.turnList(),
       cards: this.permissions.size + this.questions.size,
       spoke: this.spoke,
       interrupting: this.interrupting,
@@ -798,7 +800,9 @@ export class AgyAgent {
     return new Promise((resolve, reject) => {
       this.handOver = () => {
         this.handOver = null;
-        this.log(`⚙ a message came in while the turn only waited on ${this.calls.names().length} command(s): ending the turn, they keep running`);
+        const cmds = this.tasks.turnList().filter((t) => t.type === "local_bash").length;
+        const why = cmds ? `while the turn waited on ${cmds} command(s)` : "mid-turn";
+        this.log(`⚙ a message came in ${why}: handing the turn over without cancelling work`);
         this.watchHandedOver(reply);
         resolve({ handedOver: true });
       };
@@ -811,13 +815,13 @@ export class AgyAgent {
 
   // watchHandedOver checks that agy ends the turn that was handed over, as
   // it did live (stopReason "end_turn" the moment the next prompt is sent).
-  // If it does not, this session queues behind commands again.
+  // If it does not, this session falls back to queueing.
   watchHandedOver(reply) {
     let returned = false;
     const failed = (why) => {
       if (this.stopping || this.handoverOff) return;
       this.handoverOff = true;
-      this.log(`! agy did not end the turn ccmux handed over (${why}); messages queue behind commands again`);
+      this.log(`! agy did not end the turn ccmux handed over (${why}); falling back to queueing`);
     };
     reply.then(
       (res) => {
@@ -836,11 +840,11 @@ export class AgyAgent {
   }
 
   // withNotes puts what ccmux has to tell the agent on top of a prompt: a
-  // command the person stopped, and that its last turn was ended to bring
-  // it this message, with what still runs.
+  // command the person stopped, and that its last turn was handed over to
+  // bring it this message (listing any running turn commands).
   withNotes(blocks) {
     const notes = this.agentNotes.splice(0);
-    if (this.handedOver) notes.push(handoverNote(this.tasks.list(), this.now()));
+    if (this.handedOver) notes.push(handoverNote(this.tasks.turnList(), this.now()));
     this.handedOver = false;
     return notes.length ? [{ type: "text", text: notes.join("\n") }, ...blocks] : blocks;
   }
@@ -962,6 +966,8 @@ export class AgyAgent {
     p.resolve(reply);
     this.broadcast({ type: "permission.replied", properties: { sessionID: this.sid, requestID: id, reply } });
     this.signal("replied");
+    this.quietSince = this.now();
+    this.checkHandover();
     return true;
   }
 
@@ -972,6 +978,8 @@ export class AgyAgent {
     q.resolveAnswers(answers);
     this.broadcast({ type: "question.replied", properties: { sessionID: this.sid, requestID: id } });
     this.signal("replied");
+    this.quietSince = this.now();
+    this.checkHandover();
     return true;
   }
 
@@ -982,6 +990,8 @@ export class AgyAgent {
     q.reject();
     this.broadcast({ type: "question.rejected", properties: { sessionID: this.sid, requestID: id } });
     this.signal("replied");
+    this.quietSince = this.now();
+    this.checkHandover();
     return true;
   }
 
