@@ -28,6 +28,9 @@ type threadService interface {
 	StandDown(threadID int64, repo, by string) (string, error)
 	Tool(sessionID, action, repo string) (string, error)
 	LeadChanged(sessionID string)
+	// NoteMain indexes a main session, co-worker, or planner so its first
+	// cross-repo message routes to a side helper (threads/side.go).
+	NoteMain(sess store.RunnerSession)
 	// MainMovedOn stands a main session's side helpers down: it started a
 	// new conversation or filed a task (threads/side.go).
 	MainMovedOn(sessionID, why string)

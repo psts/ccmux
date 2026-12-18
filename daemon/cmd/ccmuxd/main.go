@@ -230,6 +230,9 @@ func runDaemon() {
 	agentStore := agent.NewStore(*agentsDir)
 	agentStore.AskNPMForLatestSDK() // the lenses' "agents on X, latest Y"
 	apiSrv.SetAgents(agentStore, *agentsMax)
+	// Wired before wireRunners: the startup thread-to-coworker migration may
+	// file to-dos for preserved worktrees before sessions start.
+	apiSrv.SetTodos(st)
 	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
@@ -239,7 +242,6 @@ func runDaemon() {
 	// busy the whole time) skips to its next slot rather than firing late.
 	apiSrv.SetSchedules(st, 6*time.Hour)
 	apiSrv.SetTasks(st)
-	apiSrv.SetTodos(st)
 	apiSrv.SetKeys(st)
 	// Each repo's "owns" line for the bus: Haiku's summary of its
 	// CLAUDE.md and README, on the subscription accounts.

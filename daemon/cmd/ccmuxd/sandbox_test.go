@@ -97,6 +97,7 @@ func TestOnlyTaskAndThreadWorkIsWalled(t *testing.T) {
 	for name, sess := range map[string]store.RunnerSession{
 		"a person's own session": {Cwd: repo},
 		"a repo's own session":   {Cwd: repo, Kind: store.SessionLead},
+		"a repo's co-worker":     {Cwd: repo, Kind: store.SessionCoworker},
 		"a role agent":           {Cwd: repo, Kind: store.SessionAgent},
 	} {
 		if plan, err := sb.sessionWalls(sess); plan != nil || err != nil {

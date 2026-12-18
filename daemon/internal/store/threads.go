@@ -172,12 +172,21 @@ func (s *SQLite) LeadlessThreads() ([]Thread, error) {
 AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=threads.lead_session AND sessions.wanted='done') ORDER BY id`, ThreadSide, ThreadOpen)
 }
 
+// OpenUserThreads lists open user threads (not side threads, not task
+// threads) whose lead session has not ended, oldest first: the rows the
+// startup migration upgrades into peer co-worker sessions.
+func (s *SQLite) OpenUserThreads() ([]Thread, error) {
+	return s.queryThreads(`SELECT `+threadCols+` FROM threads WHERE (kind='' OR kind='thread') AND task_id=0 AND state=?
+AND EXISTS (SELECT 1 FROM sessions WHERE sessions.id=threads.lead_session AND sessions.wanted<>'done') ORDER BY id`, ThreadOpen)
+}
+
 // SideLeads lists the sessions that ask other repos through side helpers of
 // their own, and have not ended, oldest first: the repos' main sessions
-// (kind lead, in no thread) and their planners (store/planners.go).
+// (kind lead, in no thread), their peer co-workers (kind coworker, in no
+// thread), and their planners (store/planners.go).
 func (s *SQLite) SideLeads() ([]RunnerSession, error) {
-	return s.querySessions(`SELECT `+sessionCols+` FROM sessions WHERE (kind=? OR kind=?) AND thread_id=0 AND wanted<>'done' ORDER BY created_at, id`,
-		SessionLead, SessionPlanner)
+	return s.querySessions(`SELECT `+sessionCols+` FROM sessions WHERE kind IN (?,?,?) AND thread_id=0 AND wanted<>'done' ORDER BY created_at, id`,
+		SessionLead, SessionPlanner, SessionCoworker)
 }
 
 // migrateThreadKind gives a thread row its kind. Strict, as

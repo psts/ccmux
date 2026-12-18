@@ -45,23 +45,34 @@ func SideHelperName(repo, leadRepo string, planner bool) string {
 	return name
 }
 
+// sideHelperNameFor is the bus name of a side helper for repo asked by a main
+// session, planner, or peer co-worker. A co-worker uses its own bus name
+// ("backend-for-ccmux-agy") so its helpers never collide with the main
+// session's ("backend-for-ccmux") or the planner's ("backend-for-ccmux-planner").
+func sideHelperNameFor(repo, leadRepo, kind, busName string) string {
+	if kind == store.SessionCoworker && busName != "" {
+		return filepath.Base(repo) + "-for-" + busName
+	}
+	return SideHelperName(repo, leadRepo, kind == store.SessionPlanner)
+}
+
 // sideRef is what the member index knows of a side thread's team: the
-// session that leads it (a main session, or a planner), that session's
-// pane, and its repo.
+// session that leads it (a main session, a peer co-worker, or a planner),
+// that session's pane, its repo, its kind, and its bus name.
 type sideRef struct {
 	lead, pane, repo string
-	planner          bool
+	kind, busName    string
 }
 
 // helperName is the bus name of this team's helper for repo.
 func (r *sideRef) helperName(repo string) string {
-	return SideHelperName(repo, r.repo, r.planner)
+	return sideHelperNameFor(repo, r.repo, r.kind, r.busName)
 }
 
 // leadsSide says a session leads a side thread of its own: a repo's main
-// session, or its planner.
+// session, a peer co-worker session, or its planner.
 func leadsSide(sess store.RunnerSession) bool {
-	return sess.ThreadID == 0 && (sess.Kind == store.SessionLead || sess.Kind == store.SessionPlanner)
+	return sess.ThreadID == 0 && (sess.Kind == store.SessionLead || sess.Kind == store.SessionPlanner || sess.Kind == store.SessionCoworker)
 }
 
 // sideRoute is where a message from a side thread's team to repo ws goes.
@@ -97,7 +108,7 @@ func (s *Service) indexSides(next map[string]memberRef, sides map[string]int64) 
 		if ws == nil || m.PaneID == "" {
 			continue
 		}
-		side := &sideRef{lead: m.ID, pane: m.PaneID, repo: ws.RepoPath, planner: m.Kind == store.SessionPlanner}
+		side := &sideRef{lead: m.ID, pane: m.PaneID, repo: ws.RepoPath, kind: m.Kind, busName: s.sideBusName(m, ws.RepoPath)}
 		next[m.PaneID] = memberRef{thread: sides[m.ID], repo: ws.RepoPath, side: side}
 		if id := sides[m.ID]; id != 0 {
 			refs[id] = side
@@ -144,7 +155,7 @@ func (s *Service) StartSideHelper(leadID, repo string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.Sessions.Create(sideMember(th, ws, lead, home.RepoPath)); err != nil && !errors.Is(err, store.ErrMemberExists) {
+	if _, err := s.Sessions.Create(sideMember(th, ws, lead, home.RepoPath, s.sideBusName(lead, home.RepoPath))); err != nil && !errors.Is(err, store.ErrMemberExists) {
 		return err
 	}
 	s.reopen(th)
@@ -152,15 +163,33 @@ func (s *Service) StartSideHelper(leadID, repo string) error {
 	return nil
 }
 
+// sideBusName is the bus name of a side-leading session, used to keep a
+// co-worker's side helper names distinct from the main session's.
+func (s *Service) sideBusName(sess store.RunnerSession, repoPath string) string {
+	if sess.Name != "" {
+		return sess.Name
+	}
+	if s.BusName != nil && sess.PaneID != "" {
+		if name := s.BusName(sess.PaneID); name != "" {
+			return name
+		}
+	}
+	id := sess.ID
+	if len(id) > 8 {
+		id = id[:8]
+	}
+	return filepath.Base(repoPath) + "-s-" + id
+}
+
 // sideLead reads a session that leads a side thread and has not ended: a
-// repo's main session, or its planner.
+// repo's main session, a peer co-worker, or its planner.
 func (s *Service) sideLead(id string) (store.RunnerSession, error) {
 	sess, err := s.St.RunnerSession(id)
 	if err != nil {
 		return store.RunnerSession{}, err
 	}
 	if sess == nil || !leadsSide(*sess) || sess.Wanted == store.SessionDone {
-		return store.RunnerSession{}, fmt.Errorf("session %s is not a repo's main session or planner that runs", id)
+		return store.RunnerSession{}, fmt.Errorf("session %s is not a repo's main session, co-worker or planner that runs", id)
 	}
 	return *sess, nil
 }
@@ -183,14 +212,18 @@ func (s *Service) sideThread(lead store.RunnerSession) (store.Thread, error) {
 }
 
 // sideMember is the session a side helper starts as.
-func sideMember(th store.Thread, ws *model.Workspace, lead store.RunnerSession, leadRepo string) runner.NewSession {
-	planner := lead.Kind == store.SessionPlanner
+func sideMember(th store.Thread, ws *model.Workspace, lead store.RunnerSession, leadRepo, leadBusName string) runner.NewSession {
 	title := "Helping " + filepath.Base(leadRepo)
-	if planner {
+	switch lead.Kind {
+	case store.SessionPlanner:
 		title += "'s planner"
+	case store.SessionCoworker:
+		if leadBusName != "" {
+			title = "Helping " + leadBusName
+		}
 	}
 	return runner.NewSession{
-		Cwd: ws.RepoPath, Name: SideHelperName(ws.RepoPath, leadRepo, planner), Model: lead.Model, SDK: lead.SDK, WorkspaceID: ws.ID,
+		Cwd: ws.RepoPath, Name: sideHelperNameFor(ws.RepoPath, leadRepo, lead.Kind, leadBusName), Model: lead.Model, SDK: lead.SDK, WorkspaceID: ws.ID,
 		Title: title, ThreadID: th.ID, Role: store.RoleHelper, Repo: ws.RepoPath, ReadOnly: true,
 	}
 }

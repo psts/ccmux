@@ -30,7 +30,7 @@ func Fit(r Reader, sessions []Session, shared string, agents []Agent, room int) 
 		if len(out) <= room {
 			break
 		}
-		out = sessionsShort(r, sessions, f.owns) + keysParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
+		out = sessionsShort(r, sessions, f.owns) + partnersParagraph(r, f.partnerFull) + keysParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
 	}
 	return out
 }
@@ -48,17 +48,18 @@ const (
 // they are how a session knows whose work a request is; a role agent is
 // asked for by name, and list_peers has the names.
 var shorterForms = []struct {
-	owns       int
-	agentNames bool
-	keyNotes   bool
+	owns        int
+	agentNames  bool
+	keyNotes    bool
+	partnerFull bool
 }{
-	{ownsAll, true, true},
-	{ownsAll, false, true},
-	{64, false, true},
-	{40, false, true},
-	{24, false, true},
-	{ownsNone, true, false},
-	{namesGone, false, false},
+	{ownsAll, true, true, true},
+	{ownsAll, false, true, true},
+	{64, false, true, true},
+	{40, false, true, true},
+	{24, false, true, false},
+	{ownsNone, true, false, false},
+	{namesGone, false, false, false},
 }
 
 // The rules of a shortened form. A repo session's leaves out how to report
@@ -73,6 +74,8 @@ const (
 		"which reaches a helper of your own there that reads, checks and answers but never lands a change. Real work in another repo is a task part.\n"
 	plannerRuleShort = "You are this repo's planner. Never read or change another repo yourself: message it by its plain name (to_name=<repo>), " +
 		"which reaches a helper of your own there that reads, checks and answers but never lands a change. Work in another repo is a part of the task you file.\n"
+	coworkerRuleShort = "You are a co-worker session of this repo. Never read or change another repo yourself: message it by its plain name (to_name=<repo>), " +
+		"which reaches a helper of your own there that reads, checks and answers but never lands a change. Real work in another repo is a task part.\n"
 	agentLead          = "The project's repos, one session each. "
 	agentRuleNoFolders = "list_peers shows each one's folder: read there if your harness reaches it, " +
 		"otherwise message the session by name, with spawn_if_missing=true if it is not running.\n"
@@ -84,6 +87,8 @@ func shortRule(r Reader, owns int) string {
 		return mainRuleShort
 	case r.Planner:
 		return plannerRuleShort
+	case r.Coworker:
+		return coworkerRuleShort
 	case !r.Agent:
 		return ownerRuleShort
 	case owns == ownsNone || owns == namesGone:

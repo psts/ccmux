@@ -442,3 +442,26 @@ func TestThePlannersPaneIsMarkedAndIsNeverTheMainSession(t *testing.T) {
 		t.Fatalf("after the planner ended: planner mark %q, main mark %q", m.byID["ws"].plannerPane, m.byID["ws"].mainPane)
 	}
 }
+
+func TestCoworkerPanesKeepBusNameAndNeverReplaceMain(t *testing.T) {
+	m, _, _ := runnerManager(t)
+	main := store.RunnerSession{ID: "11111111-aaaa", Cwd: "/r/app", Wanted: store.SessionRunning, PaneID: "main1", WorkspaceID: "ws", Kind: store.SessionLead}
+	cw := store.RunnerSession{ID: "55555555-aaaa", Name: "app-agy", Cwd: "/r/app", Wanted: store.SessionRunning, PaneID: "cw1", WorkspaceID: "ws", Kind: store.SessionCoworker}
+	m.SyncRunnerPane(main)
+	m.SyncRunnerPane(cw)
+
+	gotCW, ok := m.RunnerPane("cw1")
+	if !ok || !gotCW.Coworker || gotCW.Main || gotCW.Planner || gotCW.Name != "app-agy" {
+		t.Fatalf("coworker pane: %+v (ok %v)", gotCW, ok)
+	}
+	gotMain, ok := m.RunnerPane("main1")
+	if !ok || !gotMain.Main || gotMain.Coworker {
+		t.Fatalf("main pane beside coworker: %+v (ok %v)", gotMain, ok)
+	}
+
+	cw.Wanted = store.SessionDone
+	m.SyncRunnerPane(cw)
+	if _, ok := m.RunnerPane("cw1"); ok || m.byID["ws"].mainPane != "main1" {
+		t.Fatalf("ended coworker should drop without clearing main")
+	}
+}

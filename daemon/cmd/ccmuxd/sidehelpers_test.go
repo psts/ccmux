@@ -27,6 +27,7 @@ func (f *rowSessions) Create(n runner.NewSession) (store.RunnerSession, error) {
 }
 func (f *rowSessions) Place(string, store.SessionPlace) error { return nil }
 func (f *rowSessions) Relocate(string) error                  { return nil }
+func (f *rowSessions) RestartBetweenTurns(string) error       { return nil }
 func (f *rowSessions) SetWanted(id, w string) error           { return f.st.SetRunnerSessionWanted(id, w, 1) }
 func (f *rowSessions) SetModel(string, string) error          { return nil }
 func (f *rowSessions) Send(string, string, string) (string, error) {
@@ -123,5 +124,39 @@ func TestACleanStartStandsAMainSessionsHelpersDown(t *testing.T) {
 	th, _ := st.SideThread("m1")
 	if members, _ := st.ThreadMembers(th.ID); len(members) != 0 || th.State != store.ThreadEnded {
 		t.Fatalf("its helpers are stood down and its side thread closed: %+v %+v", members, th)
+	}
+}
+
+func TestTheBusStartsACoworkersSideHelper(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	team := &threads.Service{St: st, Sessions: &rowSessions{st: st}, Now: time.Now,
+		Host: oneWindow{list: []*model.Workspace{{ID: "ws-hq", Name: "hq", RepoPath: "/r/hq"}, {ID: "ws-be", Name: "backend", RepoPath: "/r/backend"}}}}
+	bus := &peers.Service{}
+	wireHelpers(team, bus)
+
+	cw := store.RunnerSession{ID: "cw1", Name: "hq-agy", PaneID: "cwp", Cwd: "/r/hq", Wanted: store.SessionRunning, WorkspaceID: "ws-hq", Kind: store.SessionCoworker}
+	if err := st.AddRunnerSession(cw); err != nil {
+		t.Fatal(err)
+	}
+	teamHears(team, cw)
+
+	route, ok := bus.ThreadRoute("cwp", "backend")
+	if !ok || route.Lead != "cw1" || route.Name != "backend-for-hq-agy" || route.Repo != "/r/backend" {
+		t.Fatalf("coworker cross-repo route: %+v %v", route, ok)
+	}
+	if err := bus.StartHelper(route); err != nil {
+		t.Fatalf("start coworker side helper: %v", err)
+	}
+	th, err := st.SideThread("cw1")
+	if err != nil || th == nil || th.Kind != store.ThreadSide {
+		t.Fatalf("coworker side thread: %+v %v", th, err)
+	}
+	members, _ := st.ThreadMembers(th.ID)
+	if len(members) != 1 || members[0].Name != "backend-for-hq-agy" || !members[0].ReadOnly {
+		t.Fatalf("coworker helper: %+v", members)
 	}
 }

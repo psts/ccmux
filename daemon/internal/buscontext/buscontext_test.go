@@ -134,3 +134,66 @@ func TestAPlannerIsToldItsHelpersAndNeverToDelegate(t *testing.T) {
 		}
 	}
 }
+
+func TestCoworkerRuleAndPartnersSharedCheckout(t *testing.T) {
+	r := Reader{
+		Coworker: true,
+		Self:     "ccmux",
+		Partners: []Coworker{
+			{Name: "ccmux-s-11111111", Title: "main session", SDK: "claude"},
+			{Name: "ccmux-agy-2", Title: "Design review", SDK: "antigravity"},
+		},
+	}
+	sessions := []Session{
+		{Name: "ccmux", RepoPath: "/r/ccmux", Owns: "session management", Status: "live"},
+		{Name: "backend", RepoPath: "/r/backend", Owns: "API server", Status: "cold"},
+	}
+
+	p := Paragraph(r, sessions, "", nil)
+	for _, want := range []string{
+		"co-worker session of this repo",
+		"helper of your own",
+		"never lands a change",
+		"file it with the tasks tool",
+		"CO-WORKERS IN THIS REPO",
+		"ccmux-s-11111111 (main session, claude)",
+		"ccmux-agy-2 (Design review, antigravity)",
+		"File big code changes as Tasks",
+		"explicit file path",
+		"never revert a partner's uncommitted edits",
+	} {
+		if !strings.Contains(p, want) {
+			t.Fatalf("paragraph missing %q:\n%s", want, p)
+		}
+	}
+	if strings.Contains(p, "delegate it to that session") {
+		t.Fatalf("coworker should not get owner delegation rule:\n%s", p)
+	}
+
+	sec := Section(r, sessions, "", nil)
+	for _, want := range []string{
+		"a helper of yours answers for it",
+		"Co-workers in this repo",
+		"ccmux-s-11111111 (main session, claude)",
+		"ccmux-agy-2 (Design review, antigravity)",
+	} {
+		if !strings.Contains(sec, want) {
+			t.Fatalf("section missing %q:\n%s", want, sec)
+		}
+	}
+
+	for room := len(p) - 1; room > 0; room -= 13 {
+		short := Fit(r, sessions, "", nil, room)
+		for _, want := range []string{
+			"co-worker session of this repo",
+			"CO-WORKERS IN THIS REPO",
+			"ccmux-s-11111111",
+			"ccmux-agy-2",
+			"never revert a partner's uncommitted edits",
+		} {
+			if !strings.Contains(short, want) {
+				t.Fatalf("room %d: Fit missing %q:\n%s", room, want, short)
+			}
+		}
+	}
+}

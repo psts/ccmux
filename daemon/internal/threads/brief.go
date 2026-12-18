@@ -28,7 +28,7 @@ func (s *Service) Brief(sess store.RunnerSession) string {
 		return leadBrief(*th, sess)
 	}
 	if th.Kind == store.ThreadSide {
-		return sideBrief(sess, s.leadName(*th), s.leadRepo(*th), s.ledByPlanner(*th))
+		return sideBrief(sess, s.leadName(*th), s.leadRepo(*th), s.sideLeadKind(*th))
 	}
 	return helperBrief(*th, sess, s.leadName(*th))
 }
@@ -128,21 +128,28 @@ func helperBrief(th store.Thread, sess store.RunnerSession, lead string) string 
 	}, "\n")
 }
 
-// ledByPlanner says a side thread is a planner's, not a main session's.
-func (s *Service) ledByPlanner(th store.Thread) bool {
+// sideLeadKind is the kind of a side thread's lead session.
+func (s *Service) sideLeadKind(th store.Thread) string {
 	lead, err := s.St.RunnerSession(th.LeadSession)
-	return err == nil && lead != nil && lead.Kind == store.SessionPlanner
+	if err != nil || lead == nil {
+		return ""
+	}
+	return lead.Kind
 }
 
-// sideBrief is a main session's or a planner's helper's: it answers and
-// checks, and never lands a change (side.go).
-func sideBrief(sess store.RunnerSession, lead, leadRepo string, planner bool) string {
+// sideBrief is a main session's, co-worker's, or planner's helper's: it
+// answers and checks, and never lands a change (side.go).
+func sideBrief(sess store.RunnerSession, lead, leadRepo, leadKind string) string {
 	repo := filepath.Base(sess.Repo)
 	who := fmt.Sprintf("%s is the main session of another repo in this window, where a person plans and checks work.", lead)
 	files, page := "the main session files it as a task or has it done", "under the main session's helpers"
-	if planner {
+	switch leadKind {
+	case store.SessionPlanner:
 		who = fmt.Sprintf("%s is the planner of %s, another repo in this window: it turns that repo's to-do items into tasks for the task queue, and builds nothing itself.", lead, filepath.Base(leadRepo))
 		files, page = "the planner puts it in the task it files", "under the planner's helpers"
+	case store.SessionCoworker:
+		who = fmt.Sprintf("%s is a co-worker session of %s, another repo in this window, where a person plans and checks work.", lead, filepath.Base(leadRepo))
+		files, page = "the co-worker session files it as a task or has it done", "under that session's helpers"
 	}
 	return strings.Join([]string{
 		fmt.Sprintf("# You are %s's helper in %s", lead, repo),

@@ -48,8 +48,13 @@ const (
 )
 
 // SessionLead is the kind of a repo's own session on the thread page: the
-// one a repo row opens. Any other session of the repo is a thread ("").
-const SessionLead = "lead"
+// one a repo row opens. SessionCoworker is a peer co-worker session of the
+// repo in its main folder, with its own bus name and auto-expiring side
+// helpers. Any other session of the repo is a thread ("").
+const (
+	SessionLead     = "lead"
+	SessionCoworker = "coworker"
+)
 
 // The states of a card.
 const (
@@ -263,6 +268,21 @@ func (s *SQLite) RunnerLead(workspaceID string) (*RunnerSession, error) {
 		return nil, err
 	}
 	return &list[0], nil
+}
+
+// RepoCoworkers lists a workspace's non-ended lead and co-worker sessions
+// (in no thread), oldest first.
+func (s *SQLite) RepoCoworkers(workspaceID string) ([]RunnerSession, error) {
+	return s.querySessions(`SELECT `+sessionCols+` FROM sessions WHERE workspace_id=? AND kind IN (?,?) AND thread_id=0 AND wanted<>'done' ORDER BY created_at, id`,
+		workspaceID, SessionLead, SessionCoworker)
+}
+
+// ConvertThreadToCoworker upgrades a thread session row in place into a peer
+// co-worker session in cwd, preserving its id, conversation history, sdk,
+// model, title, pane_id and workspace_id.
+func (s *SQLite) ConvertThreadToCoworker(id, name, cwd string, now int64) error {
+	return s.updateSession(`UPDATE sessions SET kind=?, name=?, cwd=?, thread_id=0, role='', repo='', worktree='', branch='', read_only=0, updated_at=? WHERE id=?`,
+		SessionCoworker, name, cwd, now, id)
 }
 
 // SetRunnerSessionTitle sets what a session's row and header show.

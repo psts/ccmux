@@ -36,10 +36,12 @@ type Session struct {
 // agent. CanUseKeys says the reader has `ccmuxd with-keys` (a ccmux pane
 // on a daemon that keeps keys), and Keys are the ones it may use now.
 type Reader struct {
-	Agent   bool   `json:"agent"`
-	Main    bool   `json:"main,omitempty"`
-	Planner bool   `json:"planner,omitempty"`
-	Self    string `json:"self,omitempty"`
+	Agent    bool       `json:"agent"`
+	Main     bool       `json:"main,omitempty"`
+	Planner  bool       `json:"planner,omitempty"`
+	Coworker bool       `json:"coworker,omitempty"`
+	Self     string     `json:"self,omitempty"`
+	Partners []Coworker `json:"partners,omitempty"`
 
 	CanUseKeys bool  `json:"canUseKeys,omitempty"`
 	Keys       []Key `json:"keys,omitempty"`
@@ -62,17 +64,18 @@ type Agent struct {
 	State       string `json:"state"`
 }
 
-// Paragraph is the instructions form: sessions first, then the reader's
-// keys, then the window's shared folder (shared is its path, "" before any
-// agent has started there), then agents. Empty when there is nothing to say, so a caller
-// outside any window appends nothing.
+// Paragraph is the instructions form: sessions first, then co-worker
+// partners sharing this repo, then the reader's keys, then the window's shared
+// folder (shared is its path, "" before any agent has started there), then
+// agents. Empty when there is nothing to say, so a caller outside any window
+// appends nothing.
 func Paragraph(r Reader, sessions []Session, shared string, agents []Agent) string {
-	return sessionsParagraph(r, sessions) + keysParagraph(r, true) + sharedParagraph(r, shared) + agentsParagraph(agents)
+	return sessionsParagraph(r, sessions) + partnersParagraph(r, true) + keysParagraph(r, true) + sharedParagraph(r, shared) + agentsParagraph(agents)
 }
 
 // Section is the list_peers footer: the same lists, tool-shaped.
 func Section(r Reader, sessions []Session, shared string, agents []Agent) string {
-	return sessionsSection(r, sessions) + keysSection(r) + sharedSection(shared) + agentsSection(agents)
+	return sessionsSection(r, sessions) + partnersSection(r) + keysSection(r) + sharedSection(shared) + agentsSection(agents)
 }
 
 func sharedParagraph(r Reader, dir string) string {
@@ -117,14 +120,26 @@ const plannerRule = "Each repo is owned by its own session, and you are this rep
 	"That reaches a helper of your own for that repo, started on the spot: it reads, runs checks in a scratch copy and answers you, but never lands a change. " +
 	"Work in another repo is a part of the task you file: name the repo in the tasks tool's parts.\n"
 
-// ruleFor is the rule a repo session reads: a main session's, a planner's,
-// or the owner rule every other repo session keeps.
+// coworkerRule is what a repo's peer co-worker session is told: another repo
+// is asked through an auto-expiring helper of its own, and real work there is
+// a task.
+const coworkerRule = "Each repo is owned by its own session, and you are a co-worker session of this repo. Never read or change another repo yourself: " +
+	"to ask about one or check something there, message it by its plain name (send_message or delegate with to_name=<repo>). " +
+	"That reaches a helper of your own for that repo, started on the spot: it reads, runs checks in a scratch copy and answers you, but never lands a change. " +
+	"Real work in another repo is a task: file it with the tasks tool, with a part for that repo. " +
+	"When a session delegates work to you, ask it with send_message if anything is unclear, " +
+	"report progress with update_task, and close the task with what you did.\n"
+
+// ruleFor is the rule a repo session reads: a main session's, a co-worker's,
+// a planner's, or the owner rule every other repo session keeps.
 func ruleFor(r Reader) string {
 	switch {
 	case r.Main:
 		return mainRule
 	case r.Planner:
 		return plannerRule
+	case r.Coworker:
+		return coworkerRule
 	}
 	return ownerRule
 }
@@ -159,7 +174,7 @@ func sessionsSection(r Reader, list []Session) string {
 	switch {
 	case r.Agent:
 		b.WriteString("\n\nProject sessions in this window (folders on this host; message by name, spawn_if_missing=true starts one not listed above):\n")
-	case r.Main, r.Planner:
+	case r.Main, r.Planner, r.Coworker:
 		b.WriteString("\n\nProject sessions in this window (message one by name and a helper of yours answers for it; real work there is a task part):\n")
 	default:
 		b.WriteString("\n\nProject sessions in this window (each owns its repo: delegate work there to it, spawn_if_missing=true starts one not listed above):\n")

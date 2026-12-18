@@ -40,9 +40,12 @@ type Store interface {
 	SideThread(leadSession string) (*store.Thread, error)
 	OpenSideThreads() ([]store.Thread, error)
 	LeadlessThreads() ([]store.Thread, error)
+	OpenUserThreads() ([]store.Thread, error)
 	SideLeads() ([]store.RunnerSession, error)
 	ThreadMembers(threadID int64) ([]store.RunnerSession, error)
 	RunnerSession(id string) (*store.RunnerSession, error)
+	RunnerSessions() ([]store.RunnerSession, error)
+	ConvertThreadToCoworker(id, name, cwd string, now int64) error
 }
 
 // Sessions is the runner supervisor as a thread uses it.
@@ -50,6 +53,7 @@ type Sessions interface {
 	Create(runner.NewSession) (store.RunnerSession, error)
 	Place(sessionID string, p store.SessionPlace) error
 	Relocate(sessionID string) error
+	RestartBetweenTurns(sessionID string) error
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
 	Send(sessionID, text, sender string) (string, error)

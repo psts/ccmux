@@ -122,6 +122,14 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	// Only now: what Recover does reaches the sessions through the
 	// supervisor, which has to tell the panes and the bus of it (Changed).
 	team.Recover()
+	team.MigrateThreadsToCoworkers(threads.MigrateHooks{
+		AddTodoOnce: w.api.AddTodoOnce,
+		SyncSession: func(sess store.RunnerSession) {
+			w.mgr.SyncRunnerPane(sess)
+			w.mgr.SessionsChanged(sess.WorkspaceID)
+		},
+		RepoNamed: func(name string) bool { return repoNamedOnHost(w.mgr, name) },
+	})
 	wirePlanners(w, sup)
 	go expireSideHelpers(ctx, team, w.api.PlannerPass)
 	w.mgr.RunnerLiveness = sup.Liveness
@@ -328,15 +336,24 @@ func cleanStartStandsHelpersDown(team *threads.Service) func(store.RunnerSession
 }
 
 // teamHears tells the threads of a session's row: one that ended (a lead
-// takes its helpers with it), and a main session or a planner, which its
-// first message to another repo needs in the member index.
+// takes its helpers with it), and a main session, co-worker, or planner, which
+// its first message to another repo needs in the member index.
 func teamHears(team *threads.Service, sess store.RunnerSession) {
 	switch {
 	case sess.Wanted == store.SessionDone:
 		team.SessionEnded(sess)
-	case sess.ThreadID == 0 && (sess.Kind == store.SessionLead || sess.Kind == store.SessionPlanner):
+	case sess.ThreadID == 0 && (sess.Kind == store.SessionLead || sess.Kind == store.SessionPlanner || sess.Kind == store.SessionCoworker):
 		team.NoteMain(sess)
 	}
+}
+
+func repoNamedOnHost(mgr *manager.Manager, name string) bool {
+	for _, ws := range mgr.List() {
+		if ws.Agent == "" && (filepath.Base(ws.RepoPath) == name || ws.Name == name) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadRunnerPanes rebuilds the runner sessions' panes from their rows, right

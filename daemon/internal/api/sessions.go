@@ -16,6 +16,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/runner"
 	"ccmux.dev/ccmuxd/internal/store"
+	"ccmux.dev/ccmuxd/internal/threads"
 )
 
 // Session runners (internal/runner): Claude sessions on the Agent SDK in
@@ -193,6 +194,10 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) || !s.sdkTaken(w, in.SDK) {
 		return
 	}
+	if in.Kind == store.SessionCoworker {
+		s.createCoworkerSession(w, in.Cwd, in.Name, in.Model, in.WorkspaceID, in.Title, in.Advisor, in.SDK)
+		return
+	}
 	if msg := newSessionProblem(in.Cwd, in.Kind, in.Advisor); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
@@ -209,6 +214,90 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 	s.finishCreateSession(w, runner.NewSession{Cwd: cwd, Name: in.Name, Model: in.Model, WorkspaceID: wsID, Kind: in.Kind, Title: sessionTitle(in.Title), Advisor: in.Advisor, SDK: in.SDK})
 }
 
+// createCoworkerSession handles POST /v1/sessions with kind "coworker": it
+// requires a valid repo workspace (refusing agent workspaces), forces cwd to
+// the repo's main folder with no thread or read-only fence, assigns a unique
+// stable bus name (<repo>-<slug>), and indexes the session for side helpers.
+func (s *Server) createCoworkerSession(w http.ResponseWriter, cwd, name, modelName, wsID, title, advisor, sdk string) {
+	if !advisorTaken(w, advisor) {
+		return
+	}
+	ws, status, msg := s.coworkerWorkspace(wsID, cwd)
+	if msg != "" {
+		writeError(w, status, msg)
+		return
+	}
+	if msg := sessionFolderProblem(ws.RepoPath); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	s.coworkerMu.Lock()
+	defer s.coworkerMu.Unlock()
+	busName := threads.CoworkerBusName(ws.RepoPath, name, sdk, s.busNameTaken)
+	req := runner.NewSession{
+		Cwd: ws.RepoPath, Name: busName, Model: modelName, WorkspaceID: ws.ID,
+		Kind: store.SessionCoworker, Title: sessionTitle(title), Advisor: advisor, SDK: sdk,
+	}
+	s.finishCreateSession(w, req)
+}
+
+func (s *Server) coworkerWorkspace(named, cwd string) (*model.Workspace, int, string) {
+	if named != "" {
+		ws := s.mgr.Workspace(named)
+		if ws == nil || ws.Agent != "" {
+			return nil, http.StatusBadRequest, "workspaceId is not a repo session on this host: " + named
+		}
+		return ws, 0, ""
+	}
+	if msg := sessionFolderProblem(cwd); msg != "" {
+		return nil, http.StatusBadRequest, msg
+	}
+	wsID, status, msg := s.sessionWorkspace("", filepath.Clean(cwd))
+	if msg != "" {
+		return nil, status, msg
+	}
+	ws := s.mgr.Workspace(wsID)
+	if ws == nil || ws.Agent != "" {
+		return nil, http.StatusBadRequest, "workspaceId is not a repo session on this host: " + wsID
+	}
+	return ws, 0, ""
+}
+
+func (s *Server) busNameTaken(name string) bool {
+	if s.repoNameTaken(name) {
+		return true
+	}
+	return s.sessionNameTaken(name)
+}
+
+func (s *Server) repoNameTaken(name string) bool {
+	for _, ws := range s.mgr.List() {
+		if ws.Agent == "" && (filepath.Base(ws.RepoPath) == name || ws.Name == name) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) sessionNameTaken(name string) bool {
+	rows, err := s.runnerRows.RunnerSessions()
+	if err != nil {
+		return false
+	}
+	for _, row := range rows {
+		if row.Wanted == store.SessionDone {
+			continue
+		}
+		if row.Name == name {
+			return true
+		}
+		if info, ok := s.mgr.RunnerPane(row.PaneID); ok && info.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Server) finishCreateSession(w http.ResponseWriter, req runner.NewSession) {
 	sess, err := s.runners.Create(req)
 	if errors.Is(err, store.ErrLeadExists) && s.answerLead(w, req.WorkspaceID) {
@@ -218,13 +307,16 @@ func (s *Server) finishCreateSession(w http.ResponseWriter, req runner.NewSessio
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	if s.threads != nil && sess.ThreadID == 0 && (sess.Kind == store.SessionLead || sess.Kind == store.SessionCoworker) {
+		s.threads.NoteMain(sess)
+	}
 	writeJSON(w, http.StatusCreated, s.viewOf(sess))
 }
 
 // newSessionProblem says why a session cannot be made as asked, or "".
 func newSessionProblem(cwd, kind, advisor string) string {
-	if kind != "" && kind != store.SessionLead {
-		return `kind is "lead" (the repo's own session) or left out (a thread)`
+	if kind != "" && kind != store.SessionLead && kind != store.SessionCoworker {
+		return `kind is "lead" (the repo's own session), "coworker" (a peer co-worker), or left out (a thread)`
 	}
 	if !slices.Contains(advisors, advisor) {
 		return "not an advisor to pick: " + advisor

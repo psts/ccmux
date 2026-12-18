@@ -140,6 +140,7 @@ func (m *Manager) SyncRunnerPane(sess store.RunnerSession) {
 	stampRunnerAgent(p, sess)
 	noteMainPane(e, sess)
 	notePlannerPane(e, sess)
+	noteCoworkerPane(e, sess)
 	pane := *p
 	m.mu.Unlock()
 	if made {
@@ -185,6 +186,21 @@ func notePlannerPane(e *entry, sess store.RunnerSession) {
 	case e.plannerPane == sess.PaneID:
 		e.plannerPane = ""
 	}
+}
+
+// noteCoworkerPane tracks which of a workspace's runner panes are peer
+// co-worker sessions (kind coworker, in no thread). Co-workers never set
+// mainPane: external messages to the repo's plain name still reach the main
+// session.
+func noteCoworkerPane(e *entry, sess store.RunnerSession) {
+	if sess.Kind == store.SessionCoworker && sess.ThreadID == 0 {
+		if e.coworkerPanes == nil {
+			e.coworkerPanes = map[string]bool{}
+		}
+		e.coworkerPanes[sess.PaneID] = true
+		return
+	}
+	delete(e.coworkerPanes, sess.PaneID)
 }
 
 // runnerNameLocked is a session's name on the bus: the row's name when it
@@ -246,17 +262,18 @@ func (m *Manager) dropRunnerPane(paneID string) {
 		if e.plannerPane == paneID {
 			e.plannerPane = ""
 		}
+		delete(e.coworkerPanes, paneID)
 	}
 }
 
 // RunnerPaneInfo is what the rest of the daemon needs to know about a
 // runner session's pane: the name the daemon gives it on the bus, its
 // session's id, its workspace's repo folder, whether its row says it is
-// asleep, and whether it is the repo's main session (noteMainPane) or its
-// planner (notePlannerPane).
+// asleep, and whether it is the repo's main session (noteMainPane), its
+// planner (notePlannerPane), or a peer co-worker (noteCoworkerPane).
 type RunnerPaneInfo struct {
-	Name, SessionID, Repo string
-	Asleep, Main, Planner bool
+	Name, SessionID, Repo           string
+	Asleep, Main, Planner, Coworker bool
 }
 
 // RunnerPane reports a runner session's pane. ok is false for a tmux pane,
@@ -268,7 +285,7 @@ func (m *Manager) RunnerPane(paneID string) (RunnerPaneInfo, bool) {
 	if e, p := m.findPaneLocked(paneID); p != nil && p.Runtime == model.RuntimeRunner {
 		return RunnerPaneInfo{
 			Name: p.Title, SessionID: p.SessionID, Repo: e.ws.RepoPath, Asleep: p.Status != model.StatusLive,
-			Main: e.mainPane == p.ID, Planner: e.plannerPane == p.ID,
+			Main: e.mainPane == p.ID, Planner: e.plannerPane == p.ID, Coworker: e.coworkerPanes[p.ID],
 		}, true
 	}
 	return RunnerPaneInfo{}, false

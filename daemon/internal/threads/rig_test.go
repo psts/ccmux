@@ -27,6 +27,7 @@ type fakeSessions struct {
 	n         int
 	sends     int // the prompts Send has named
 	relocated []string
+	restarted []string
 	sent      map[string][]string // session id → prompts
 	ids       map[string]bool     // the prompt ids queued
 	sendErr   error               // what SendAs fails with, when set
@@ -69,6 +70,13 @@ func (f *fakeSessions) Relocate(id string) error {
 		return f.moveErr
 	}
 	f.relocated = append(f.relocated, id)
+	return nil
+}
+
+func (f *fakeSessions) RestartBetweenTurns(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.restarted = append(f.restarted, id)
 	return nil
 }
 

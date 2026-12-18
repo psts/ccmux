@@ -105,6 +105,7 @@ type Server struct {
 	// planner; plannerSaid what the pass last logged of each line (under
 	// plannerMu).
 	plannerMu    sync.Mutex
+	coworkerMu   sync.Mutex
 	plannerDoors PlannerDoors
 	plannerSaid  map[string]string
 	// owns keeps each repo's "owns" line for the bus (owns.go); nil shows

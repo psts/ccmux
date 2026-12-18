@@ -2,11 +2,13 @@ package api
 
 import (
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"ccmux.dev/ccmuxd/internal/buscontext"
 	"ccmux.dev/ccmuxd/internal/manager"
+	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/repoowns"
 	"ccmux.dev/ccmuxd/internal/store"
 )
@@ -55,22 +57,72 @@ func (s *Server) readerOfPane(paneID, fallback string) buscontext.Reader {
 				return buscontext.Reader{Agent: true, CanUseKeys: can, Keys: list}
 			}
 			info, _ := s.mgr.RunnerPane(paneID)
-			return buscontext.Reader{Self: repoBusName(ws.Name, ws.RepoPath), Main: s.mainSessionPane(paneID), Planner: info.Planner, CanUseKeys: can, Keys: list}
+			main, coworker := s.repoRoleOfPane(info)
+			var partners []buscontext.Coworker
+			if main || coworker {
+				partners = s.partnersOf(ws, info.SessionID)
+			}
+			return buscontext.Reader{
+				Self: repoBusName(ws.Name, ws.RepoPath), Main: main, Planner: info.Planner, Coworker: coworker,
+				Partners: partners, CanUseKeys: can, Keys: list,
+			}
 		}
 	}
 	return buscontext.Reader{Self: fallback}
 }
 
-// mainSessionPane says paneID is a repo's main session: a runner session of
-// kind lead in no thread, which asks other repos through helpers of its own
-// (internal/threads side.go).
-func (s *Server) mainSessionPane(paneID string) bool {
-	info, ok := s.mgr.RunnerPane(paneID)
-	if !ok || s.runnerRows == nil {
-		return false
+// repoRoleOfPane reports whether paneID is a repo's main session (kind lead,
+// in no thread) or a peer co-worker session (kind coworker, in no thread).
+func (s *Server) repoRoleOfPane(info manager.RunnerPaneInfo) (main, coworker bool) {
+	if info.SessionID == "" || s.runnerRows == nil {
+		return false, false
 	}
 	sess, err := s.runnerRows.RunnerSession(info.SessionID)
-	return err == nil && sess != nil && sess.Kind == store.SessionLead && sess.ThreadID == 0
+	if err != nil || sess == nil || sess.ThreadID != 0 {
+		return false, false
+	}
+	return sess.Kind == store.SessionLead, sess.Kind == store.SessionCoworker
+}
+
+// partnersOf lists all other non-ended lead and co-worker sessions sharing ws.
+func (s *Server) partnersOf(ws *model.Workspace, selfID string) []buscontext.Coworker {
+	if s.runnerRows == nil {
+		return nil
+	}
+	rows, err := s.runnerRows.RunnerSessions()
+	if err != nil {
+		return nil
+	}
+	var out []buscontext.Coworker
+	for _, row := range rows {
+		if row.WorkspaceID != ws.ID || row.ID == selfID || row.ThreadID != 0 || row.Wanted == store.SessionDone {
+			continue
+		}
+		if row.Kind != store.SessionLead && row.Kind != store.SessionCoworker {
+			continue
+		}
+		out = append(out, s.coworkerView(ws, row))
+	}
+	return out
+}
+
+func (s *Server) coworkerView(ws *model.Workspace, row store.RunnerSession) buscontext.Coworker {
+	name := row.Name
+	if info, ok := s.mgr.RunnerPane(row.PaneID); ok && info.Name != "" {
+		name = info.Name
+	}
+	if name == "" {
+		id := row.ID
+		if len(id) > 8 {
+			id = id[:8]
+		}
+		name = filepath.Base(ws.RepoPath) + "-s-" + id
+	}
+	title := row.Title
+	if row.Kind == store.SessionLead && title == "" {
+		title = "main session"
+	}
+	return buscontext.Coworker{Name: name, Title: title, SDK: row.SDKName()}
 }
 
 // workspaceOwns: GET /v1/workspaces/{id}/owns → {"auto","manual","line"}

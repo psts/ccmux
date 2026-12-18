@@ -48,6 +48,9 @@ type entry struct {
 	// plannerPane is the runner pane of the repo's planner (kind planner),
 	// "" when it has none.
 	plannerPane string
+	// coworkerPanes are the runner panes of the repo's peer co-worker
+	// sessions (kind coworker, in no thread).
+	coworkerPanes map[string]bool
 }
 
 // Manager is the daemon's core. Safe for concurrent use.

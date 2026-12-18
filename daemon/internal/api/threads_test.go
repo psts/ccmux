@@ -24,6 +24,7 @@ type fakeThreads struct {
 	changed   []string // session ids LeadChanged heard of
 	mu        sync.Mutex
 	movedOn   []string // "session why" per MainMovedOn
+	noted     []string // session ids NoteMain heard of
 	built     []taskq.Builder
 }
 
@@ -82,6 +83,11 @@ func (f *fakeThreads) Tool(sessionID, action, repo string) (string, error) {
 }
 
 func (f *fakeThreads) LeadChanged(sessionID string) { f.changed = append(f.changed, sessionID) }
+func (f *fakeThreads) NoteMain(sess store.RunnerSession) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noted = append(f.noted, sess.ID)
+}
 func (f *fakeThreads) MainMovedOn(sessionID, why string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
