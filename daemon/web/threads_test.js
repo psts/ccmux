@@ -3473,7 +3473,7 @@ test("2-column Repo Dashboard: docs list, Track in git toggle, Save to Docs prom
       [/^DELETE \/v1\/workspaces\/ws1\/docs\/file/, () => { state.docs = state.docs.slice(1); return {}; }],
       [/^GET \/v1\/workspaces\/ws1\/scratchpad/, () => ({ content: state.notes, updatedAt: now, updatedBy: "Pat" })],
       [/^PUT \/v1\/workspaces\/ws1\/scratchpad/, (body) => { state.notes = body.content; return { content: body.content, updatedAt: now, updatedBy: "Pat" }; }],
-      [/^POST \/v1\/todos$/, () => ({ id: 99 })],
+      [/^POST \/v1\/todos$/, () => ({ todo: { id: 99 }, added: true })],
       [/^POST \/v1\/todos\/99\/task$/, () => ({ ok: true })],
       [/^POST \/v1\/sessions\/lead1\/prompt$/, () => ({ id: "p99" })],
     ],

@@ -24,6 +24,12 @@ type MigrateHooks struct {
 	// RepoNamed reports whether name matches any repo's plain folder name on
 	// this daemon, so a co-worker bus name never collides with one.
 	RepoNamed func(name string) bool
+	// WallsMayBeOn reports whether the sandbox's walls are on, or their
+	// setting could not be read. A co-worker runs unwalled in the repo's
+	// main folder, so turning a walled thread lead into one would carry
+	// its conversation out of the walls; while this says yes, no thread
+	// is converted. Nil means walls are off.
+	WallsMayBeOn func() bool
 }
 
 // MigrateThreadsToCoworkers runs once at daemon startup to upgrade open user
@@ -37,6 +43,10 @@ func (s *Service) MigrateThreadsToCoworkers(hooks MigrateHooks) {
 		return
 	}
 	if len(open) == 0 {
+		return
+	}
+	if hooks.WallsMayBeOn != nil && hooks.WallsMayBeOn() {
+		log.Printf("threads: coworker migration skipped: the sandbox's walls are on (or unreadable), and a co-worker would run outside them; %d open thread(s) left as they are", len(open))
 		return
 	}
 	taken := s.takenSessionNames()

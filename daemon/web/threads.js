@@ -355,11 +355,13 @@
         const created = await call("POST", "/v1/todos", { repo: ws.repoPath, text: DashLogic.taskTodoText(docView, ws.repoPath), urgency: "medium", by: S.user });
         const body = { workspaceId: ws.id, sender: S.user, model: S.draftModel };
         if (S.draftSDK === "antigravity") body.sdk = "antigravity";
-        if (created && created.id) await call("POST", `/v1/todos/${created.id}/task`, body);
+        const id = created && created.todo && created.todo.id;
+        if (!id) throw new Error("the to-do was not made, so nothing went to the planner");
+        await call("POST", `/v1/todos/${id}/task`, body);
         Todo.refresh();
         Tasks.refresh();
         loadLists();
-        return created && created.id ? `Added #${created.id} to planning line` : "Added to planning line";
+        return `Added #${id} to planning line`;
       },
       onDelete: async (docView) => {
         if (!confirm(`Delete "${docView.title || docView.name}"? It is gone for good.`)) return;

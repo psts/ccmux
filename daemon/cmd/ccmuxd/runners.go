@@ -129,6 +129,10 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 			w.mgr.SessionsChanged(sess.WorkspaceID)
 		},
 		RepoNamed: func(name string) bool { return repoNamedOnHost(w.mgr, name) },
+		WallsMayBeOn: func() bool {
+			_, on, err := sb.on()
+			return on || err != nil
+		},
 	})
 	wirePlanners(w, sup)
 	go expireSideHelpers(ctx, team, w.api.PlannerPass)

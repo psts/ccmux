@@ -232,3 +232,43 @@ func TestMigrateThreadsToCoworkers_RealGitDataSafetyAndIdempotency(t *testing.T)
 		t.Fatalf("no duplicate todos on second run: %+v", after)
 	}
 }
+
+// With walls on (or their setting unreadable) no thread is converted: a
+// co-worker runs unwalled in the repo's main folder, so the conversion
+// would carry a walled lead's conversation out of its walls.
+func TestMigrateThreadsToCoworkers_LeavesThreadsAloneWhileWallsMayBeOn(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := filepath.Join(root, "hq")
+	wt := filepath.Join(root, "worktrees", "hq", "thread-1")
+	th, _ := st.AddThread(store.Thread{Group: "w1", LeadSession: "lead", Title: "T", State: store.ThreadOpen, CreatedAt: 1, UpdatedAt: 1})
+	if err := st.AddRunnerSession(store.RunnerSession{
+		ID: "lead", Name: "hq-thread-1", Cwd: wt, Wanted: store.SessionRunning, PaneID: "p1",
+		WorkspaceID: "ws-hq", ThreadID: th.ID, Role: store.RoleLead, Repo: repo, Worktree: wt, CreatedAt: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	svc := &Service{
+		St: st, Sessions: &fakeSessions{st: st},
+		Host: &fakeHost{window: "w1", list: []*model.Workspace{{ID: "ws-hq", Name: "hq", RepoPath: repo}}},
+		Now:  func() time.Time { return time.UnixMilli(5000) },
+	}
+	asked := 0
+	svc.MigrateThreadsToCoworkers(MigrateHooks{WallsMayBeOn: func() bool { asked++; return true }})
+
+	if asked != 1 {
+		t.Fatalf("walls asked %d times, want 1", asked)
+	}
+	got, _ := st.RunnerSession("lead")
+	if got.Role != store.RoleLead || got.Worktree != wt || got.Cwd != wt || got.ThreadID != th.ID {
+		t.Fatalf("a lead was converted while walls may be on: %+v", got)
+	}
+	open, _ := st.OpenUserThreads()
+	if len(open) != 1 {
+		t.Fatalf("open threads = %d, want 1 left as it was", len(open))
+	}
+}
