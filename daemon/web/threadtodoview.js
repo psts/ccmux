@@ -42,12 +42,12 @@
   }
 
   function create(page) {
-    // ws is the repo whose list is shown (either standalone or mounted inside
-    // the Dashboard card); host is the container element when mounted inline.
-    const q = { todos: [], repos: {}, ws: "", name: "", path: "", doneOpen: false, said: "", bad: false, host: null };
-    const box = () => q.host || document.getElementById("repo-todo");
+    // ws is the repo whose standalone list is shown in #repo-todo.
+    const q = { todos: [], repos: {}, ws: "", name: "", path: "", doneOpen: false, said: "", bad: false };
+    const box = () => document.getElementById("repo-todo");
     const keyOf = (r) => q.repos[r.id] || r.path;
     const listOf = (r) => T.ofRepo(q.todos, keyOf(r));
+    const items = (r) => T.split(listOf(r)).open;
     const shown = () => T.ofRepo(q.todos, q.repos[q.ws] || q.path);
 
     // --- the daemon ---
@@ -91,33 +91,8 @@
 
     // --- open / close ---
 
-    // mount draws repo r's to-do list inline inside a Dashboard card.
-    function mount(container, r) {
-      const same = q.host === container && q.ws === r.id;
-      Object.assign(q, { ws: r.id, name: r.name, path: r.path, host: container });
-      if (!same) {
-        q.said = "";
-        q.bad = false;
-        build();
-      } else {
-        drawList();
-      }
-    }
-
-    function unmount() {
-      if (!q.host) return;
-      q.host = null;
-      q.ws = "";
-    }
-
-    function focusInput() {
-      const input = box() && box().querySelector(".rt-text");
-      if (input && input.focus) input.focus();
-    }
-
-    // open shows repo row r's list standalone (kept for fallback callers).
+    // open shows repo row r's list standalone in #repo-todo.
     function open(r) {
-      q.host = null;
       const was = q.ws;
       Object.assign(q, { ws: r.id, name: r.name, path: r.path, said: "", bad: false });
       if (!was) page.leave();
@@ -129,7 +104,7 @@
     }
 
     function close() {
-      if (!q.ws || q.host) return;
+      if (!q.ws) return;
       q.ws = "";
       document.getElementById("page").classList.remove("todo-mode");
       box().classList.add("hidden");
@@ -154,7 +129,8 @@
         if (!text.value.trim()) return;
         if (await send("POST", "/v1/todos", { repo: q.path, text: text.value, urgency: urgency.value, by: page.user() })) text.value = "";
       };
-      add(b, add(el("div", "rt-head"), el("span", "rt-status" + (q.bad ? " bad" : ""), q.said)), form, el("div", "rt-list"));
+      const back = page.backToDash ? button("plain small rt-back", "← Dashboard", () => page.backToDash(q.ws)) : null;
+      add(b, add(el("div", "rt-head"), back, el("span", "rt-status" + (q.bad ? " bad" : ""), q.said)), form, el("div", "rt-list"));
       drawList();
     }
 
@@ -243,7 +219,7 @@
     // sidebar is what threadview.js's sidebar asks of the lists.
     const sidebar = {
       sum: (r) => T.summary(listOf(r)),
-      on: (r) => !q.host && q.ws === r.id,
+      on: (r) => q.ws === r.id,
       open: (r) => (page.openTodo ? page.openTodo(r) : open(r)),
     };
 
@@ -256,7 +232,7 @@
     // or replaced (the daemon started a new one for a line left behind).
     const sessionsChanged = () => { if (q.ws) drawList(); };
 
-    return { refresh, open, close, mount, unmount, focusInput, isOpen: () => !q.host && !!q.ws, repoId: () => q.ws, title, sidebar, sessionsChanged };
+    return { refresh, open, close, items, isOpen: () => !!q.ws, repoId: () => q.ws, title, sidebar, sessionsChanged };
   }
 
   window.ccmuxThreadTodoView = { create };

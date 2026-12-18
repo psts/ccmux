@@ -1289,15 +1289,16 @@ test("a task whose builder session is listed shows once, as that session", async
   assert.equal(repoBox("app").querySelectorAll(".side-task").length, 0, "sidebar is strictly 1 row per repo: no side-task rows");
   assert.equal(repoBox("app").querySelectorAll(".row.thread").length, 0, "sidebar has no indented builder rows");
   assert.ok(repoBox("app").querySelector(".row").classList.contains("att-waiting"), "a waiting task rolls up orange pulse to its repo row");
-  // Open Dashboard to see all repo tasks, with builder Open opening the builder as a temporary tab.
+  // Open Dashboard to see compact repo tasks preview (top 2 + "+ 2 more"); clicking a row opens its builder as a temporary tab.
   p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
   await p.settle();
-  const dashTasks = p.$("repo-dash").querySelectorAll(".dash-task-item");
-  assert.deepEqual(dashTasks.map((x) => x.querySelector(".dash-task-num").textContent), ["#6", "#4", "#7", "#5"], "needs-you task first");
+  const dashTasks = p.$("repo-dash").querySelectorAll(".dash-task-row");
+  assert.deepEqual(dashTasks.map((x) => x.querySelector(".dash-preview-num").textContent), ["#6", "#4"], "needs-you task first, capped to 2 preview rows");
+  assert.equal(p.$("repo-dash").querySelector(".dash-tasks .dash-more").textContent, "+ 2 more");
   assert.ok(dashTasks[0].classList.contains("needs"), "the task that needs a person is highlighted in amber");
-  dashTasks[0].querySelector("button").click();
+  dashTasks[0].click();
   await p.settle();
-  assert.equal(p.book.pushed.pop(), "/threads.html?s=b6", "Open opens the builder's conversation");
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=b6", "clicking the task row opens the builder's conversation");
   assert.ok(p.$("repo-tabs").querySelector(".rtab.temp"), "builder appears as a temporary closable tab in the strip");
 });
 
@@ -1320,7 +1321,7 @@ test("a group's tasks show on the group row and in each repo's Dashboard card", 
   const row = tree.querySelector(".side-tasks");
   assert.equal(row.querySelector(".st-sub").textContent, "1 waiting · 1 done");
   assert.equal(row.querySelector(".st-alert").textContent, "1");
-  assert.deepEqual(p.$("repo-dash").querySelectorAll(".dash-task-num").map((n) => n.textContent), ["#9", "#7"], "blog's Dashboard lists blog's unfinished tasks, needs_you first");
+  assert.deepEqual(p.$("repo-dash").querySelectorAll(".dash-preview-num").map((n) => n.textContent), ["#9", "#7"], "blog's Dashboard lists blog's unfinished tasks, needs_you first");
 
   row.click();
   await p.settle();
@@ -1445,12 +1446,12 @@ async function todoPage(todos, opts = {}) {
   });
   const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
   const changes = () => p.book.calls.filter((c) => c.url.startsWith("/v1/todos") && c.method !== "GET").map((c) => [c.method, c.url, c.body]);
-  const items = () => p.$("repo-dash").querySelectorAll(".rt-item");
+  const items = () => p.$("repo-todo").querySelectorAll(".rt-item");
   const itemOf = (id) => items().find((i) => i.dataset.id === String(id));
   return { p, state, repoBox, changes, items, itemOf };
 }
 
-test("a repo's row shows how many to-do items wait and how urgent the worst is; clicking the pill opens its Dashboard", async () => {
+test("a repo's row shows how many to-do items wait and how urgent the worst is; clicking the pill opens full To-dos", async () => {
   const { p, repoBox, items } = await todoPage([
     todoItem(1), todoItem(2, { urgency: "high", addedBy: "app-task-7" }), todoItem(3, { urgency: "medium", status: "tasked", taskId: 41 }),
     todoItem(4, { status: "done", doneBy: "Pat", doneAt: 9000 }), todoItem(5, { repo: "/p/blog", urgency: "medium" }),
@@ -1465,11 +1466,10 @@ test("a repo's row shows how many to-do items wait and how urgent the worst is; 
 
   appRow.click();
   await p.settle();
-  assert.ok(p.$("page").classList.contains("dash-mode"), "clicking the pill opens the repo Dashboard");
-  assert.ok(!p.$("repo-dash").classList.contains("hidden"));
-  assert.equal(p.$("title").textContent, "app");
-  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard");
-  assert.ok(p.$("composer").classList.contains("hidden"), "there is nobody to message on Dashboard");
+  assert.ok(p.$("page").classList.contains("todo-mode"), "clicking the pill opens full To-dos");
+  assert.ok(!p.$("repo-todo").classList.contains("hidden"));
+  assert.equal(p.$("title").textContent, "To-do");
+  assert.ok(p.$("composer").classList.contains("hidden"), "there is nobody to message on To-dos");
 
   assert.deepEqual(items().map((i) => i.dataset.id), ["2", "3", "1", "4"], "high, then medium, then low; the done one last, folded");
   assert.deepEqual(items().map((i) => i.className), ["rt-item u-high s-open", "rt-item u-medium s-tasked", "rt-item u-low s-open", "rt-item s-done"]);
@@ -1477,10 +1477,20 @@ test("a repo's row shows how many to-do items wait and how urgent the worst is; 
   assert.equal(items()[1].querySelector(".rt-chip").textContent, "task #41");
   assert.deepEqual(items().map((i) => i.querySelectorAll(".rt-actions button").map((b) => b.textContent)),
     [["Make task", "Done", "Delete"], ["Done", "Delete"], ["Make task", "Done", "Delete"], ["Put back", "Delete"]]);
-  const fold = p.$("repo-dash").querySelector(".rt-done");
+  const fold = p.$("repo-todo").querySelector(".rt-done");
   assert.equal(fold.open, false, "what is done is folded away");
   assert.equal(fold.querySelector("summary").textContent, "Done (1)");
   assert.match(fold.querySelector(".rt-meta").textContent, /done by Pat/);
+
+  // Clicking ← Dashboard returns cleanly to that repo's Dashboard.
+  const backBtn = p.$("repo-todo").querySelector(".rt-back");
+  assert.ok(backBtn, "← Dashboard button is shown");
+  backBtn.click();
+  await p.settle();
+  assert.ok(p.$("page").classList.contains("dash-mode"), "← Dashboard returns to the repo Dashboard");
+  assert.ok(!p.$("page").classList.contains("todo-mode"));
+  assert.ok(p.$("repo-todo").classList.contains("hidden"));
+  assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard");
 });
 
 test("on a to-do item a person changes its urgency, ticks it off, puts it back, deletes it and adds one", async () => {
@@ -1503,7 +1513,7 @@ test("on a to-do item a person changes its urgency, ticks it off, puts it back, 
   ]);
   assert.deepEqual(state.confirmed, ["Delete to-do #2? It is gone for good."], "only a delete asks first");
 
-  const form = p.$("repo-dash").querySelector(".rt-add");
+  const form = p.$("repo-todo").querySelector(".rt-add");
   const text = form.querySelector(".rt-text");
   await form.onsubmit({ preventDefault() {} });
   assert.equal(changes().length, 4, "an empty line adds nothing");
@@ -1524,7 +1534,7 @@ test("a delete that is not confirmed deletes nothing, and a refusal is said on t
   assert.deepEqual(changes(), []);
   itemOf(1).querySelector(".rt-act-done").click();
   await p.settle();
-  const status = p.$("repo-dash").querySelector(".rt-status");
+  const status = p.$("repo-todo").querySelector(".rt-status");
   assert.equal(status.textContent, "the same thing is on the list already as #9");
   assert.ok(status.classList.contains("bad"));
 });
@@ -1548,14 +1558,14 @@ test("Make task puts the item in the repo's planning line through the daemon; on
   itemOf(1).querySelector(".rt-act-task").click();
   await p.settle();
   assert.deepEqual(changes(), [["POST", "/v1/todos/1/task", { workspaceId: "ws1", sender: "Pat", model: "" }]]);
-  assert.equal(p.$("repo-dash").querySelector(".rt-status").textContent, "Added #1 to app's planning line.");
+  assert.equal(p.$("repo-todo").querySelector(".rt-status").textContent, "Added #1 to app's planning line.");
   assert.equal(itemOf(1).className, "rt-item u-low s-planning", "the list is read again and shows it in the line");
   assert.equal(p.book.calls.filter((c) => c.method === "POST" && /^\/v1\/sessions/.test(c.url)).length, 0, "the daemon makes the planner; the page starts no session and prompts none");
 
   itemOf(2).querySelector(".rt-act-again").click();
   await p.settle();
   assert.deepEqual(changes()[1], ["POST", "/v1/todos/2/task", { workspaceId: "ws1", sender: "Pat", model: "" }]);
-  assert.equal(p.$("repo-dash").querySelector(".rt-status").textContent, "Sent #2 to app's planner again.");
+  assert.equal(p.$("repo-todo").querySelector(".rt-status").textContent, "Sent #2 to app's planner again.");
   itemOf(2).querySelector(".rt-act-reopen").click();
   await p.settle();
   assert.deepEqual(changes()[2], ["PATCH", "/v1/todos/2", { status: "open" }], "Put back takes it out of the line");
@@ -1575,20 +1585,20 @@ test("an item in the planning line links to the repo's planner, which opens as a
 
   repoBox("app").querySelector(".side-todo").click();
   await p.settle();
-  const chip = p.$("repo-dash").querySelectorAll(".rt-item").find((i) => i.dataset.id === "1").querySelector(".rt-chip");
+  const chip = p.$("repo-todo").querySelectorAll(".rt-item").find((i) => i.dataset.id === "1").querySelector(".rt-chip");
   assert.equal(chip.tagName, "A");
   assert.equal(chip.textContent, "planning");
   assert.equal(chip.getAttribute ? chip.getAttribute("href") || chip.href : chip.href, "/threads.html?s=plan1");
   chip.onclick({ preventDefault() {} });
   await p.settle();
-  assert.equal(p.$("page").classList.contains("dash-mode"), false, "the planner's conversation opens");
+  assert.equal(p.$("page").classList.contains("todo-mode"), false, "the planner's conversation opens");
   assert.equal(p.$("title").textContent, "Planner");
   assert.match(p.$("meta").textContent, /app's planner · plans to-do items and files them as tasks/);
   assert.ok(p.$("repo-tabs").querySelector(".rtab.temp"), "planner shows as a temporary closable tab");
 
   repoBox("blog").querySelector(".side-todo").click();
   await p.settle();
-  const other = p.$("repo-dash").querySelectorAll(".rt-item").find((i) => i.dataset.id === "2").querySelector(".rt-chip");
+  const other = p.$("repo-todo").querySelectorAll(".rt-item").find((i) => i.dataset.id === "2").querySelector(".rt-chip");
   assert.equal(other.tagName, "SPAN", "blog has no planner: app's is not offered for its line");
 });
 
@@ -1612,16 +1622,16 @@ test("the planning chip follows the planner: made after the list was drawn, then
   live.sessions = [lead, { ...planner("plan1"), state: "done" }, planner("plan2")];
   await sessionsChanged();
   assert.equal(itemOf(1).querySelector(".rt-chip").href, "/threads.html?s=plan2", "never a link to a planner that ended");
-  assert.ok(p.$("page").classList.contains("dash-mode"), "the Dashboard stays on screen");
+  assert.ok(p.$("page").classList.contains("todo-mode"), "the full To-do list stays on screen");
 });
 
-test("a todos-changed frame reads the lists again, and switching to Tasks or a session tab leaves Dashboard", async () => {
+test("a todos-changed frame reads the lists again, and switching to Tasks or a repo row leaves To-dos", async () => {
   const { p, state, repoBox, items } = await todoPage([todoItem(1)], { routes: [[/^GET \/v1\/tasks/, () => ({ tasks: [], counts: {} })]] });
   repoBox("app").querySelector(".side-todo").click();
   await p.settle();
   const reads = () => p.book.calls.filter((c) => c.method === "GET" && c.url === "/v1/todos").length;
   const before = reads();
-  const typed = p.$("repo-dash").querySelector(".rt-text");
+  const typed = p.$("repo-todo").querySelector(".rt-text");
   typed.value = "half a thou";
   state.todos = [todoItem(1), todoItem(7, { urgency: "high", addedBy: "app-task-9" })]; // an agent added one meanwhile
   p.book.sockets[0].onmessage({ data: JSON.stringify({ t: "todos-changed" }) });
@@ -1629,24 +1639,23 @@ test("a todos-changed frame reads the lists again, and switching to Tasks or a s
   assert.equal(reads(), before + 1);
   assert.deepEqual(items().map((i) => i.dataset.id), ["7", "1"], "the new item is on the list, in its urgency's place");
   assert.equal(repoBox("app").querySelector(".sd-count").textContent, "2");
-  assert.equal(p.$("repo-dash").querySelector(".rt-text"), typed, "the line being typed on is the same element");
+  assert.equal(p.$("repo-todo").querySelector(".rt-text"), typed, "the line being typed on is the same element");
   assert.equal(typed.value, "half a thou", "and what was typed is still there");
 
   p.$("tree").querySelector(".side-tasks").click();
   await p.settle();
-  assert.ok(p.$("page").classList.contains("tasks-mode") && !p.$("page").classList.contains("dash-mode"), "the queue takes the Dashboard's place");
-  assert.ok(p.$("repo-dash").classList.contains("hidden"));
+  assert.ok(p.$("page").classList.contains("tasks-mode") && !p.$("page").classList.contains("todo-mode"), "the queue takes the To-do list's place");
+  assert.ok(p.$("repo-todo").classList.contains("hidden"));
   assert.equal(p.$("title").textContent, "Tasks");
   p.$("tree").querySelectorAll(".repo")[0].querySelector(".side-todo").click();
   await p.settle();
-  assert.ok(p.$("page").classList.contains("dash-mode") && !p.$("page").classList.contains("tasks-mode"), "and the Dashboard takes the queue's");
+  assert.ok(p.$("page").classList.contains("todo-mode") && !p.$("page").classList.contains("tasks-mode"), "and To-dos take the queue's");
   assert.ok(p.$("tasks").classList.contains("hidden"));
 
-  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead1").click();
+  repoBox("app").querySelector(".row").click();
   await p.settle();
-  assert.ok(!p.$("page").classList.contains("dash-mode"), "picking a session tab leaves Dashboard");
-  assert.ok(p.$("repo-dash").classList.contains("hidden"));
-  assert.equal(p.$("title").textContent, "app");
+  assert.ok(!p.$("page").classList.contains("todo-mode"), "picking a sidebar repo row closes To-dos");
+  assert.ok(p.$("repo-todo").classList.contains("hidden"));
 });
 
 test("the session's own step list is the Steps tab, apart from the repo's to-do list", async () => {
@@ -1932,10 +1941,12 @@ test("the header's Notes button shows on repo session tabs, not on Dashboard, no
   const agent = { id: "a1", workspaceId: "radar", kind: "agent", name: "radar", state: "running" };
   const a = await boot({ workspaces: [repo, home], sessions: [agent], search: "?s=a1", windows: [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "radar"] }] });
   assert.equal(notesShown(a), false, "a role agent has no repo");
+  const dashP = await boot({ sessions: [lead], search: "?ws=ws1&tab=dashboard" });
+  assert.equal(notesShown(dashP), false, "Dashboard shows Notes inline instead of the modal button");
   const { p, repoBox } = await todoPage([todoItem(1)], { routes: [[/^GET \/v1\/tasks/, () => ({ tasks: [], counts: {} })]] });
   repoBox("app").querySelector(".side-todo").click();
   await p.settle();
-  assert.equal(notesShown(p), false, "Dashboard shows Notes inline instead of the modal button");
+  assert.equal(notesShown(p), true, "full To-dos view keeps the repo's Notes button");
   p.$("tree").querySelector(".side-tasks").click();
   await p.settle();
   assert.equal(notesShown(p), false, "the task queue is a group's");
@@ -3544,7 +3555,7 @@ test("2-column Repo Dashboard: docs list, Track in git toggle, Save to Docs prom
   // Opening Planner from Dashboard shows temporary closable tab; clicking × returns to Dashboard.
   p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
   await p.settle();
-  p.$("repo-dash").querySelector(".dash-tasks .dash-task-item button").click();
+  p.$("repo-dash").querySelector(".dash-tasks .dash-task-row").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?s=pl1");
   const x = p.$("repo-tabs").querySelector(".rtab-x");
@@ -3552,4 +3563,69 @@ test("2-column Repo Dashboard: docs list, Track in git toggle, Save to Docs prom
   x.click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard", "closing temporary tab returns to Dashboard");
+});
+
+test("Dashboard compact To-dos and Tasks cards show at most 2 rows and open full views on click", async () => {
+  const planner = { ...lead, id: "pl1", kind: "planner", title: "Planner", state: "running", attention: "idle", createdAt: 3 };
+  const tasks = [
+    { id: 10, windowId: "w1", title: "Fix login", status: "needs_you", parts: [{ repo: "app", repoPath: "/p/app", status: "needs_you" }] },
+    { id: 11, windowId: "w1", title: "Add metrics", status: "running", parts: [{ repo: "app", repoPath: "/p/app", status: "running" }] },
+    { id: 12, windowId: "w1", title: "Cleanup", status: "waiting", parts: [{ repo: "app", repoPath: "/p/app", status: "pending" }] },
+  ];
+  const todos = [
+    todoItem(1, { urgency: "high", text: "Critical bug" }),
+    todoItem(2, { urgency: "medium", text: "Medium task" }),
+    todoItem(3, { urgency: "low", text: "Low polish" }),
+  ];
+  const p = await boot({
+    sessions: [{ ...lead, attention: "idle" }, planner], search: "?ws=ws1&tab=dashboard",
+    windows: [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1"], taskSlots: 1 }],
+    routes: [
+      [/^GET \/v1\/todos$/, () => ({ todos, repos: { ws1: "/p/app" } })],
+      [/^GET \/v1\/tasks/, () => ({ tasks, counts: { needs_you: 1, running: 1, waiting: 1 } })],
+    ],
+  });
+
+  const dash = p.$("repo-dash");
+  const todosCard = dash.querySelector(".dash-todos");
+  const tasksCard = dash.querySelector(".dash-tasks");
+
+  // Compact To-dos card: 2 rows + "+ 1 more", summary header.
+  assert.equal(todosCard.querySelector(".dash-sub").textContent, "3 open · 1 high");
+  assert.equal(todosCard.querySelectorAll(".dash-todo-row").length, 2);
+  assert.equal(todosCard.querySelector(".dash-more").textContent, "+ 1 more");
+
+  // Compact Tasks card: 2 rows (needs_you task #10 + Planner) + "+ 2 more".
+  assert.equal(tasksCard.querySelector(".dash-sub").textContent, "1 needs you · 1 running");
+  const taskRows = tasksCard.querySelectorAll(".dash-task-row");
+  assert.equal(taskRows.length, 2);
+  assert.match(taskRows[0].textContent, /#10.*Fix login/);
+  assert.ok(taskRows[0].classList.contains("needs"));
+  assert.match(taskRows[1].textContent, /Planner/);
+  assert.equal(tasksCard.querySelector(".dash-more").textContent, "+ 2 more");
+
+  // Clicking a preview task row opens that planner/task directly (stopPropagation).
+  taskRows[1].click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=pl1", "clicking Planner row opens planner session");
+  assert.ok(!p.$("page").classList.contains("tasks-mode"), "does not trigger card click into Tasks queue");
+
+  // Return to Dashboard, then click Tasks card -> opens group Tasks queue.
+  p.$("repo-tabs").querySelector(".rtab-x").click();
+  await p.settle();
+  p.$("repo-dash").querySelector(".dash-tasks").click();
+  await p.settle();
+  assert.ok(p.$("page").classList.contains("tasks-mode"), "clicking Tasks card opens full Tasks view");
+
+  // Return to Dashboard, then click To-dos card -> opens full #repo-todo, and ← Dashboard returns.
+  p.$("tree").querySelector(".repo .row").click();
+  await p.settle();
+  p.$("repo-dash").querySelector(".dash-todos").click();
+  await p.settle();
+  assert.ok(p.$("page").classList.contains("todo-mode"), "clicking To-dos card opens full To-dos view");
+  assert.equal(p.$("repo-todo").querySelectorAll(".rt-item").length, 3);
+  p.$("repo-todo").querySelector(".rt-back").click();
+  await p.settle();
+  assert.ok(p.$("page").classList.contains("dash-mode"), "← Dashboard returns to Dashboard");
+  assert.ok(p.$("repo-todo").classList.contains("hidden"));
 });

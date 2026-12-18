@@ -6,6 +6,7 @@
   "use strict";
   const node = typeof module !== "undefined" && module.exports;
   const Model = node ? require("./threadmodel.js") : root.ccmuxThreadModel;
+  const Tq = node ? require("./tasklist.js") : root.ccmuxTaskList;
 
   const STATUS_CLASSES = { active: "active", draft: "draft", done: "done" };
   const SOURCE_LABELS = { brain: "agy brain", plans: "Claude plan", scratchpad: "scratchpad" };
@@ -152,10 +153,81 @@
     return (sessions || []).find((s) => s.workspaceId === wsId && s.kind === "planner" && s.state !== "done") || null;
   }
 
+  // todoPreview formats a compact 1-2 line summary for the Dashboard To-dos card.
+  function todoPreview(items, sum, limit = 2) {
+    const list = (items || []).filter((t) => t.status !== "done");
+    const openCount = sum && typeof sum.open === "number"
+      ? sum.open
+      : list.filter((t) => t.status === "open").length;
+    const highCount = list.filter((t) => t.status === "open" && t.urgency === "high").length;
+    const sub = openCount === 0
+      ? "Nothing open"
+      : highCount > 0 ? `${openCount} open · ${highCount} high` : `${openCount} open`;
+    const rows = list.slice(0, Math.max(0, limit)).map((t) => ({
+      id: t.id,
+      urgency: t.urgency || "low",
+      text: t.text || "",
+      status: t.status || "open",
+    }));
+    return { sub, rows, more: Math.max(0, list.length - rows.length) };
+  }
+
+  // taskPreview prioritizes (1) tasks needing a person, (2) active Planner,
+  // (3) running/merging tasks, (4) remaining open tasks, capped to limit rows.
+  function taskPreview(tasks, planner, limit = 2) {
+    const list = Array.isArray(tasks) ? tasks : [];
+    const isRunning = (t) => t.status === "running" || t.status === "merging" || t.status === "ready_to_merge";
+    const taskRow = (t) => {
+      const needs = Tq.needsPerson(t);
+      return {
+        kind: "task",
+        id: t.id,
+        title: t.title || "",
+        state: needs ? "waiting" : (t.status === "running" || t.status === "merging" ? "running" : "idle"),
+        statusText: Tq.statusWord(t.status),
+        needs,
+        task: t,
+      };
+    };
+    const pState = planner ? Model.stateOf(planner) : "";
+    const plannerRow = planner ? {
+      kind: "planner",
+      id: planner.id,
+      title: "Planner",
+      state: pState,
+      statusText: Model.stateLabel(pState),
+      needs: pState === "waiting",
+      planner,
+    } : null;
+
+    const needsList = list.filter((t) => Tq.needsPerson(t));
+    const runningList = list.filter((t) => !Tq.needsPerson(t) && isRunning(t));
+    const restList = list.filter((t) => !Tq.needsPerson(t) && !isRunning(t));
+    const ordered = [
+      ...needsList.map(taskRow),
+      ...(plannerRow ? [plannerRow] : []),
+      ...runningList.map(taskRow),
+      ...restList.map(taskRow),
+    ];
+
+    const needsCount = needsList.length + (plannerRow && plannerRow.needs ? 1 : 0);
+    const activeRunCount = list.filter((t) => !Tq.needsPerson(t) && (t.status === "running" || t.status === "merging")).length
+      + (plannerRow && pState === "running" ? 1 : 0);
+    const parts = [];
+    if (needsCount) parts.push(`${needsCount} needs you`);
+    if (activeRunCount) parts.push(`${activeRunCount} running`);
+    const sub = ordered.length === 0
+      ? "No active tasks"
+      : parts.length ? parts.join(" · ") : `${ordered.length} active`;
+    const rows = ordered.slice(0, Math.max(0, limit));
+    return { sub, rows, more: Math.max(0, ordered.length - rows.length), needs: needsCount > 0 };
+  }
+
   const api = {
     folderSubtitle, emptyDocsText, statusBadge, docMeta, recentMeta, docRelPath,
     reviewPrompt, taskTodoText, reviewTargets, pickReviewer, defaultCoworkerForm,
     sortDocs, applySettingsUpdate, applyPromote, applyDelete, plannerOf,
+    todoPreview, taskPreview,
   };
   if (node) module.exports = api;
   else root.ccmuxThreadDash = api;

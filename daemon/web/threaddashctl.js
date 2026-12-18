@@ -20,8 +20,8 @@
   // create wires the Dashboard and + Co-worker modal to threads.js.
   // d: { box(), overlay(), sheet(), call, fetch, user(), storage, later, cancel,
   // listen, sdks(), sessions(), groupOf(ws), repoRow(ws), repoTasks(ws),
-  // todo, openAllTasks(ws), openTask(ws, task), openSession(id), openDoc(doc, ws),
-  // openDocName(), onCoworkerCreated(sess), changed() }
+  // todo, openAllTodos(ws), openAllTasks(ws), openTask(ws, task), openSession(id),
+  // openDoc(doc, ws), openDocName(), onCoworkerCreated(sess), changed() }
   function create(d) {
     const cache = new Map(); // wsId -> { dir, tracked, docs, recent, loaded, error }
     const st = { wsId: "", ui: null, cwWs: null, loading: new Set() };
@@ -149,26 +149,49 @@
       notesArea.addEventListener("blur", () => inlineNotes.flush());
       add(notesCard, notesHead, notesArea);
 
-      // Right 1: Tasks
-      const tasksCard = el("section", "dash-card dash-tasks");
-      const allBtn = Object.assign(el("button", "dash-btn", "All tasks →"), { type: "button", onclick: () => d.openAllTasks(ws) });
-      const tasksHead = add(el("div", "dash-card-head"), el("h2", "dash-card-title", "Tasks"), el("span", "dash-sub", "This repo"), add(el("div", "dash-card-acts"), allBtn));
+      const wireCard = (card, label, onOpen) => {
+        card.setAttribute("role", "button");
+        card.setAttribute("tabindex", "0");
+        card.setAttribute("aria-label", label);
+        card.onclick = () => onOpen();
+        card.onkeydown = (e) => {
+          if (e.target === card && (e.key === "Enter" || e.key === " ")) {
+            e.preventDefault();
+            onOpen();
+          }
+        };
+      };
+
+      // Right 1: Tasks (compact 1-2 line summary card)
+      const tasksCard = el("section", "dash-card dash-tasks clickable");
+      const tasksSub = el("span", "dash-sub");
+      const openTasksBtn = Object.assign(el("button", "dash-btn", "Open →"), {
+        type: "button",
+        onclick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); d.openAllTasks(ws); },
+      });
+      const tasksHead = add(el("div", "dash-card-head"), el("h2", "dash-card-title", "Tasks"), tasksSub, add(el("div", "dash-card-acts"), openTasksBtn));
       const tasksBody = el("div", "dash-tasks-body");
       add(tasksCard, tasksHead, tasksBody);
+      wireCard(tasksCard, "Open Tasks", () => d.openAllTasks(ws));
 
-      // Right 2: To-dos
-      const todosCard = el("section", "dash-card dash-todos");
+      // Right 2: To-dos (compact 1-2 line summary card)
+      const todosCard = el("section", "dash-card dash-todos clickable");
       const todosSub = el("span", "dash-sub");
-      const todosHead = add(el("div", "dash-card-head"), el("h2", "dash-card-title", "To-dos"), todosSub);
+      const openTodosBtn = Object.assign(el("button", "dash-btn", "Open →"), {
+        type: "button",
+        onclick: (e) => { if (e && e.stopPropagation) e.stopPropagation(); d.openAllTodos(ws); },
+      });
+      const todosHead = add(el("div", "dash-card-head"), el("h2", "dash-card-title", "To-dos"), todosSub, add(el("div", "dash-card-acts"), openTodosBtn));
       const todosBody = el("div", "dash-todos-body");
       add(todosCard, todosHead, todosBody);
+      wireCard(todosCard, "Open To-dos", () => d.openAllTodos(ws));
 
       add(left, docsCard, notesCard);
       add(right, tasksCard, todosCard);
       add(grid, left, right);
       add(box, grid);
 
-      return { docsSub, gitInput, docsErr, docsBody, notesStatus, notesArea, tasksBody, todosSub, todosBody, todosCard };
+      return { docsSub, gitInput, docsErr, docsBody, notesStatus, notesArea, tasksSub, tasksBody, tasksCard, todosSub, todosBody, todosCard };
     }
 
     function drawDocsCard(ws, ui) {
@@ -229,30 +252,55 @@
       const builderByTask = new Map();
       for (const [sid, t] of builders.entries()) builderByTask.set(t.id, sid);
 
-      if (!planner && !tasks.length) {
+      const prev = Dash.taskPreview(tasks, planner, 2);
+      ui.tasksSub.textContent = prev.sub;
+      if (!prev.rows.length) {
         add(ui.tasksBody, el("div", "dash-empty", `No active tasks for ${Model.repoName(ws)}.`));
         return;
       }
-      const list = el("div", "dash-task-list");
-      if (planner) {
-        const pState = Model.stateOf(planner);
-        const row = el("div", "dash-task-item" + (pState === "waiting" ? " needs" : ""));
-        const openBtn = Object.assign(el("button", "dash-btn", "Open"), { type: "button", onclick: () => d.openSession(planner.id) });
-        add(list, add(row, el("span", "dot " + pState), el("span", "dash-task-title", "Planner"), el("span", "dash-sub", Model.stateLabel(pState)), openBtn));
-      }
-      for (const t of tasks) {
-        const needs = Tq.needsPerson(t);
-        const builderId = builderByTask.get(t.id);
-        const row = el("div", "dash-task-item" + (needs ? " needs" : ""));
-        const openBtn = Object.assign(el("button", "dash-btn", "Open"), {
-          type: "button",
-          onclick: () => (builderId ? d.openSession(builderId) : d.openTask(ws, t)),
-        });
-        add(list, add(row, el("span", "dot " + (needs ? "waiting" : t.status === "running" || t.status === "merging" ? "running" : "idle")),
-          el("span", "dash-task-num", "#" + t.id), el("span", "dash-task-title", t.title),
-          el("span", "dash-sub", Tq.statusWord(t.status)), openBtn));
+      const list = el("div", "dash-preview-list");
+      for (const r of prev.rows) {
+        const row = el("button", "dash-preview-row dash-task-row" + (r.needs ? " needs" : ""));
+        row.type = "button";
+        row.onclick = (e) => {
+          if (e && e.stopPropagation) e.stopPropagation();
+          if (r.kind === "planner") { d.openSession(r.id); return; }
+          const bid = builderByTask.get(r.id);
+          if (bid) d.openSession(bid); else d.openTask(ws, r.task);
+        };
+        add(list, add(row,
+          el("span", "dot " + r.state),
+          r.kind === "task" ? el("span", "dash-preview-num", "#" + r.id) : null,
+          el("span", "dash-preview-text", r.title),
+          el("span", "dash-preview-meta", r.statusText),
+        ));
       }
       add(ui.tasksBody, list);
+      if (prev.more > 0) add(ui.tasksBody, el("div", "dash-more", `+ ${prev.more} more`));
+    }
+
+    function drawTodosCard(ws, ui) {
+      ui.todosBody.textContent = "";
+      const repoRow = d.repoRow(ws) || { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" };
+      const sum = d.todo.sidebar.sum(repoRow);
+      const items = d.todo.items ? d.todo.items(repoRow) : [];
+      const prev = Dash.todoPreview(items, sum, 2);
+      ui.todosSub.textContent = prev.sub;
+      if (!prev.rows.length) {
+        add(ui.todosBody, el("div", "dash-empty", "Nothing waiting on this repo."));
+        return;
+      }
+      const list = el("div", "dash-preview-list");
+      for (const r of prev.rows) {
+        const row = el("div", "dash-preview-row dash-todo-row");
+        add(list, add(row,
+          el("span", "dash-udot u-" + r.urgency),
+          el("span", "dash-preview-text", r.text),
+          r.status !== "open" ? el("span", "dash-preview-meta", r.status) : null,
+        ));
+      }
+      add(ui.todosBody, list);
+      if (prev.more > 0) add(ui.todosBody, el("div", "dash-more", `+ ${prev.more} more`));
     }
 
     function draw(ws) {
@@ -267,25 +315,15 @@
       }
       drawDocsCard(ws, st.ui);
       drawTasksCard(ws, st.ui);
-      const repoRow = d.repoRow(ws) || { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" };
-      const sum = d.todo.sidebar.sum(repoRow);
-      st.ui.todosSub.textContent = `${sum.open} open`;
-      d.todo.mount(st.ui.todosBody, repoRow);
+      drawTodosCard(ws, st.ui);
     }
 
     function leave() {
       if (!st.wsId) return;
       inlineNotes.flush();
-      d.todo.unmount();
       st.wsId = "";
       st.ui = null;
       d.box().textContent = "";
-    }
-
-    function focusTodos() {
-      if (!st.ui) return;
-      if (st.ui.todosCard && st.ui.todosCard.scrollIntoView) st.ui.todosCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      d.todo.focusInput();
     }
 
     // --- + Co-worker modal ---
@@ -387,7 +425,7 @@
     const escape = () => { if (!modalOpen()) return false; closeCoworker(); return true; };
 
     return {
-      draw, leave, focusTodos, loadDocs, hasLoaded: (wsId) => cache.has(wsId), noteDeleted, docCount, trackedOf,
+      draw, leave, loadDocs, hasLoaded: (wsId) => cache.has(wsId), noteDeleted, docCount, trackedOf,
       remoteNotes: (id) => inlineNotes.remote(id),
       openCoworker, closeCoworker, escape,
     };

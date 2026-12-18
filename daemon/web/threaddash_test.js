@@ -104,3 +104,68 @@ test("plannerOf finds the active non-ended planner for a workspace", () => {
   assert.equal(D.plannerOf(sessions, "ws1").id, "p1");
   assert.equal(D.plannerOf(sessions, "ws3"), null);
 });
+
+test("todoPreview formats counts, truncates to 2 rows, and computes +N more", () => {
+  assert.deepEqual(D.todoPreview([], { open: 0 }), { sub: "Nothing open", rows: [], more: 0 });
+
+  const items = [
+    { id: 10, urgency: "high", text: "Fix auth crash", status: "open" },
+    { id: 11, urgency: "high", text: "Patch token leak", status: "open" },
+    { id: 12, urgency: "medium", text: "Tidy logs", status: "open" },
+    { id: 13, urgency: "low", text: "Old done item", status: "done" },
+  ];
+  const withHigh = D.todoPreview(items, { open: 93 });
+  assert.equal(withHigh.sub, "93 open · 2 high");
+  assert.deepEqual(withHigh.rows, [
+    { id: 10, urgency: "high", text: "Fix auth crash", status: "open" },
+    { id: 11, urgency: "high", text: "Patch token leak", status: "open" },
+  ]);
+  assert.equal(withHigh.more, 1, "done items excluded from remaining count");
+
+  const noHigh = D.todoPreview([
+    { id: 1, urgency: "medium", text: "One", status: "open" },
+    { id: 2, urgency: "low", text: "Two", status: "planning" },
+    { id: 3, urgency: "low", text: "Three", status: "open" },
+  ], { open: 2 });
+  assert.equal(noHigh.sub, "2 open");
+  assert.equal(noHigh.rows.length, 2);
+  assert.equal(noHigh.more, 1);
+});
+
+test("taskPreview prioritizes needs_you, planner, running/merging, then rest and caps to 2", () => {
+  assert.deepEqual(D.taskPreview([], null), { sub: "No active tasks", rows: [], more: 0, needs: false });
+
+  const planner = { id: "pl1", kind: "planner", state: "running", attention: "idle" };
+  const tasks = [
+    { id: 1, title: "Queued work", status: "waiting" },
+    { id: 2, title: "Building feature", status: "running" },
+    { id: 3, title: "Blocked merge", status: "merge_failed" },
+  ];
+  const prev = D.taskPreview(tasks, planner);
+  assert.equal(prev.sub, "1 needs you · 1 running");
+  assert.equal(prev.needs, true);
+  assert.equal(prev.more, 2);
+  assert.deepEqual(prev.rows.map((r) => [r.kind, r.id, r.needs]), [
+    ["task", 3, true],
+    ["planner", "pl1", false],
+  ]);
+
+  // Without needs_you or planner: running/merging beats waiting.
+  const runFirst = D.taskPreview([
+    { id: 5, title: "Wait", status: "waiting" },
+    { id: 6, title: "Merge", status: "merging" },
+    { id: 7, title: "Plan", status: "planning" },
+  ], null);
+  assert.equal(runFirst.sub, "1 running");
+  assert.equal(runFirst.needs, false);
+  assert.deepEqual(runFirst.rows.map((r) => r.id), [6, 5]);
+  assert.equal(runFirst.more, 1);
+
+  // Only waiting/planning tasks -> "N active".
+  const idleOnly = D.taskPreview([
+    { id: 8, title: "Wait 1", status: "waiting" },
+    { id: 9, title: "Wait 2", status: "planning" },
+  ], null);
+  assert.equal(idleOnly.sub, "2 active");
+  assert.equal(idleOnly.more, 0);
+});

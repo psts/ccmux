@@ -151,16 +151,14 @@
     },
   });
 
-  // A repo's to-do list (threadtodoview.js) renders inline on the repo's
-  // Dashboard; clicking a sidebar pill opens that repo's Dashboard and
-  // focuses the To-dos card.
+  // A repo's to-do list (threadtodoview.js) opens full-width in #repo-todo
+  // when clicking the sidebar count pill or the Dashboard's To-dos card;
+  // its ← Dashboard button returns to that repo's Dashboard.
   const Todo = window.ccmuxThreadTodoView.create({
     user: () => S.user, model: () => S.draftModel, sdk: () => (S.draftSDK === "antigravity" ? "antigravity" : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
     leave: () => { Tasks.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
-    openTodo: (r) => {
-      select({ kind: "dash", ws: r.id });
-      Dash.focusTodos();
-    },
+    openTodo: (r) => Todo.open(r),
+    backToDash: (wsId) => select({ kind: "dash", ws: wsId }),
     // An item in a planning line links to the repo's planner.
     sessions: () => S.sessions, sessionHref: (id) => R.threadHref({ kind: "session", id }), openSession: (id) => select({ kind: "session", id }),
   });
@@ -210,6 +208,7 @@
     repoRow: (ws) => repoRowOf(ws),
     repoTasks: (ws) => { const g = windowObjOf(ws); return g ? Tasks.sidebar.repoTasks(g, { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" }) : []; },
     todo: Todo,
+    openAllTodos: (ws) => Todo.open(repoRowOf(ws) || { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" }),
     openAllTasks: (ws) => { const g = windowObjOf(ws); if (g) Tasks.sidebar.openGroup(g); },
     openTask: (ws, t) => { const g = windowObjOf(ws); if (g) Tasks.sidebar.pickTask(g, { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" }, t); },
     openSession: (id) => select({ kind: "session", id }),
@@ -531,7 +530,7 @@
 
   function drawAll() {
     const ws = workspace();
-    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !Tasks.isOpen();
+    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !Tasks.isOpen() && !Todo.isOpen();
     $("page").classList.toggle("dash-mode", isDash);
     show("repo-dash", isDash);
     drawSide();
