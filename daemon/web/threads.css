@@ -528,7 +528,7 @@ a:hover { color: var(--blue-d); }
 .doc-close { border-color: transparent; font-size: 14px; }
 .doc-note { flex: none; padding: 8px 20px; border-bottom: 1px solid var(--amber-line); background: var(--amber-bg); color: var(--amber); font-size: 12.5px; overflow-wrap: anywhere; }
 .doc-body { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 24px 28px 48px; outline: none; }
-.doc-text { max-width: 720px; margin: 0 auto; font-size: 15px; line-height: 1.65; }
+.doc-text { font-size: 15px; line-height: 1.65; }
 .doc-text .md-p { margin-bottom: 14px; }
 .doc-text .md-li { margin: 4px 0; }
 .doc-text .md-li + :not(.md-li) { margin-top: 14px; }
