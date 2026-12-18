@@ -3471,7 +3471,7 @@ test("the reader's width is dragged within what the chat needs, and kept in this
   const grip = k.doc.querySelector(".doc-grip");
   const drag = (x) => { grip.onpointerdown({ preventDefault() {} }); grip.onpointermove({ clientX: x }); grip.onpointerup({ type: "pointerup", clientX: x }); };
   drag(840);
-  assert.deepEqual([k.doc.style.width, kept.get("ccmux-doc-width")], ["600px", "600"]);
+  assert.deepEqual([k.doc.style.width, kept.get("ccmux-doc-width")], ["600px", "0.4167"], "kept as its share of the room");
   drag(10);
   assert.equal(k.doc.style.width, "1020px", "the chat keeps 420");
   grip.ondblclick();

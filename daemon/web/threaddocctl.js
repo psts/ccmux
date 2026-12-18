@@ -210,12 +210,11 @@
     // --- its width, this browser's own ---
 
     function wanted() {
-      const n = Number.parseInt((d.storage() && d.storage().getItem(KEY)) || "", 10);
-      return Number.isFinite(n) ? n : 0;
+      return Doc.wantedOf(d.storage() && d.storage().getItem(KEY), d.avail());
     }
 
     function keep(width) {
-      try { if (width) d.storage().setItem(KEY, String(width)); else d.storage().removeItem(KEY); } catch (_) { /* storage blocked: this visit only */ }
+      try { if (width) d.storage().setItem(KEY, Doc.shareOf(width, d.avail())); else d.storage().removeItem(KEY); } catch (_) { /* storage blocked: this visit only */ }
     }
 
     function dragBy(grip) {

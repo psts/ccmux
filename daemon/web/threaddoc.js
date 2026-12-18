@@ -142,7 +142,20 @@
     return Math.round(Math.min(avail - CHAT_MIN, Math.max(READER_MIN, wanted || avail / 2)));
   }
 
-  const api = { tidy, from, folderOf, nameOf, writes, lastWrite, linked, rounds, documents, titleOf, sizeText, cardOf, widthFor, CHAT_MIN, READER_MIN };
+  // The width a person dragged to is kept as a share of the room, so the
+  // reader grows and shrinks with the window. shareOf makes what is saved;
+  // wantedOf reads it back as pixels for this room (0: the usual half). A
+  // saved value over 1 is a pixel width from before shares.
+  function shareOf(width, avail) {
+    return width > 0 && avail > 0 ? String(Math.round((width / avail) * 10000) / 10000) : "";
+  }
+  function wantedOf(saved, avail) {
+    const n = Number.parseFloat(saved || "");
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    return n <= 1 ? n * avail : n;
+  }
+
+  const api = { tidy, from, folderOf, nameOf, writes, lastWrite, linked, rounds, documents, titleOf, sizeText, cardOf, widthFor, shareOf, wantedOf, CHAT_MIN, READER_MIN };
   if (node) module.exports = api;
   else root.ccmuxThreadDoc = api;
 })(typeof window !== "undefined" ? window : this);

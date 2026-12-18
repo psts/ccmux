@@ -96,6 +96,18 @@ test("the reader takes half, keeps both minimums, and gives up beside when there
   assert.equal(Doc.widthFor(799, 600), 0);
 });
 
+test("a dragged width is kept as a share, so it grows with the window too", () => {
+  const saved = Doc.shareOf(600, 1200);
+  assert.equal(saved, "0.5");
+  assert.equal(Doc.wantedOf(saved, 1200), 600);
+  assert.equal(Doc.wantedOf(saved, 1600), 800, "a wider window, a wider reader");
+  assert.equal(Doc.wantedOf(saved, 1000), 500);
+  assert.equal(Doc.wantedOf("640", 1600), 640, "a pixel width from before shares still reads");
+  assert.equal(Doc.wantedOf(null, 1200), 0);
+  assert.equal(Doc.wantedOf("junk", 1200), 0);
+  assert.equal(Doc.shareOf(0, 1200), "");
+});
+
 // --- the cards' own reads ---
 
 const tick = () => new Promise((r) => setImmediate(r));
