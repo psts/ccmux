@@ -11,6 +11,8 @@ import {
   PROGRESS_RULE,
   PROACTIVE_FIX_RULE,
   STANDING_RULES,
+  BUS_CONTEXT_TITLE,
+  fetchBusContext,
   claudeProjectSlug,
   commandToSkill,
 } from "./loadoutbridge.mjs";
@@ -145,4 +147,29 @@ test("every Antigravity session is told to propose concrete fixes when it finds 
   }
   assert.match(PROACTIVE_FIX_RULE, /briefly state the concrete fix/);
   assert.match(PROACTIVE_FIX_RULE, /'no closing offer of help' in CLAUDE\.md forbids generic filler/);
+});
+
+test("the session's own window paragraph goes in the prompt, after the brief and before the standing rules", () => {
+  const none = { readFile: () => { const e = new Error("enoent"); e.code = "ENOENT"; throw e; } };
+  const text = buildSystemPromptAppend({ brief: "Thread brief", cwd: "/nowhere", home: "/nohome", fs: none, busContext: "KEYS: ...\n- HERITAGE_API_KEY\n" });
+  const parts = text.split("\n\n---\n\n");
+  assert.deepEqual(parts, ["Thread brief", `${BUS_CONTEXT_TITLE}\n\nKEYS: ...\n- HERITAGE_API_KEY`, STANDING_RULES]);
+  assert.equal(buildSystemPromptAppend({ fs: none, busContext: "  " }), STANDING_RULES, "blank adds nothing");
+});
+
+test("fetchBusContext asks the daemon for this pane's paragraph and starts without it on any failure", async () => {
+  const asked = [];
+  const ok = async (url, req) => { asked.push([url, req.method]); return { ok: true, text: async () => "  WINDOW\n" }; };
+  assert.equal(await fetchBusContext({ daemon: "http://127.0.0.1:7900", pane: "p/1", fetch: ok }), "WINDOW");
+  assert.deepEqual(asked, [["http://127.0.0.1:7900/v1/panes/p%2F1/bus-context", undefined]]);
+
+  assert.equal(await fetchBusContext({ daemon: "", pane: "p", fetch: ok }), "", "no daemon");
+  assert.equal(await fetchBusContext({ daemon: "http://d", pane: "", fetch: ok }), "", "no pane");
+  assert.equal(asked.length, 1, "neither asked");
+
+  const logs = [];
+  const log = (w) => logs.push(w);
+  assert.equal(await fetchBusContext({ daemon: "http://d", pane: "p", fetch: async () => ({ ok: false, status: 500 }), log }), "");
+  assert.equal(await fetchBusContext({ daemon: "http://d", pane: "p", fetch: async () => { throw new Error("refused"); }, log }), "");
+  assert.deepEqual(logs, ["! bus context: HTTP 500", "! bus context: refused"]);
 });

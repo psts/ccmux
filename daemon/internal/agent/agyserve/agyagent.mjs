@@ -31,7 +31,7 @@ import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote
 import { countCommands, findCommand, procFS } from "./acpcommands.mjs";
 import { agyRewind } from "./acprewind.mjs";
 import { fetchUsageLimit } from "./acpusage.mjs";
-import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend } from "./loadoutbridge.mjs";
+import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend, fetchBusContext } from "./loadoutbridge.mjs";
 import { PEERS_SERVER } from "../claudeserve/mcp.mjs";
 import { FORCED, answeredHere, asksFirst, callOf, forcesAsk } from "./asking.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
@@ -484,8 +484,10 @@ export class AgyAgent {
       fs: this.sdk.bridgeFS || { readFile: this.sdk.readFile },
       log: (w) => this.log(w),
     });
+    const busContext = await fetchBusContext({ daemon: this.daemon, pane: this.pane, fetch: this.fetch, log: (w) => this.log(w) });
     const appendText = buildSystemPromptAppend({
       brief: this.systemBrief,
+      busContext,
       cwd: this.cwd,
       home: this.sdk.env.HOME || "",
       fs: this.sdk.bridgeFS || { readFile: this.sdk.readFile },

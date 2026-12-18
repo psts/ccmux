@@ -237,11 +237,38 @@ export const PROACTIVE_FIX_RULE = `## Propose fixes when you find a problem (ccm
 // session's prompt, brief or not: one block, so the rules stay together.
 export const STANDING_RULES = `${LONG_COMMAND_RULE}\n\n${PROGRESS_RULE}\n\n${PROACTIVE_FIX_RULE}`;
 
+// BUS_CONTEXT_TITLE heads the window paragraph in the prompt. agy keeps one
+// instructions.md per MCP server name for the whole host, so the bus's file
+// there is whichever session started last; the title says which one counts.
+export const BUS_CONTEXT_TITLE = "## Your window in ccmux (this session's own; the claude-peers instructions.md under ~/.gemini may be another session's)";
+
+// fetchBusContext reads the window paragraph ccmux keeps for this pane
+// (GET /v1/panes/{id}/bus-context, the opencode carrier: its repo sessions,
+// its keys by name and how to use them, its shared folder, its agents).
+// agy does not put an MCP server's instructions in the prompt: it saves them
+// to a file the model reads only if it chooses (seen 2026-12-18: two
+// sessions never learned of a stored key). "" with no daemon or pane; a
+// failure is logged and is "" too, so the session still starts.
+export async function fetchBusContext({ daemon, pane, fetch, log = () => {}, timeoutMs = 3000 }) {
+  if (!daemon || !pane || !fetch) return "";
+  try {
+    const r = await fetch(`${daemon}/v1/panes/${encodeURIComponent(pane)}/bus-context`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!r.ok) {
+      log(`! bus context: HTTP ${r.status}`);
+      return "";
+    }
+    return String(await r.text()).trim();
+  } catch (err) {
+    log(`! bus context: ${err && err.message ? err.message : String(err)}`);
+    return "";
+  }
+}
+
 // buildSystemPromptAppend combines ccmux's session brief with CLAUDE.md and
 // the repo's shared MEMORY.md so Antigravity follows the same repo rules and
 // Claude-curated memory as Claude sessions, and ends with ccmux's standing
 // rules (STANDING_RULES: long commands, progress lines, proactive fixes).
-export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
+export function buildSystemPromptAppend({ brief = "", cwd, home, fs, busContext = "" }) {
   const parts = [];
   const agentsMd = cwd ? readIfPresent(fs, join(cwd, "AGENTS.md")).trim() : "";
 
@@ -267,6 +294,7 @@ export function buildSystemPromptAppend({ brief = "", cwd, home, fs }) {
     if (mem) addSection("Project Memory (MEMORY.md)", mem);
   }
   if (brief && brief.trim()) parts.push(brief.trim());
+  if (busContext && busContext.trim()) parts.push(`${BUS_CONTEXT_TITLE}\n\n${busContext.trim()}`);
   parts.push(STANDING_RULES);
   return parts.join("\n\n---\n\n");
 }
