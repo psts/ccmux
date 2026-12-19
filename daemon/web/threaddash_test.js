@@ -168,4 +168,15 @@ test("taskPreview prioritizes needs_you, planner, running/merging, then rest and
   ], null);
   assert.equal(idleOnly.sub, "2 active");
   assert.equal(idleOnly.more, 0);
+
+  // Waiting Planner sets needs and increments needsCount; running Planner increments activeRunCount.
+  const waitingPlanner = D.taskPreview([], { id: "pl2", kind: "planner", state: "running", attention: "needs_input" });
+  assert.equal(waitingPlanner.sub, "1 needs you");
+  assert.equal(waitingPlanner.needs, true);
+  assert.equal(waitingPlanner.rows[0].needs, true);
+
+  const runningPlanner = D.taskPreview([], { id: "pl3", kind: "planner", state: "running", attention: "running" });
+  assert.equal(runningPlanner.sub, "1 running");
+  assert.equal(runningPlanner.needs, false);
+  assert.equal(runningPlanner.rows[0].state, "running");
 });

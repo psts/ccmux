@@ -380,11 +380,52 @@ test("a question card keeps the queue, and hands over once answered or rejected"
     if (reject) agent.rejectQuestion(qid);
     else agent.replyQuestion(qid, [["red"]]);
     await answer;
+    assert.equal(agy.acp.sent.length, 1, "quietSince resets on card close so handover waits for quietMs");
     await tick(80);
     assert.equal(agy.acp.sent.length, 2, "hands over once question card closes");
     assert.equal(agent.snapshot().busy, false);
     await agent.shutdown();
   }
+});
+
+test("watchHandedOver broadcasts session.error and logs overlapping rejections after handoverOff", async () => {
+  const agy = fakeAgy([
+    ({ say }) => { say(text("Working...")); },
+    ({ say, end }) => { say(text("Next.")); end(); },
+  ]);
+  const { agent, logs } = agentOn(agy, { quietMs: 20, handoverReplyMs: 200 });
+  const events = [];
+  agent.clients.add({ write(chunk) { events.push(chunk); }, end() {} });
+
+  let failFirst;
+  const origPrompt = agy.acp.prompt.bind(agy.acp);
+  let calls = 0;
+  agy.acp.prompt = (sid, blocks) => {
+    calls++;
+    if (calls === 1) {
+      origPrompt(sid, blocks);
+      return new Promise((_, reject) => { failFirst = reject; });
+    }
+    return origPrompt(sid, blocks);
+  };
+
+  agent.prompt("first", "err-1");
+  await tick();
+  agent.prompt("second", "err-2");
+  await tick(60);
+  assert.equal(agy.acp.sent.length, 2, "handed over to second prompt");
+
+  failFirst(new Error("upstream 500"));
+  await tick();
+  assert.ok(events.some((c) => c.includes("session.error") && c.includes("upstream 500")), "surfaces handed-over RPC rejection as session.error");
+  assert.ok(logs.some((l) => l.includes("upstream 500")), "logs handed-over rejection");
+
+  // Second rejection after handoverOff is already set still logs and broadcasts.
+  agent.watchHandedOver(Promise.reject(new Error("second boom")));
+  await tick();
+  assert.ok(logs.some((l) => l.includes("handed-over turn failed: second boom")));
+  assert.ok(events.some((c) => c.includes("second boom")));
+  await agent.shutdown();
 });
 
 test("a daemon command that outlives its turn stays in the tray until its process exits or is stopped", async () => {

@@ -3699,3 +3699,47 @@ test("folded group header shows green spinning indicator when tasks are active a
   assert.ok(count && count.querySelector(".st-spin"), "folded group header shows spinning indicator");
   assert.equal(count.textContent, "1");
 });
+
+test("Dashboard To-dos card surfaces load errors, Other-group Tasks card is not clickable, and card keyboard/stopPropagation work", async () => {
+  const p = await boot({
+    sessions: [{ ...lead, attention: "idle" }], search: "?ws=ws1&tab=dashboard",
+    windows: [], // ws1 is in "Other" (no window)
+    routes: [
+      [/^GET \/v1\/todos$/, () => { throw new Error("db locked"); }],
+    ],
+  });
+  const dash = p.$("repo-dash");
+  const todosCard = dash.querySelector(".dash-todos");
+  const tasksCard = dash.querySelector(".dash-tasks");
+
+  // Failed /v1/todos shows error inline instead of "Nothing open".
+  assert.equal(todosCard.querySelector(".dash-sub").textContent, "Unavailable");
+  assert.match(todosCard.querySelector(".dash-err").textContent, /Couldn't read to-dos: db locked/);
+  assert.equal(todosCard.querySelector(".dash-empty"), null);
+
+  // Repo in "Other" group has non-clickable Tasks card with clear guidance.
+  assert.ok(!tasksCard.classList.contains("clickable"), "Other-group Tasks card is not clickable");
+  assert.equal(tasksCard.onclick, null);
+  assert.ok(tasksCard.querySelector(".dash-btn").classList.contains("hidden"), "Open → hidden for Other-group repo");
+  assert.match(tasksCard.textContent, /Move this repo to a group to use Tasks/);
+
+  // Nested button inside To-dos card calls stopPropagation so click does not double-fire card onclick.
+  let stopped = false;
+  const openBtn = todosCard.querySelector(".dash-btn");
+  openBtn.onclick({ stopPropagation: () => { stopped = true; } });
+  await p.settle();
+  assert.ok(stopped, "nested Open button stops propagation");
+  assert.ok(p.$("page").classList.contains("todo-mode"));
+
+  // Keyboard Enter/Space on To-dos card opens To-dos only when e.target === card.
+  p.$("repo-todo").querySelector(".rt-back").click();
+  await p.settle();
+  const todosCard2 = p.$("repo-dash").querySelector(".dash-todos");
+  let prevented = false;
+  todosCard2.onkeydown({ target: todosCard2.querySelector(".dash-btn"), key: "Enter", preventDefault: () => { prevented = true; } });
+  assert.equal(prevented, false, "child element Enter does not trigger card handler");
+  todosCard2.onkeydown({ target: todosCard2, key: "Enter", preventDefault: () => { prevented = true; } });
+  await p.settle();
+  assert.equal(prevented, true);
+  assert.ok(p.$("page").classList.contains("todo-mode"), "Enter on card opens To-dos");
+});

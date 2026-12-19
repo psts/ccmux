@@ -245,6 +245,14 @@ test("activeRepoTask picks a spinning task first (merging over running), else a 
   const stuckMerge = L.activeRepoTask([{ id: 30, status: "ready_to_merge", block: { kind: "lock", needsPerson: true } }]);
   assert.strictEqual(stuckMerge.spinning, false, "a merge stuck waiting on a person shows amber, not a green spinner");
   assert.strictEqual(stuckMerge.needsPerson, true);
+  // Spinning beats needs_you when both exist; extra counts only spinning tasks; running beats non-stuck ready_to_merge.
+  const mixed = L.activeRepoTask([
+    { id: 40, status: "needs_you" },
+    { id: 41, status: "ready_to_merge" },
+    { id: 42, status: "running" },
+  ]);
+  assert.deepStrictEqual({ id: mixed.task.id, count: mixed.count, extra: mixed.extra, spinning: mixed.spinning, needsPerson: mixed.needsPerson },
+    { id: 42, count: 2, extra: 1, spinning: true, needsPerson: false });
 });
 
 test("a repo's task is matched to its builder's session only by the repo's own part", () => {

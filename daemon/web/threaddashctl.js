@@ -149,7 +149,18 @@
       notesArea.addEventListener("blur", () => inlineNotes.flush());
       add(notesCard, notesHead, notesArea);
 
-      const wireCard = (card, label, onOpen) => {
+      const setCardClickable = (card, label, onOpen) => {
+        card.classList.toggle("clickable", !!onOpen);
+        if (!onOpen) {
+          if (card.removeAttribute) {
+            card.removeAttribute("role");
+            card.removeAttribute("tabindex");
+            card.removeAttribute("aria-label");
+          }
+          card.onclick = null;
+          card.onkeydown = null;
+          return;
+        }
         card.setAttribute("role", "button");
         card.setAttribute("tabindex", "0");
         card.setAttribute("aria-label", label);
@@ -163,7 +174,7 @@
       };
 
       // Right 1: Tasks (compact 1-2 line summary card)
-      const tasksCard = el("section", "dash-card dash-tasks clickable");
+      const tasksCard = el("section", "dash-card dash-tasks");
       const tasksSub = el("span", "dash-sub");
       const openTasksBtn = Object.assign(el("button", "dash-btn", "Open →"), {
         type: "button",
@@ -172,7 +183,6 @@
       const tasksHead = add(el("div", "dash-card-head"), el("h2", "dash-card-title", "Tasks"), tasksSub, add(el("div", "dash-card-acts"), openTasksBtn));
       const tasksBody = el("div", "dash-tasks-body");
       add(tasksCard, tasksHead, tasksBody);
-      wireCard(tasksCard, "Open Tasks", () => d.openAllTasks(ws));
 
       // Right 2: To-dos (compact 1-2 line summary card)
       const todosCard = el("section", "dash-card dash-todos clickable");
@@ -184,14 +194,14 @@
       const todosHead = add(el("div", "dash-card-head"), el("h2", "dash-card-title", "To-dos"), todosSub, add(el("div", "dash-card-acts"), openTodosBtn));
       const todosBody = el("div", "dash-todos-body");
       add(todosCard, todosHead, todosBody);
-      wireCard(todosCard, "Open To-dos", () => d.openAllTodos(ws));
+      setCardClickable(todosCard, "Open To-dos", () => d.openAllTodos(ws));
 
       add(left, docsCard, notesCard);
       add(right, tasksCard, todosCard);
       add(grid, left, right);
       add(box, grid);
 
-      return { docsSub, gitInput, docsErr, docsBody, notesStatus, notesArea, tasksSub, tasksBody, tasksCard, todosSub, todosBody, todosCard };
+      return { docsSub, gitInput, docsErr, docsBody, notesStatus, notesArea, tasksSub, openTasksBtn, tasksBody, tasksCard, setCardClickable, todosSub, todosBody, todosCard };
     }
 
     function drawDocsCard(ws, ui) {
@@ -244,6 +254,9 @@
 
     function drawTasksCard(ws, ui) {
       ui.tasksBody.textContent = "";
+      const hasGroup = !!d.groupOf(ws);
+      ui.openTasksBtn.classList.toggle("hidden", !hasGroup);
+      ui.setCardClickable(ui.tasksCard, "Open Tasks", hasGroup ? () => d.openAllTasks(ws) : null);
       const tasks = d.repoTasks(ws);
       const planner = Dash.plannerOf(d.sessions(), ws.id);
       const repoRow = d.repoRow(ws);
@@ -253,9 +266,10 @@
       for (const [sid, t] of builders.entries()) builderByTask.set(t.id, sid);
 
       const prev = Dash.taskPreview(tasks, planner, 2);
-      ui.tasksSub.textContent = prev.sub;
+      ui.tasksSub.textContent = hasGroup || prev.rows.length ? prev.sub : "Not in a group";
       if (!prev.rows.length) {
-        add(ui.tasksBody, el("div", "dash-empty", `No active tasks for ${Model.repoName(ws)}.`));
+        const empty = hasGroup ? `No active tasks for ${Model.repoName(ws)}.` : "Move this repo to a group to use Tasks.";
+        add(ui.tasksBody, el("div", "dash-empty", empty));
         return;
       }
       const list = el("div", "dash-preview-list");
@@ -282,12 +296,14 @@
     function drawTodosCard(ws, ui) {
       ui.todosBody.textContent = "";
       const repoRow = d.repoRow(ws) || { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" };
+      const err = d.todo.error ? d.todo.error() : "";
       const sum = d.todo.sidebar.sum(repoRow);
       const items = d.todo.items ? d.todo.items(repoRow) : [];
       const prev = Dash.todoPreview(items, sum, 2);
-      ui.todosSub.textContent = prev.sub;
+      ui.todosSub.textContent = err && !prev.rows.length ? "Unavailable" : prev.sub;
+      if (err) add(ui.todosBody, el("div", "dash-err", "Couldn't read to-dos: " + err));
       if (!prev.rows.length) {
-        add(ui.todosBody, el("div", "dash-empty", "Nothing waiting on this repo."));
+        if (!err) add(ui.todosBody, el("div", "dash-empty", "Nothing waiting on this repo."));
         return;
       }
       const list = el("div", "dash-preview-list");

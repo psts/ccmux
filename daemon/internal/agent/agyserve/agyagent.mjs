@@ -830,7 +830,11 @@ export class AgyAgent {
       },
       (err) => {
         returned = true;
-        failed(err && err.message ? err.message : String(err));
+        const msg = err && err.message ? err.message : String(err);
+        if (this.stopping) return;
+        if (this.handoverOff) this.log(`! handed-over turn failed: ${msg}`);
+        else failed(msg);
+        if (!this.interrupting) this.broadcast({ type: "session.error", properties: { sessionID: this.sid, error: msg } });
       },
     );
     const timer = setTimeout(() => {

@@ -43,7 +43,7 @@
 
   function create(page) {
     // ws is the repo whose standalone list is shown in #repo-todo.
-    const q = { todos: [], repos: {}, ws: "", name: "", path: "", doneOpen: false, said: "", bad: false };
+    const q = { todos: [], repos: {}, ws: "", name: "", path: "", doneOpen: false, said: "", bad: false, loadError: "" };
     const box = () => document.getElementById("repo-todo");
     const keyOf = (r) => q.repos[r.id] || r.path;
     const listOf = (r) => T.ofRepo(q.todos, keyOf(r));
@@ -57,9 +57,12 @@
         const d = await page.call("GET", "/v1/todos");
         q.todos = d.todos || [];
         q.repos = d.repos || {};
+        q.loadError = "";
       } catch (e) {
         console.warn("to-do: lists unreadable:", e.message);
-        if (q.ws) say("Couldn't read the to-do list: " + e.message, true);
+        q.loadError = e.message || "Could not read to-dos";
+        if (q.ws) say("Couldn't read the to-do list: " + q.loadError, true);
+        page.changed();
         return;
       }
       page.changed();
@@ -232,7 +235,7 @@
     // or replaced (the daemon started a new one for a line left behind).
     const sessionsChanged = () => { if (q.ws) drawList(); };
 
-    return { refresh, open, close, items, isOpen: () => !!q.ws, repoId: () => q.ws, title, sidebar, sessionsChanged };
+    return { refresh, open, close, items, error: () => q.loadError, isOpen: () => !!q.ws, repoId: () => q.ws, title, sidebar, sessionsChanged };
   }
 
   window.ccmuxThreadTodoView = { create };
