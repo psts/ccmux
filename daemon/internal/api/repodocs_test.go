@@ -14,6 +14,9 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 )
 
+// convOtherRepo is the conversation of the other workspace's lead.
+const convOtherRepo = "22222222-2222-4222-8222-22222222abcd"
+
 func newRepoDocsHost(t *testing.T) *docHost {
 	t.Helper()
 	h := newDocHost(t)
@@ -31,14 +34,15 @@ func newRepoDocsHost(t *testing.T) *docHost {
 		CreatedAt:    1000,
 	}
 	other := store.RunnerSession{
-		ID:          "s-other",
-		Name:        "other-lead",
-		Cwd:         h.other,
-		Wanted:      store.SessionRunning,
-		WorkspaceID: "ws-other",
-		Kind:        store.SessionLead,
-		PaneID:      "p-other",
-		CreatedAt:   1000,
+		ID:           "s-other",
+		Name:         "other-lead",
+		Conversation: convOtherRepo,
+		Cwd:          h.other,
+		Wanted:       store.SessionRunning,
+		WorkspaceID:  "ws-other",
+		Kind:         store.SessionLead,
+		PaneID:       "p-other",
+		CreatedAt:    1000,
 	}
 	for _, sess := range []store.RunnerSession{lead, other} {
 		if err := h.st.AddRunnerSession(sess); err != nil {
@@ -63,8 +67,14 @@ func TestRepoDocs_ListIncludesRepoDocsAndRecentSessionDocs(t *testing.T) {
 	h.put(filepath.Join(bdir, ".system_generated", "log.md"), "# Sys\n")
 	h.put(filepath.Join(bdir, "scratch", "tmp.md"), "# Scratch\n")
 
-	// Plans doc in ~/.claude/plans
+	// Plans in ~/.claude/plans: Claude Code keeps every repo's there. The
+	// transcript that carries a plan's slug says whose it is.
 	h.put(filepath.Join(h.home, ".claude", "plans", "roadmap.md"), "# Roadmap\n")
+	h.put(filepath.Join(h.home, ".claude", "plans", "theirs.md"), "# Theirs\n")
+	h.put(filepath.Join(h.home, ".claude", "plans", "nobody.md"), "# Nobody\n")
+	h.put(filepath.Join(h.home, ".claude", "projects", "-repo", convNow+".jsonl"),
+		`{"type":"user"}`+"\n"+`{"type":"assistant","slug":"roadmap","x":"see theirs.md and /home/x/.claude/plans/nobody.md"}`+"\n")
+	h.put(filepath.Join(h.home, ".claude", "projects", "-other", convOtherRepo+".jsonl"), `{"type":"user","slug":"theirs"}`+"\n")
 
 	// Symlink in brain pointing outside should be ignored
 	outside := h.put(filepath.Join(h.base, "outside.md"), "# Outside\n")
@@ -98,6 +108,12 @@ func TestRepoDocs_ListIncludesRepoDocsAndRecentSessionDocs(t *testing.T) {
 	}
 	if names["plan.md"] != "brain" || names["roadmap.md"] != "plans" {
 		t.Fatalf("unexpected recent sources: %+v", names)
+	}
+
+	theirs := h.s.recentSessionDocs(&model.Workspace{ID: "ws-other", RepoPath: h.other}, filepath.Join(h.other, ".ccmux", "docs"))
+	resp.Recent = theirs
+	if len(resp.Recent) != 1 || resp.Recent[0].Name != "theirs.md" || resp.Recent[0].SessionID != "s-other" {
+		t.Fatalf("the other workspace should list only its own plan: %+v", resp.Recent)
 	}
 }
 

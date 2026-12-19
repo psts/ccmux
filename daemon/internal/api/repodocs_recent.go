@@ -54,8 +54,8 @@ func (s *Server) recentSessionDocs(ws *model.Workspace, repoDocsDir string) []re
 		plansDir := filepath.Join(s.docs.Home, ".claude", "plans")
 		if r, ok := s.docs.root(plansDir); ok {
 			cutoff := time.Now().Add(-plansRecentWindow)
-			owner := leadOrFirstSessionID(sessions)
-			out = append(out, scanRecentRoot(r, owner, "plans", docsReal, cutoff, seen)...)
+			plans := scanRecentRoot(r, "", "plans", docsReal, cutoff, seen)
+			out = append(out, ownPlans(plans, s.docs.planOwners(sessions))...)
 		}
 	}
 	sortRecentDocs(out)
@@ -86,15 +86,6 @@ func (s *Server) activeWorkspaceSessions(wsID string) []store.RunnerSession {
 		}
 	}
 	return out
-}
-
-func leadOrFirstSessionID(sessions []store.RunnerSession) string {
-	for _, s := range sessions {
-		if s.Kind == store.SessionLead {
-			return s.ID
-		}
-	}
-	return sessions[0].ID
 }
 
 func scanRecentRoot(r docRoot, sessionID, source, excludeDir string, cutoff time.Time, seen map[string]bool) []recentDocView {
