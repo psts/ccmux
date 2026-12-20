@@ -95,6 +95,18 @@ export const handlers = {
   "POST mode": (a, id, body) => answered(() => a.setMode(String(body.mode || ""))),
   "POST effort": (a, id, body) => answered(() => a.setEffort(String(body.effort || ""))),
   "POST task/:id/stop": (a, id) => answered(() => a.stopTask(id)),
+  // The saved logins the session holds now, from the daemon (logins.mjs):
+  // the answer is which browser servers came and went. A runner that takes
+  // none live (Antigravity) says no, and the daemon restarts it.
+  "POST logins": async (a, id, body) => {
+    if (typeof a.setLogins !== "function") return [409, { error: "this runner takes its logins when it starts" }];
+    try {
+      return [200, await a.setLogins(body.logins)];
+    } catch (err) {
+      if (err && err.refused) return [409, { error: err.message }];
+      throw err;
+    }
+  },
   // A person's "! command" (shellmode.mjs): it runs now and answers its
   // output; Claude gets it with the next prompt.
   "POST shell": async (a, id, body) => {

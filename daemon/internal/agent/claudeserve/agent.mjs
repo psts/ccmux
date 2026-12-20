@@ -17,6 +17,7 @@ import { fromInit, fromInitialization, commandList, resultOf, contextOf, backgro
 import { shellBox } from "./shellbox.mjs";
 import { rewind, refusal } from "./rewind.mjs";
 import { shellRun, showHeld, withHeld } from "./shellmode.mjs";
+import { cleanLogins, sdkServers, isLoginTool, fetchLogins } from "./logins.mjs";
 
 // WRITE_MATCHER is the PreToolUse matcher for the file-writing tools.
 const WRITE_MATCHER = Object.keys(WRITE_TOOLS).join("|");
@@ -130,6 +131,7 @@ export class Agent {
     this.daemon = deps.env.CCMUX_DAEMON_URL;
     this.pane = deps.env.CCMUX_PANE_ID;
     this.paneToken = deps.env.CCMUX_PANE_TOKEN || "";
+    this.logins = null; // the saved logins this session holds (logins.mjs); null: the daemon was not asked yet
     this.signalDown = false; // the last signal failed; said once, not per signal
     this.askDown = false; // the last card relay failed; same rule
   }
@@ -402,6 +404,7 @@ export class Agent {
     this.feed = { inbox: [], wake: null, dead: false };
     this.q = this.sdk.query({ prompt: this.input(this.feed), options: this.options() });
     if (this.turns) this.askSelf(this.q);
+    if (this.turns) this.loginsFor(this.q);
     this.pump().catch((err) => this.log("! " + (err && err.message ? err.message : String(err))));
   }
 
@@ -545,6 +548,44 @@ export class Agent {
   // (null: far), as Claude Code's own footer warns.
   onRateLimit(m) {
     if (this.turns) this.learn({ limit: usageLimit(m.rate_limit_info) });
+  }
+
+  // setLogins takes the saved logins this session holds now, from the
+  // daemon (logins.mjs), and hands the running query a browser server for
+  // each: the whole set every time, since the SDK replaces what an earlier
+  // call added. Tools come and go in the running session, with no restart.
+  // With no query running, the next one takes them when it starts.
+  async setLogins(list) {
+    if (!this.turns) throw refusal("only a session runner takes logins");
+    const { logins, bad } = cleanLogins(list);
+    if (bad.length) throw refusal(bad.join("; "));
+    this.logins = logins;
+    if (!this.q) return { added: [], removed: [], errors: {} };
+    return this.applyLogins(this.q);
+  }
+
+  async applyLogins(q) {
+    const r = (await q.setMcpServers(sdkServers(this.logins, { daemon: this.daemon, pane: this.pane, token: this.paneToken }))) || {};
+    return { added: r.added || [], removed: r.removed || [], errors: r.errors || {} };
+  }
+
+  // loginsFor gives a query that just started the logins the session
+  // holds: a new query has none of the servers an earlier one was handed.
+  // The first one asks the daemon which they are. Nothing here stops a
+  // turn: a session whose logins could not be read asks again at its next
+  // query, and its login tool says what it holds.
+  async loginsFor(q) {
+    try {
+      if (this.logins === null) {
+        const got = await fetchLogins({ daemon: this.daemon, pane: this.pane, token: this.paneToken, fetch: this.fetch, log: (w) => this.log(w) });
+        if (this.logins === null) this.logins = got; // a list the daemon sent meanwhile is the newer one
+      }
+      if (this.q !== q || !this.logins || !this.logins.length) return;
+      const r = await this.applyLogins(q);
+      for (const [name, why] of Object.entries(r.errors)) this.log(`! logins: ${name} did not connect: ${why}`);
+    } catch (err) {
+      this.log("! logins: " + (err && err.message ? err.message : String(err)));
+    }
   }
 
   // setMode switches the running session's permission mode, as Shift+Tab
@@ -784,6 +825,10 @@ export class Agent {
     if (name === "Read" && this.o.socket && inMedia(this.o.media, input && input.file_path, this.cwd)) {
       return Promise.resolve({ behavior: "allow", updatedInput: input });
     }
+    // The browser of a saved login this session holds: a person saved the
+    // login for sessions to use (and allowed this one, where it asks), so
+    // its clicks get no card each. Only a server this runner added itself.
+    if (this.logins && isLoginTool(name, this.logins)) return Promise.resolve({ behavior: "allow", updatedInput: input });
     const wall = wallVerdict(name, input, this.o, this.cwd);
     if (wall === "allow") return Promise.resolve({ behavior: "allow", updatedInput: input });
     if (wall && wall.deny) {

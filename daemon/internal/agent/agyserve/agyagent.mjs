@@ -32,6 +32,7 @@ import { countCommands, findCommand, procFS } from "./acpcommands.mjs";
 import { agyRewind } from "./acprewind.mjs";
 import { fetchUsageLimit } from "./acpusage.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend, fetchBusContext } from "./loadoutbridge.mjs";
+import { fetchLogins, acpServers } from "../claudeserve/logins.mjs";
 import { PEERS_SERVER } from "../claudeserve/mcp.mjs";
 import { FORCED, answeredHere, asksFirst, callOf, forcesAsk } from "./asking.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
@@ -484,6 +485,13 @@ export class AgyAgent {
       fs: this.sdk.bridgeFS || { readFile: this.sdk.readFile },
       log: (w) => this.log(w),
     });
+    // The saved site logins this session holds (../claudeserve/logins.mjs):
+    // each is a server at the daemon's own door for it, on the pane's
+    // token. agy takes servers when a session opens and not after, so the
+    // daemon restarts this session when what it holds changes.
+    const at = { daemon: this.daemon, pane: this.pane, token: this.paneToken };
+    const held = this.o.socket ? await fetchLogins({ ...at, fetch: this.fetch, log: (w) => this.log(w) }) : [];
+    mcpServers.push(...acpServers(held || [], at));
     const busContext = await fetchBusContext({ daemon: this.daemon, pane: this.pane, fetch: this.fetch, log: (w) => this.log(w) });
     const appendText = buildSystemPromptAppend({
       brief: this.systemBrief,

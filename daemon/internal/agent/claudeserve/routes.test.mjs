@@ -255,3 +255,23 @@ test("the shell route answers the command's output, a no as a 409, and no comman
     assert.deepEqual(ran, ["echo hi"]);
   });
 });
+
+test("the logins route answers what the runner made of them, a no as a 409, and a runner that takes none live says so", async () => {
+  await withServer(async (agent, call) => {
+    const got = await call("POST", "/logins", { logins: [] });
+    assert.deepEqual([got.status, got.body.error], [409, "this runner takes its logins when it starts"]);
+    const took = [];
+    agent.setLogins = async (list) => {
+      if (!Array.isArray(list)) throw Object.assign(new Error("not a login: nothing"), { refused: true });
+      if (list.length > 1) throw new Error("Claude Code exited");
+      took.push(list);
+      return { added: list.map((l) => "login-" + l.name), removed: [], errors: {} };
+    };
+    const ok = await call("POST", "/logins", { logins: [{ name: "tree", id: "tree-1a2b" }] });
+    assert.deepEqual([ok.status, ok.body], [200, { added: ["login-tree"], removed: [], errors: {} }]);
+    const no = await call("POST", "/logins", {});
+    assert.deepEqual([no.status, no.body.error], [409, "not a login: nothing"]);
+    assert.equal((await call("POST", "/logins", { logins: [{}, {}] })).status, 500, "a failure is not a refusal");
+    assert.deepEqual(took, [[{ name: "tree", id: "tree-1a2b" }]]);
+  });
+});

@@ -1269,3 +1269,36 @@ test("AgyAgent delivers a follow-up mid-turn after a tool completes without canc
   assert.equal(agent.snapshot().busy, false);
   await agent.shutdown();
 });
+
+test("AgyAgent opens its session with a server for each saved login it holds, at the daemon's door on its pane token", async () => {
+  const files = {};
+  const asked = [];
+  const stub = makeStubACP();
+  const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/s.state.json", "--session-auto", "conv-logins", "--agy", "/usr/bin/agy"]);
+  const agent = new AgyAgent(o, {
+    cwd: "/tmp/repo",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async (url, req) => {
+      if (url.endsWith("/v1/panes/p1/logins")) {
+        asked.push([req.headers.authorization, req.body]);
+        return { ok: true, status: 200, json: async () => ({ logins: [{ name: "tree", id: "tree-1a2b" }, { name: "../x", id: "evil" }] }) };
+      }
+      return { ok: true, json: async () => ({}) };
+    },
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+  await agent.preload();
+  assert.deepEqual(asked, [["Bearer tok", '{"action":"mine"}']]);
+  const servers = stub.acp.calls.find((c) => c[0] === "newSession")[1].mcpServers;
+  assert.deepEqual(servers.filter((s) => s.name.startsWith("login-")), [{
+    name: "login-tree", type: "http", url: "http://127.0.0.1:7900/v1/panes/p1/logins/tree-1a2b/mcp",
+    headers: [{ name: "Authorization", value: "Bearer tok" }],
+  }]);
+  await agent.shutdown();
+});

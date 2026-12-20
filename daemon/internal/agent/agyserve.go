@@ -36,7 +36,7 @@ var agyServeShipped = []string{
 var agySharedClaudeFiles = []string{
 	"routes.mjs", "runnerstate.mjs", "runnerturns.mjs", "media.mjs", "loadout.mjs", "mcp.mjs",
 	"walls.mjs", "readonly.mjs", "readcommands.mjs", "copyout.mjs", "shellmode.mjs", "rewind.mjs",
-	"richtranscript.mjs", "translate.mjs", "toolview.mjs", "sessionself.mjs",
+	"richtranscript.mjs", "translate.mjs", "toolview.mjs", "sessionself.mjs", "logins.mjs",
 }
 
 // AgyServeDir is where the store writes the Antigravity sidecar under Root.

@@ -24,6 +24,8 @@ function stubSDK(script = []) {
       q.flags = [];
       q.applyFlagSettings = async (f) => { q.flags.push(f); };
       q.stopTask = async (id) => { q.stopped.push(id); };
+      q.servers = []; // what setMcpServers was handed, call by call
+      q.setMcpServers = async (servers) => { q.servers.push(servers); return sdk.mcpResult || { added: Object.keys(servers), removed: [], errors: {} }; };
       q[Symbol.asyncIterator] = async function* () {
         for (const m of script) {
           if (m instanceof Error) throw m;
@@ -47,6 +49,7 @@ function makeAgent(opts = {}, script = []) {
   const asks = []; // what reached POST .../agent-ask
   const headers = []; // the headers of every daemon call
   const firstEdits = []; // what reached POST .../first-edit
+  const mine = []; // what reached POST .../logins
   const deps = {
     ...sdk, cwd: "/inst", env: { CCMUX_DAEMON_URL: "http://d", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok-p1", ...(opts.env || {}) },
     readFile: opts.readFile || (() => "# base\n"), out: (s) => out.push(s), err: (s) => sdk.err.push(s),
@@ -56,6 +59,11 @@ function makeAgent(opts = {}, script = []) {
         asks.push(JSON.parse(init.body));
         if (opts.askStatus) return { ok: false, status: opts.askStatus, json: async () => ({ error: opts.askStatus === 401 ? "invalid pane token" : "no peer is registered on this pane" }) };
         return { ok: true, json: async () => ({ ok: true, relayed_to: opts.relayedTo ?? 1 }) };
+      }
+      if (url.endsWith("/logins")) {
+        mine.push(JSON.parse(init.body));
+        if (opts.mineFails) return { ok: false, status: 500, json: async () => ({ error: "the logins could not be read" }) };
+        return { ok: true, status: 200, json: async () => ({ logins: opts.mine || [] }) };
       }
       if (url.endsWith("/first-edit")) {
         firstEdits.push(JSON.parse(init.body));
@@ -71,7 +79,7 @@ function makeAgent(opts = {}, script = []) {
   const agent = new Agent({ agent: "probe", addDirs: [], allowed: [], disallowed: [], pluginDirs: [], mcpFiles: [], ...opts }, deps);
   const events = [];
   agent.clients.add({ write: (line) => events.push(JSON.parse(line.slice(6))), end() {} });
-  return { agent, sdk, out, signals, asks, headers, events, firstEdits };
+  return { agent, sdk, out, signals, asks, headers, events, firstEdits, mine };
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 5));
@@ -1269,4 +1277,54 @@ test("a runner started again shows the shell results it still holds", () => {
   const again = runnerAgent({ readFile: (p) => { if (p in first.files) return first.files[p]; const e = new Error("no"); e.code = "ENOENT"; throw e; } });
   again.agent.recover();
   assert.deepEqual(again.agent.transcript.messages().map((t) => t.parts[0].command), ["ls"]);
+});
+
+test("a runner adds a browser server for each login it holds, the whole set each time, and allows their tools", async () => {
+  const { agent, sdk, mine, out } = runnerAgent({ mine: [{ name: "tree", id: "tree-1a2b" }] });
+  agent.prompt("hi", "p1");
+  await tick();
+  // A query that starts asks the daemon once, on the pane's own token.
+  assert.deepEqual(mine, [{ action: "mine" }]);
+  const door = (id) => ({ type: "http", url: `http://d/v1/panes/p1/logins/${id}/mcp`, headers: { Authorization: "Bearer tok-p1" } });
+  assert.deepEqual(sdk.queries[0].servers, [{ "login-tree": door("tree-1a2b") }]);
+  // The daemon hands it a new set: the SDK gets all of it, not the change.
+  const got = await agent.setLogins([{ name: "tree", id: "tree-1a2b" }, { name: "shop", id: "shop-3c4d" }]);
+  assert.deepEqual(got, { added: ["login-tree", "login-shop"], removed: [], errors: {} });
+  assert.deepEqual(sdk.queries[0].servers[1], { "login-tree": door("tree-1a2b"), "login-shop": door("shop-3c4d") });
+  // Their tools run with no card; a server that only looks like one asks.
+  const allowed = async (tool) => {
+    const before = agent.pendingPermissions().length;
+    const res = await Promise.race([agent.canUseTool(tool, {}, {}), tick().then(() => "asked")]);
+    return res !== "asked" && res.behavior === "allow" && agent.pendingPermissions().length === before;
+  };
+  assert.equal(await allowed("mcp__login-shop__browser_click"), true);
+  assert.equal(await allowed("mcp__login-shop-2__browser_click"), false, "another server whose name starts the same");
+  assert.equal(await allowed("mcp__login-bank__browser_click"), false, "a login it does not hold");
+  await agent.setLogins([]);
+  assert.deepEqual(sdk.queries[0].servers[2], {}, "given back: the SDK is handed an empty set");
+  assert.equal(await allowed("mcp__login-shop__browser_click"), false, "a login it gave back");
+  // What is not a login is refused whole, and nothing is handed on.
+  await assert.rejects(agent.setLogins([{ name: "tree", id: "tree-1a2b" }, { name: "../x", id: "http://evil" }]), (e) => e.refused && /not a login/.test(e.message));
+  assert.equal(sdk.queries[0].servers.length, 3);
+  assert.equal(mine.length, 1, "the daemon is asked once, not per call");
+  await assert.rejects(makeAgent().agent.setLogins([]), /only a session runner/);
+  assert.equal(out.join("").includes("tok-p1"), false, "the pane's token is not in the log");
+});
+
+test("a runner whose logins could not be read asks again with its next query, and a server that did not connect is said", async () => {
+  const { agent, sdk, mine, out } = runnerAgent({ mineFails: true });
+  agent.prompt("hi", "p1");
+  await tick();
+  assert.equal(agent.logins, null, "not known is not none");
+  assert.deepEqual(sdk.queries[0].servers, []);
+  assert.match(out.join(""), /did not say which logins this session holds: HTTP 500/);
+  // With no query running the logins are kept for the next one.
+  agent.q = null;
+  sdk.mcpResult = { added: [], removed: [], errors: { "login-tree": "connection refused" } };
+  assert.deepEqual(await agent.setLogins([{ name: "tree", id: "tree-1a2b" }]), { added: [], removed: [], errors: {} });
+  agent.prompt("again", "p2");
+  await tick();
+  assert.equal(sdk.queries[1].servers.length, 1);
+  assert.equal(mine.length, 1, "the daemon told it meanwhile, so it does not ask");
+  assert.match(out.join(""), /login-tree did not connect: connection refused/);
 });

@@ -272,6 +272,7 @@ var toolsList = []map[string]any{
 		},
 	},
 	todoTool,
+	loginTool,
 	{
 		"name":        "thread",
 		"description": threadToolText,
@@ -335,7 +336,8 @@ var toolsList = []map[string]any{
 // default: these schemas sit in every session's context from startup. `tasks`
 // is loaded for a near reason: a human's "file it" names no tool, and a session
 // that cannot see one will write the plan to a file instead. `todo` is
-// loaded because the instructions tell every session to add to it unasked. Drop
+// loaded because the instructions tell every session to add to it unasked, and
+// `login` because they name the session's logins and say to get one with it. Drop
 // a tool from the loop below if that trade stops being worth it, but drop
 // any mention of it from the instructions in the same edit.
 func init() {
@@ -355,6 +357,7 @@ var toolHandlers = map[string]func(*app, json.RawMessage) any{
 	"schedule":       (*app).toolSchedule,
 	"tasks":          (*app).toolTasks,
 	"todo":           (*app).toolTodo,
+	"login":          (*app).toolLogin,
 	"thread":         (*app).toolThread,
 	"page":           (*app).toolPage,
 }
