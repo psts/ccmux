@@ -97,6 +97,8 @@ func TestEveryCallCarriesTheKeyAndNoOrigin(t *testing.T) {
 			_, _ = io.WriteString(w, `[{"id":"a-1","state":"signed_in"}]`)
 		case strings.HasSuffix(c.Path, "/status"):
 			_, _ = io.WriteString(w, `{"state":"signed_in","lasting_cookie":true,"checked_at":1700000000000}`)
+		case strings.HasSuffix(c.Path, "/open"):
+			_, _ = io.WriteString(w, `{"opened":true,"window":"LOGIN heritage-1a2b","screen":"vnc://100.64.0.9:5902"}`)
 		}
 	}
 	ctx := context.Background()
@@ -126,8 +128,8 @@ func TestEveryCallCarriesTheKeyAndNoOrigin(t *testing.T) {
 	if err != nil || !st.SignedIn() || !st.LastingCookie || st.CheckedAt != 1700000000000 {
 		t.Errorf("status: %+v, %v", st, err)
 	}
-	if err := p.Open(ctx, l.ID); err != nil {
-		t.Error(err)
+	if o, err := p.Open(ctx, l.ID); err != nil || o.Screen != "vnc://100.64.0.9:5902" || o.Window != "LOGIN heritage-1a2b" {
+		t.Errorf("open: %+v, %v", o, err)
 	}
 	if list, err := p.List(ctx); err != nil || len(list) != 1 || list[0].ID != "a-1" {
 		t.Errorf("list: %v, %v", list, err)
@@ -295,5 +297,20 @@ func TestEndingASessionSaysWhenTheTabIsStillOpen(t *testing.T) {
 	var pe *PoolError
 	if err := p.EndSession(context.Background(), "heritage-1", "pane-1", "tab-7"); !errors.As(err, &pe) || pe.Status != 403 || !strings.Contains(pe.Msg, "/etc/chrome-pool.keys") {
 		t.Errorf("a refused key: %v", err)
+	}
+}
+
+// An open that chrome-pool answers with no body (204) opened all the same,
+// and says nothing of a screen; a 200 with no JSON is still refused.
+func TestOpenWithNoBodyOpened(t *testing.T) {
+	f, p := newFakePool(t)
+	code := http.StatusNoContent
+	f.answer = func(w http.ResponseWriter, _ seenCall) { w.WriteHeader(code) }
+	if o, err := p.Open(context.Background(), "a"); err != nil || o != (Opened{}) {
+		t.Errorf("a 204: %+v, %v", o, err)
+	}
+	code = http.StatusOK
+	if _, err := p.Open(context.Background(), "a"); err == nil {
+		t.Error("a 200 with no body was taken")
 	}
 }

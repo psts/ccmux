@@ -14,6 +14,7 @@ package api
 //	PATCH  /v1/logins/{id}                  {address?, check?, form?, username?, passwordKey?, ask?} -> {login, door}
 //	DELETE /v1/logins/{id}                  -> {deleted, door}
 //	POST   /v1/logins/{id}/check            -> {login}: asks chrome-pool now whether it is signed in
+//	POST   /v1/logins/{id}/open             -> {screen, said}: shows the site's page on the server's screen, to log in again on
 //
 // off is why logins do not work on this daemon ("" when they do), and door
 // why chrome-pool does not have a login as it is here ("" when it does): a
@@ -76,6 +77,7 @@ func (s *Server) loginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/logins/{id}", s.loginRoute(nil, s.changeLogin))
 	mux.HandleFunc("DELETE /v1/logins/{id}", s.loginRoute(nil, s.deleteLogin))
 	mux.HandleFunc("POST /v1/logins/{id}/check", s.loginRoute(nil, s.checkLogin))
+	mux.HandleFunc("POST /v1/logins/{id}/open", s.loginRoute(nil, s.openLoginRoute))
 	mux.HandleFunc("POST /v1/panes/{id}/logins", s.paneLogins)
 	for method := range doorMethods {
 		mux.HandleFunc(method+" /v1/panes/{id}/logins/{login}/mcp", s.loginDoor)
@@ -274,6 +276,23 @@ func (s *Server) checkLogin(r *http.Request, _ keyCall) (int, any, error) {
 	}
 	l.State, l.LastingCookie, l.LastChecked = st.State, st.LastingCookie, time.Now().UnixMilli()
 	return http.StatusOK, map[string]any{"login": l}, nil
+}
+
+// openLoginRoute is a person's "Log in again": the site's page opens in the
+// login's browser on the server's screen, where they log in over VNC. The
+// answer says where that screen is (screen, "" when chrome-pool does not
+// say) and what to do.
+func (s *Server) openLoginRoute(r *http.Request, c keyCall) (int, any, error) {
+	l, err := s.logins.book.Get(r.PathValue("id"))
+	if err != nil {
+		return 0, nil, err
+	}
+	o, err := s.openLogin(r.Context(), l, c.who, "from the Logins page")
+	if err != nil {
+		return 0, nil, err
+	}
+	said := openedText(l, o) + " Log in there, then press Check now."
+	return http.StatusOK, map[string]any{"screen": o.Screen, "said": said}, nil
 }
 
 // loginStatus asks chrome-pool whether a login is signed in and keeps the

@@ -431,3 +431,30 @@ func TestLogins_APasswordKeyThatAsksFirst(t *testing.T) {
 		t.Fatalf("after the yes: %s, %d logging in", got, len(k.pool.relogins))
 	}
 }
+
+// Log in again on the Logins page opens the site on the server's screen,
+// says where that screen is when chrome-pool says so, and is in the log.
+func TestLogins_OpenSaysWhereTheScreenIs(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	id := k.addLogin(repo, site("heritage"))
+	out := k.away(t, "POST", "/v1/logins/"+id+"/open", "")
+	if out["screen"] != "" || !strings.Contains(out["said"].(string), "on the server's screen, in the window LOGIN "+id) {
+		t.Errorf("an open with no screen said: %v", out)
+	}
+	k.pool.set(func() { k.pool.screen = "vnc://100.64.0.9:5902" })
+	out = k.away(t, "POST", "/v1/logins/"+id+"/open", "")
+	if out["screen"] != "vnc://100.64.0.9:5902" || !strings.Contains(out["said"].(string), "(vnc://100.64.0.9:5902)") {
+		t.Errorf("an open with a screen said: %v", out)
+	}
+	if calls := k.pool.did("open"); len(calls) != 2 {
+		t.Errorf("chrome-pool was asked to open %v", calls)
+	}
+	uses := k.away(t, "GET", repo+"/logins/uses", "")["uses"].([]any)
+	if u := uses[0].(map[string]any); u["action"] != store.LoginOpened || u["note"] != "from the Logins page" {
+		t.Errorf("the newest use: %v", u)
+	}
+	if rec := k.call("POST", "/v1/logins/"+id+"/open", fromHere, "", ""); rec.Code != 401 {
+		t.Errorf("this machine with no token: %d %s", rec.Code, rec.Body)
+	}
+}

@@ -36,6 +36,7 @@ type fakePool struct {
 	put      map[string]string // login id -> the body it was last sent
 	state    map[string]string // login id -> what its site says
 	lasting  bool
+	screen   string        // what an open says of the server's screen; "" says nothing of it
 	relogins []string      // the bodies of the relogins
 	leaves   string        // the state a relogin leaves; "" changes nothing
 	refuses  string        // a relogin answers 502 with this, the password after it
@@ -77,7 +78,7 @@ func (p *fakePool) serve(w http.ResponseWriter, r *http.Request) {
 	case "GET status":
 		p.status(w, id)
 	case "POST open":
-		w.WriteHeader(http.StatusNoContent)
+		p.open(w, id)
 	case "POST relogin":
 		p.relogin(w, id, string(body))
 	case "GET mcp", "POST mcp", "DELETE mcp":
@@ -85,6 +86,18 @@ func (p *fakePool) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, `{"error":"no such route"}`, http.StatusNotFound)
 	}
+}
+
+// open answers as chrome-pool does: the window, and the screen when it
+// knows it.
+func (p *fakePool) open(w http.ResponseWriter, id string) {
+	p.mu.Lock()
+	out := map[string]any{"opened": true, "window": "LOGIN " + id}
+	if p.screen != "" {
+		out["screen"] = p.screen
+	}
+	p.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 func (p *fakePool) set(do func()) {

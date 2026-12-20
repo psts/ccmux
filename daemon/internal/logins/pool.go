@@ -193,8 +193,8 @@ func (p *Pool) call(ctx context.Context, within time.Duration, method, path stri
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		return poolSaid(res, hide)
 	}
-	if out == nil {
-		return nil
+	if out == nil || res.StatusCode == http.StatusNoContent {
+		return nil // a 204 has no body: out keeps its zero parts
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out); err != nil {
 		return &PoolError{Status: res.StatusCode, Msg: "chrome-pool's answer was not the JSON it promised"}
@@ -305,10 +305,28 @@ func (p *Pool) Status(ctx context.Context, id string) (Status, error) {
 	return known(st), err
 }
 
+// Opened is chrome-pool's answer to an open: the window the page is in,
+// and Screen, the address of the server's screen a person sees it on
+// (VNC), "" when chrome-pool does not say.
+type Opened struct {
+	Window string `json:"window"`
+	Screen string `json:"screen"`
+}
+
+// maxScreen is the longest screen address that is passed on.
+const maxScreen = 200
+
 // Open shows the site's page in the login's Chrome on the server's screen,
 // for a person to log in on.
-func (p *Pool) Open(ctx context.Context, id string) error {
-	return p.call(ctx, openWithin, http.MethodPost, doorPath(id, "/open"), struct{}{}, nil, "")
+func (p *Pool) Open(ctx context.Context, id string) (Opened, error) {
+	var o Opened
+	if err := p.call(ctx, openWithin, http.MethodPost, doorPath(id, "/open"), struct{}{}, &o, ""); err != nil {
+		return Opened{}, err
+	}
+	if o.Screen = strings.TrimSpace(o.Screen); len(o.Screen) > maxScreen || !oneLine(o.Screen) {
+		o.Screen = "" // not an address a person can be shown
+	}
+	return o, nil
 }
 
 // Relogin has chrome-pool fill the login's form and send it, and answers

@@ -152,16 +152,38 @@ func (s *Server) openLoginPage(ctx context.Context, a store.LoginAsk, c personCa
 	if err != nil {
 		return "", err
 	}
+	o, err := s.openLogin(ctx, l, c.login, "for "+a.Who)
+	if err != nil {
+		return "", err
+	}
+	return openedText(l, o) + " Log in there, then press Done.", nil
+}
+
+// openLogin shows a login's site in its browser on the server's screen,
+// sending chrome-pool the login first when it does not have it as it is
+// here, and notes who did.
+func (s *Server) openLogin(ctx context.Context, l *store.Login, who, note string) (logins.Opened, error) {
 	if !l.Synced {
 		if why := s.sendLogin(ctx, l); why != "" {
-			return "", poolProblem(errors.New(why))
+			return logins.Opened{}, poolProblem(errors.New(why))
 		}
 	}
-	if err := s.logins.pool.Open(ctx, l.ID); err != nil {
-		return "", poolProblem(err)
+	o, err := s.logins.pool.Open(ctx, l.ID)
+	if err != nil {
+		return o, poolProblem(err)
 	}
-	s.logins.book.Note(*l, store.LoginOpened, logins.Caller{Who: c.login}, "for "+a.Who)
-	return "The site is open on the server's screen, in the window LOGIN " + l.ID + ". Log in there, then press Done.", nil
+	s.logins.book.Note(*l, store.LoginOpened, logins.Caller{Who: who}, note)
+	return o, nil
+}
+
+// openedText says where the page that was opened is: the server's screen,
+// at its address when chrome-pool says it.
+func openedText(l *store.Login, o logins.Opened) string {
+	at := "on the server's screen"
+	if o.Screen != "" {
+		at = "on the server's screen (" + o.Screen + ")"
+	}
+	return "The site is open " + at + ", in the window LOGIN " + l.ID + "."
 }
 
 // loggedIn is a person's "I logged in". Their word is not taken for it:

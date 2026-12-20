@@ -76,6 +76,7 @@ func runDaemon() {
 	addr := flag.String("addr", "127.0.0.1:7890", "HTTP listen address")
 	dbPath := flag.String("db", defaultDBPath(), "registry SQLite path")
 	hooksSock := flag.String("hooks-socket", filepath.Join(runtimeDir(), "hooks.sock"), "Claude Code hooks Unix socket (distinct from the native app's /tmp/ccmux-hooks.sock; injected into hosted panes as CCMUX_HOOKS_SOCK)")
+	chromePoolURL := flag.String("chrome-pool-url", logins.PoolURL, "where chrome-pool listens, for saved site logins (a test daemon names a fake one); ccmux's key for it is sent there")
 	vapidPath := flag.String("vapid", defaultVAPIDPath(), "VAPID keypair JSON path (web push)")
 	pushSubject := flag.String("push-subject", "https://ccmux.dev", "VAPID subject: a real contact email or https: URL identifying this server (Apple rejects unroutable domains like .local)")
 	tsnetEnabled := flag.Bool("tsnet", false, "serve as an own tailnet node (HTTPS on :443, in-process WhoIs identity); needs TS_AUTHKEY on first run")
@@ -248,7 +249,7 @@ func runDaemon() {
 	// Saved site logins: chrome-pool's key is a file of the daemon's own
 	// config folder, which the walls hide. No file: logins are off and say
 	// why. A scratch daemon has its own folder, so it has none.
-	apiSrv.SetLogins(st, &logins.Pool{KeyFile: filepath.Join(configDir(), "chrome-pool.key")})
+	apiSrv.SetLogins(st, &logins.Pool{URL: *chromePoolURL, KeyFile: filepath.Join(configDir(), "chrome-pool.key")})
 	apiSrv.StartLoginChecks(ctx)
 	// Each repo's "owns" line for the bus: Haiku's summary of its
 	// CLAUDE.md and README, on the subscription accounts.
