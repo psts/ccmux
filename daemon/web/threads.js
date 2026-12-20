@@ -29,7 +29,7 @@
 
   // The conversation stays at its newest words until the reader scrolls up
   // (threadfollow.js).
-  const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards"), $("key-asks")] });
+  const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards"), $("key-asks"), $("login-asks")] });
 
   // The Settings window is the one the lens has (settingsmodal.js and the
   // tab files threads.html loads); it owns the Settings button. This page
@@ -75,6 +75,12 @@
   // A session that wants a key marked "Ask me first" waits for a person
   // (threadkeyasksctl.js): its card, and its row in the sidebar.
   const KeyAsks = window.ccmuxThreadKeyAsksCtl.create({
+    call, sessions: () => S.sessions, changed: () => { if (S.listed) schedule(); },
+    clock: (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+  });
+  // A session that waits for a person at a saved site login: to log in on
+  // the site, or to allow the use (threadloginasksctl.js).
+  const LoginAsks = window.ccmuxThreadLoginAsksCtl.create({
     call, sessions: () => S.sessions, changed: () => { if (S.listed) schedule(); },
     clock: (ms) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   });
@@ -252,6 +258,7 @@
     if (workspaces) S.workspaces = workspaces;
     if (sessions) S.sessions = sessions;
     KeyAsks.mark();
+    LoginAsks.mark();
     S.listError = failed;
     S.listed = true;
     rememberCommands();
@@ -259,6 +266,7 @@
     Side.load();
     Caps.listsChanged();
     KeyAsks.load();
+    LoginAsks.load();
     Todo.sessionsChanged();
     maybeActed();
     loadTeam();
@@ -647,7 +655,7 @@
     if (S.stream.where === "starting" || S.stream.where === "updating") return S.stream.where;
     const state = Model.stateOf(sess);
     if (state === "ended" || state === "asleep" || state === "unknown" || state === "stuck") return state;
-    if (S.stream.cards.length || sess.keyAsk) return "waiting";
+    if (S.stream.cards.length || sess.keyAsk || sess.loginAsk) return "waiting";
     if (S.stream.busy) return "running";
     if (isMerging(sess)) return "merging";
     return state === "running" ? "idle" : state;
@@ -818,7 +826,7 @@
     drawMerge();
     show("past-bar", Past.on());
     $("past-text").textContent = Past.bar();
-    const error = S.error || S.stream.error || S.listError || KeyAsks.unread();
+    const error = S.error || S.stream.error || S.listError || KeyAsks.unread() || LoginAsks.unread();
     show("error-bar", !!error);
     $("error-bar").textContent = error;
     // The goal line is only there when the session wrote one (a helper's
@@ -904,7 +912,8 @@
     }
     for (const [key, rec] of S.drawn) if (!seen.has(key)) { rec.el.remove(); S.drawn.delete(key); }
     drawCards(ctx, past ? [] : S.stream.cards);
-    const asks = KeyAsks.draw($("key-asks"), S.sel.kind === "session" && !past ? S.sel.id : "");
+    const shownIn = S.sel.kind === "session" && !past ? S.sel.id : "";
+    const asks = KeyAsks.draw($("key-asks"), shownIn) + LoginAsks.draw($("login-asks"), shownIn);
     const picked = S.sel.kind !== "none";
     show("empty", !said.length && !S.stream.cards.length && !asks);
     $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
@@ -1403,7 +1412,7 @@
     const sess = target || session();
     if (!sess) return;
     $("more").open = false;
-    const busy = isCurrent(sess) ? S.stream.busy : sess.keyAsk || Model.stateOf(sess) === "running"; // a command that waits for a key is mid-turn
+    const busy = isCurrent(sess) ? S.stream.busy : sess.keyAsk || sess.loginAsk || Model.stateOf(sess) === "running"; // a command that waits for a key or a login is mid-turn
     if (busy && !confirm(`${agentName(sess)} is still answering. Restarting cuts that answer off. Restart anyway?`)) return;
     restartNow(sess);
   }
@@ -1532,10 +1541,11 @@
   }
 
   const feedHandlers = new Map([
-    ["hello", (m) => { Tasks.refresh(); Todo.refresh(); KeyAsks.load(); return (m.attention || []).map(noteAttention).some(Boolean); }], // and the queue and to-do changes missed while away
+    ["hello", (m) => { Tasks.refresh(); Todo.refresh(); KeyAsks.load(); LoginAsks.load(); return (m.attention || []).map(noteAttention).some(Boolean); }], // and the queue and to-do changes missed while away
     ["tasks-changed", () => { Tasks.refresh(); }],
     ["todos-changed", () => { Todo.refresh(); }],
     ["key-asks-changed", () => { KeyAsks.load(); }],
+    ["login-asks-changed", () => { LoginAsks.load(); }],
     ["attention", noteAttention],
     ["sessions-changed", reloadSoon], ["workspace-added", reloadSoon], ["workspace-removed", reloadSoon],
     ["workspace-status", reloadSoon], ["workspace-git", reloadSoon],

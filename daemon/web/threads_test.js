@@ -3068,6 +3068,93 @@ test("an ask for a key is a card in its own session's conversation, marks its ro
   assert.ok(!waits(k.row("app")));
 });
 
+// --- saved site logins that wait for a person ---
+
+const loginAsk = (over) => ({ id: 4, kind: "login", sessionId: "lead1", workspaceId: "ws1", project: "app", who: "app", name: "tree", site: "tree.example.com", address: "https://tree.example.com/home", why: "to read <b>the tree</b>", createdAt: 1, endsAt: 3600001, ...over });
+// loginPage is the page over a daemon with these login cards; state is
+// what it answers. says maps a word to the daemon's refusal of it.
+async function loginPage(asks, opts = {}) {
+  const state = { asks, cannot: "", origin: D, sent: [], says: {}, ...opts.state };
+  const p = await boot({
+    sessions: [{ ...lead, attention: "idle" }, { ...lead, attention: "idle", paneId: "pane2", id: "t2", kind: "coworker", title: "Other", createdAt: 2 }], search: "?s=lead1",
+    routes: [
+      [/^GET \/v1\/login-asks$/, () => { if (state.down) throw new Error("gone"); return { asks: state.asks, cannot: state.cannot, origin: state.origin }; }],
+      [/^POST \/v1\/login-asks\/\d+$/, (body) => {
+        state.sent.push(body.do);
+        if (state.says[body.do]) return { fail: 409, error: state.says[body.do] };
+        if (body.do === "open") return { state: "open", message: "The site is open on the server's screen, in the window LOGIN tree-1a2b. Log in there, then press Done." };
+        state.asks = [];
+        return { state: body.do === "no" ? "denied" : "allowed", message: "Signed in." };
+      }],
+    ],
+    globals: { location: { search: "?s=lead1", protocol: "https:", host: "d", href: "", origin: opts.here || D } },
+  });
+  const changed = async () => { p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "login-asks-changed" }) }); await p.settle(); };
+  const row = (name) => p.$("tree").querySelectorAll(".row").find((r) => r.textContent.includes(name));
+  const tab = (id) => p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === id);
+  const labels = () => p.$("login-asks").querySelectorAll("button").map((b) => b.textContent);
+  return { p, state, changed, row, tab, labels, box: p.$("login-asks"), card: () => p.$("login-asks").querySelector(".login-ask") };
+}
+
+test("a login that needs a person is a card in its session's conversation: Open leaves it, Done that is not true says why, Done ends it", async () => {
+  const k = await loginPage([]);
+  assert.equal(k.card(), null);
+  k.state.asks = [loginAsk()];
+  await k.changed();
+  const text = k.card().textContent;
+  for (const want of ["app needs a login for tree.example.com", "tree: https://tree.example.com/home", "to read <b>the tree</b>", "Press Open"]) assert.ok(text.includes(want), want);
+  assert.deepEqual(k.labels(), ["Open", "Done", "No"]);
+  assert.ok(waits(k.row("app")) && waits(k.tab("lead1")) && !waits(k.tab("t2")));
+  assert.equal(k.p.$("state").textContent, "Needs you");
+  assert.equal(k.p.$("key-asks").querySelector(".ask"), null, "not among the keys' cards");
+  k.tab("t2").click();
+  await k.p.settle();
+  assert.equal(k.card(), null, "not in another conversation");
+  k.tab("lead1").click();
+  await k.p.settle();
+  press(k.box, "Open");
+  await k.p.settle();
+  assert.match(k.card().querySelector(".login-ask-said").textContent, /LOGIN tree-1a2b/);
+  assert.deepEqual(k.labels(), ["Open", "Done", "No"], "the card stays for Done");
+  k.state.says.done = "the site still says nobody is signed in. Log in on the server's screen (Open), then press Done again";
+  press(k.box, "Done");
+  await k.p.settle();
+  assert.match(k.card().querySelector(".ask-error").textContent, /still says nobody is signed in/);
+  assert.equal(k.card().querySelector(".ask-label").textContent, "Needs you", "still open: the person can try again");
+  assert.ok(waits(k.row("app")));
+  k.state.says = {};
+  press(k.box, "Done");
+  await k.p.settle();
+  assert.deepEqual(k.state.sent, ["open", "done", "done"]);
+  assert.equal(k.card(), null);
+  assert.ok(!waits(k.row("app")));
+});
+
+test("a login marked Ask me first is allowed or denied on its card, and a page that cannot answer has no buttons", async () => {
+  const k = await loginPage([loginAsk({ kind: "use", who: "app-task-7" })]);
+  assert.match(k.card().textContent, /app-task-7 \(app\) wants to use the login tree/);
+  assert.deepEqual(k.labels(), ["Allow", "No"]);
+  press(k.box, "No");
+  await k.p.settle();
+  assert.deepEqual(k.state.sent, ["no"]);
+  assert.equal(k.card(), null);
+  // In a browser on the server itself the daemon takes no answer.
+  const here = await loginPage([loginAsk()], { state: { cannot: "this-machine" } });
+  assert.deepEqual(here.labels(), []);
+  assert.match(here.card().textContent, /open ccmux on another device/);
+  // At another address than the daemon's own, the card links to the right one.
+  const dev = await loginPage([loginAsk()], { here: "https://dev.example.invalid" });
+  assert.deepEqual(dev.labels(), []);
+  assert.equal(dev.card().querySelector("a").href, D + "/threads.html?s=lead1");
+  // A read that fails says so and keeps what was there.
+  k.state.asks = [loginAsk()];
+  await k.changed();
+  k.state.down = true;
+  await k.changed();
+  assert.ok(k.card(), "the card is kept");
+  assert.match(k.p.$("error-bar").textContent, /waits for a login could not be read/);
+});
+
 test("an answer that came too late stays on screen with why until it is dismissed, in the conversation and in Settings", async () => {
   const k = await askPage([keyAsk(), keyAsk({ id: 8, command: "./other" })]);
   // As the daemon does: the ask is no longer open, and the answer is refused.

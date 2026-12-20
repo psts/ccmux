@@ -17,11 +17,12 @@
   // ended, unknown (the daemon could not say; never guessed), or stuck
   // (asleep because the daemon gave up starting it: store/stuck.go; its
   // note says why, and it tries again by itself while it has work). An open
-  // ask for a key (threadkeyasks.js) is waiting whatever else it does: its
-  // command stands still until a person answers.
+  // ask for a key (threadkeyasks.js) or card of a saved login
+  // (threadloginasks.js) is waiting whatever else it does: it stands still
+  // until a person answers.
   function stateOf(session) {
     if (!session) return "asleep";
-    if (session.keyAsk && session.state !== "done") return "waiting";
+    if ((session.keyAsk || session.loginAsk) && session.state !== "done") return "waiting";
     if (session.state === "asleep" && session.stuck) return "stuck";
     const where = { done: "ended", asleep: "asleep", unknown: "unknown" }[session.state];
     if (where) return where;
