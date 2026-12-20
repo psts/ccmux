@@ -44,6 +44,7 @@ type SessionRunner interface {
 	SetEffort(ctx context.Context, level string) error
 	StopTask(ctx context.Context, taskID string) error
 	RunShell(ctx context.Context, command string) (runner.ShellResult, error)
+	SetLogins(ctx context.Context, list []runner.LoginServer) (runner.LoginsSet, error)
 }
 
 // RunnerDoors is how the thread page's routes reach a session beyond its

@@ -100,6 +100,30 @@ var paneOwn = map[string]bool{
 	"POST notices":    true,
 	"POST page":       true,
 	"POST keys":       true, // the keys the pane's session may use, values included: the handler checks the token again
+	// The saved logins the pane's session may use (logins_pane.go): it
+	// lists them, takes one and gives it back. Taking one changes the
+	// session itself and nothing else: its own runner adds an MCP server
+	// whose address is this daemon's door for that login, built by the
+	// runner from its own pane, never an address the caller names. No
+	// answer holds a password or chrome-pool's key. The handler checks the
+	// token again.
+	"POST logins": true,
+}
+
+// loginDoorOpen reports whether a route under /v1/panes/{id}/ is the MCP
+// door of a saved login (logins_door.go): logins/<login id>/mcp, with the
+// methods an MCP client uses. A session's browser calls go through it, on
+// the pane's own token, which the gate checks like the routes above. It
+// starts and prompts nothing: it passes calls on to a browser the session
+// already holds, and the handler judges on every request whether it still
+// does.
+func loginDoorOpen(method, tail string) bool {
+	rest, ok := strings.CutPrefix(tail, "logins/")
+	if !ok || !doorMethods[method] {
+		return false
+	}
+	id, end, ok := strings.Cut(rest, "/")
+	return ok && end == "mcp" && id != "" && !strings.Contains(id, "/")
 }
 
 // keyParam is the query field a link carries the API token in, and
@@ -259,7 +283,7 @@ func (s *Server) paneRouteOpen(r *http.Request, clean string) bool {
 	if paneOpen[route] {
 		return true
 	}
-	return paneOwn[route] && s.peersSvc != nil && s.peersSvc.AuthorizePane(pane, bearerToken(r))
+	return (paneOwn[route] || loginDoorOpen(r.Method, tail)) && s.peersSvc != nil && s.peersSvc.AuthorizePane(pane, bearerToken(r))
 }
 
 // takeKeyLink handles the link a browser on this machine is given: a page

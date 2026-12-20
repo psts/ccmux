@@ -189,6 +189,22 @@ func (p *fakeProc) SetEffort(_ context.Context, level string) error {
 	return nil
 }
 
+// SetLogins keeps what the daemon told the runner its logins are: the
+// names, in the order they came.
+func (p *fakeProc) SetLogins(_ context.Context, list []runner.LoginServer) (runner.LoginsSet, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		return runner.LoginsSet{}, errors.New("connection refused")
+	}
+	names := make([]string, 0, len(list))
+	for _, l := range list {
+		names = append(names, l.Name+"="+l.ID)
+	}
+	p.did = append(p.did, "logins "+strings.Join(names, ","))
+	return runner.LoginsSet{}, nil
+}
+
 func (p *fakeProc) StopTask(_ context.Context, id string) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()

@@ -39,6 +39,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/hub"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/llmproxy"
+	"ccmux.dev/ccmuxd/internal/logins"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/passkeys"
 	"ccmux.dev/ccmuxd/internal/peers"
@@ -244,6 +245,11 @@ func runDaemon() {
 	apiSrv.SetSchedules(st, 6*time.Hour)
 	apiSrv.SetTasks(st)
 	apiSrv.SetKeys(st)
+	// Saved site logins: chrome-pool's key is a file of the daemon's own
+	// config folder, which the walls hide. No file: logins are off and say
+	// why. A scratch daemon has its own folder, so it has none.
+	apiSrv.SetLogins(st, &logins.Pool{KeyFile: filepath.Join(configDir(), "chrome-pool.key")})
+	apiSrv.StartLoginChecks(ctx)
 	// Each repo's "owns" line for the bus: Haiku's summary of its
 	// CLAUDE.md and README, on the subscription accounts.
 	apiSrv.SetOwns(repoowns.New(st, llmSvc.Complete), st)

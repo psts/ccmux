@@ -39,7 +39,7 @@ const PoolURL = "http://127.0.0.1:8930"
 const (
 	statusWithin  = 60 * time.Second
 	reloginWithin = 90 * time.Second
-	openWithin    = 30 * time.Second
+	openWithin    = 60 * time.Second // a cold door may take 30 s to start, then the page loads
 	plainWithin   = 15 * time.Second
 )
 

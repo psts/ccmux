@@ -99,6 +99,9 @@ type Server struct {
 	// keys are the API keys sessions may use (keys.go); nil answers 503 on
 	// their routes, and sessions are told of none.
 	keys *keyring
+	// logins are the saved site logins sessions may use (logins.go); nil
+	// answers 503 on their routes, and sessions are told of none.
+	logins *loginDesk
 	// passkeys is what a person unlocks Copy and Show on the Keys page with
 	// (passkeys.go); nil answers 503 on its routes.
 	passkeys *passkeys.Desk
@@ -493,6 +496,7 @@ func (s *Server) Handler() http.Handler {
 	s.repoDocRoutes(mux)
 	s.keyRoutes(mux)
 	s.passkeyRoutes(mux)
+	s.loginRoutes(mux)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-signal", s.agentSignal)
 	mux.HandleFunc("POST /v1/panes/{id}/agent-ask", s.agentAsk)
 	mux.HandleFunc("POST /v1/panes/{id}/notices", s.paneNotices)
