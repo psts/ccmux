@@ -134,8 +134,12 @@ func (p *fakePool) relogin(w http.ResponseWriter, id, body string) {
 	p.status(w, id)
 }
 
+// tabItForgot is an MCP session the fake chrome-pool does not know.
+const tabItForgot = "tab-it-forgot"
+
 // door is a login's MCP server: it says what it was sent, gives a new
-// caller a session, and streams events to a GET.
+// caller a session, refuses a session it does not know, and streams events
+// to a GET.
 func (p *fakePool) door(w http.ResponseWriter, r *http.Request, body string) {
 	p.mu.Lock()
 	p.doorSaw = append(p.doorSaw, r.Header.Clone())
@@ -154,8 +158,12 @@ func (p *fakePool) door(w http.ResponseWriter, r *http.Request, body string) {
 		}
 		return
 	}
-	if r.Header.Get(logins.SessionHeader) == "" {
+	switch r.Header.Get(logins.SessionHeader) {
+	case "":
 		w.Header().Set(logins.SessionHeader, "tab-of-"+r.Header.Get("X-Ccmux-Client"))
+	case tabItForgot:
+		http.Error(w, `{"error":"no such session"}`, http.StatusNotFound)
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	fmt.Fprintf(w, `{"echo":%q}`, body)

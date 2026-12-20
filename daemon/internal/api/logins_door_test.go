@@ -51,6 +51,39 @@ func TestLoginDoor_PassesACallOnWithTheKeyAndTheMCPHeaders(t *testing.T) {
 	}
 }
 
+// A daemon that restarted has forgotten its sessions' tabs, and chrome-pool
+// names a session only when it makes it. So a call that comes with a tab's
+// id, and is taken, is that session's tab too, and is closed when the login
+// is given back. A tab chrome-pool refused is not one, and another
+// session's tab stays open.
+func TestLoginDoor_ATabFromBeforeARestartIsClosedToo(t *testing.T) {
+	k := newLoginsRig(t)
+	_, window, _ := k.levels()
+	id := k.addLogin(window, site("tree"))
+	k.signedIn(id, true)
+	for _, pane := range []string{"p-main", "p-build"} {
+		if got := k.use(pane, "tree"); got != "ready" {
+			t.Fatalf("%s: %s", pane, got)
+		}
+	}
+	if rec := k.door("POST", "p-main", id, `{}`, "Mcp-Session-Id", "tab-from-before"); rec.Code != 200 || rec.Header().Get("Mcp-Session-Id") != "" {
+		t.Fatalf("a call with a tab of before: %d %v", rec.Code, rec.Header())
+	}
+	if rec := k.door("POST", "p-main", id, `{}`, "Mcp-Session-Id", tabItForgot); rec.Code != 404 {
+		t.Fatalf("a tab chrome-pool does not know: %d", rec.Code)
+	}
+	if rec := k.door("POST", "p-build", id, `{}`, "Mcp-Session-Id", "tab-of-the-builder"); rec.Code != 200 {
+		t.Fatalf("the other session's call: %d", rec.Code)
+	}
+	k.tool("p-main", `{"action":"release","name":"tree"}`)
+	if got := fmt.Sprint(k.pool.did("DELETE")); got != "[DELETE /login/"+id+"/mcp]" {
+		t.Fatalf("what was closed: %s", got)
+	}
+	if got := k.pool.doorSaw[len(k.pool.doorSaw)-1].Get("Mcp-Session-Id"); got != "tab-from-before" {
+		t.Errorf("the tab that was closed: %q", got)
+	}
+}
+
 // Every call is judged again: a login that was given back, replaced by a
 // closer one, or deleted is refused from the next call on, and its tab is
 // closed. Another session's hold is not touched.

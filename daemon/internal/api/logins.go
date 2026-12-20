@@ -223,7 +223,7 @@ func (s *Server) deleteLogin(r *http.Request, c keyCall) (int, any, error) {
 	s.logins.leave(l.ID, true)
 	defer s.logins.leave(l.ID, false) // kept, or gone with its row
 	if err := s.logins.pool.Delete(r.Context(), l.ID); errors.As(err, &off) {
-		door = off.Why + " So its browser profile, if chrome-pool had one, was not removed."
+		door = off.Why + ". So its browser profile, if chrome-pool had one, was not removed."
 	} else if err != nil {
 		return 0, nil, &keys.Problem{Kind: keys.Conflict, Msg: "chrome-pool could not remove the login's browser, so the login was kept: " + err.Error()}
 	}

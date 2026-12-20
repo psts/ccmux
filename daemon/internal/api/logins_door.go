@@ -62,11 +62,26 @@ func (s *Server) loginDoor(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		s.logins.forgetTab(owner, r.Header.Get(logins.SessionHeader))
 	} else {
-		s.logins.sawTab(owner, res.Header.Get(logins.SessionHeader))
+		s.logins.sawTab(owner, tabOf(r, res))
 	}
 	logins.AnswerHeaders(w.Header(), res.Header)
 	w.WriteHeader(res.StatusCode)
 	stream(w, res.Body)
+}
+
+// tabOf is the MCP session of a call chrome-pool took: the one its answer
+// names (a new one), else the one the call came with. The second is how a
+// daemon that restarted learns again which tabs its sessions have, since
+// chrome-pool names a session only when it makes it. A call it refused
+// tells nothing: the session it named may not be there.
+func tabOf(r *http.Request, res *http.Response) string {
+	if made := res.Header.Get(logins.SessionHeader); made != "" {
+		return made
+	}
+	if res.StatusCode >= http.StatusBadRequest {
+		return ""
+	}
+	return r.Header.Get(logins.SessionHeader)
 }
 
 // doorLogin is the login a pane's session may reach through its door, or
