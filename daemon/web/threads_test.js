@@ -2124,6 +2124,183 @@ test("the Settings window has a Keys tab for the ones everywhere, and a group it
   assert.deepEqual(p.$("keys-sheet").querySelectorAll(".keys-tabs .seg-opt").map((b) => b.textContent), ["ChartLabs (1)", "Everywhere (1)"]);
 });
 
+// --- saved site logins, the page beside the keys ---
+
+// loginRoutes answer as the daemon does over a list of logins, beside the
+// keys of twoKeys and one key everywhere. A case puts its own before them.
+function loginRoutes(list, sent, over = {}) {
+  const scopes = [{ scope: "repo", scopeId: "/p/app" }, { scope: "window", scopeId: "w1" }, { scope: "global", scopeId: "" }];
+  const keys = [...twoKeys(), { id: 3, scope: "global", name: "ALL_PASS", note: "", lastUsedAt: 0 }, { id: 4, scope: "repo", name: "REPO_PASS", note: "", lastUsedAt: 0 }];
+  const note = (method, answer = {}) => (body) => { sent.push([method, body]); return answer; };
+  return [
+    [/^GET \/v1\/workspaces\/ws1\/logins$/, () => ({ scopes, logins: list, off: over.off || "" })],
+    [/^GET \/v1\/windows\/w1\/logins$/, () => ({ scopes: scopes.slice(1), logins: list.filter((l) => l.scope !== "repo"), off: "" })],
+    [/^GET \/v1\/logins$/, () => ({ scopes: scopes.slice(2), logins: list.filter((l) => l.scope === "global"), off: "" })],
+    [/^GET \/v1\/workspaces\/ws1\/logins\/uses$/, () => ({ uses: [{ id: 1, scope: "repo", at: Date.now() - 120000, name: "heritage", action: "opened", who: "pat", note: "from the Logins page" }] })],
+    [/^POST \/v1\/logins\/[^/]+\/check$/, note("CHECK", { login: { state: "signed_out" } })],
+    [/^POST \/v1\/logins\/[^/]+\/open$/, note("OPEN", { screen: "vnc://100.64.0.9:5902", said: "The site is open on the server's screen (vnc://100.64.0.9:5902), in the window LOGIN heritage-1. Log in there, then press Check now." })],
+    [/^POST .*\/logins$/, note("POST", { door: over.door || "" })], [/^PATCH \/v1\/logins\//, note("PATCH", { door: "" })], [/^DELETE \/v1\/logins\//, note("DELETE")],
+    ...keyRoutes(keys, []),
+  ];
+}
+const heritage = (over) => ({ id: "heritage-1", scope: "repo", name: "heritage", address: "https://www.myheritage.com/login",
+  check: { url: "https://www.myheritage.com/login", signedInSelector: "#me" }, form: {}, username: "pat", passwordKey: "", ask: false,
+  state: "signed_in", lastingCookie: false, lastChecked: Date.now() - 60000, lastUsed: Date.now() - 120000, lastUsedBy: "app-s-1", ...over });
+
+// loginsOf opens a repo's Keys… and its Site logins page.
+async function loginsOf(list, sent, over) {
+  const p = await boot({ routes: [...(over && over.routes || []), ...loginRoutes(list, sent, over)] });
+  itemNamed(menuOf(p, "app"), "Keys…").click();
+  await p.settle();
+  const sheet = p.$("keys-sheet");
+  press(sheet, "Site logins");
+  await p.settle();
+  return { p, sheet };
+}
+const loginRows = (sheet) => sheet.querySelectorAll(".login-row").map((r) => r.querySelector(".key-text").children.map((c) => c.textContent));
+
+test("Site logins beside the keys: a tab per level, the state, won't last a restart, and who used it last", async () => {
+  const list = [heritage(), heritage({ id: "arkiv-1", name: "arkiv", address: "https://arkiv.example/", state: "unknown", lastChecked: 0, lastUsed: 0 }),
+    heritage({ id: "w-1", scope: "window", replacedBy: "repo", state: "signed_out", lastingCookie: true })];
+  const { p, sheet } = await loginsOf(list, []);
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "app · logins");
+  assert.equal(p.book.calls.filter((c) => /\/logins/.test(c.url)).length, 1, "the logins are read when their page is picked");
+  assert.deepEqual(sheet.querySelectorAll(".logins-levels .seg-opt").map((b) => b.textContent), ["app (2)", "ChartLabs (1)", "Everywhere (0)"]);
+  assert.deepEqual(loginRows(sheet), [
+    ["heritage", "https://www.myheritage.com/login", "Signed in · checked 1 min ago · won't last a restart", "Last used 2 min ago by app-s-1"],
+    ["arkiv", "https://arkiv.example/", "Unknown: not checked yet", "Never used"],
+  ]);
+  assert.equal(sheet.querySelectorAll(".login-in").length, 1, "only a signed-in login reads as signed in");
+  press(sheet, "ChartLabs (1)");
+  assert.deepEqual(loginRows(sheet), [["heritage", "https://www.myheritage.com/login", "Signed out · checked 1 min ago", "Not used here: app has its own."]]);
+  press(sheet, "Use log");
+  await p.settle();
+  assert.equal(sheet.querySelector(".key-use").textContent, "2 min agoheritage (app) opened on the server's screen by patfrom the Logins page");
+  press(sheet, "API keys");
+  await p.settle();
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "app · keys");
+  assert.deepEqual(sheet.querySelectorAll(".key-row .key-title").map((n) => n.textContent), ["STRIPE", "REPO_PASS"]);
+});
+
+test("Check now and Log in again ask the daemon, and Log in again says where the server's screen is", async () => {
+  const sent = [];
+  let let_go;
+  const slow = new Promise((r) => { let_go = r; });
+  const { p, sheet } = await loginsOf([heritage()], sent, { routes: [[/^POST \/v1\/logins\/heritage-1\/check$/, async () => { await slow; sent.push(["CHECK"]); return { login: { state: "unknown" } }; }]] });
+  press(sheet, "Check now");
+  await p.settle();
+  const busy = sheet.querySelectorAll(".login-row button").find((b) => b.textContent === "Checking…");
+  assert.ok(busy && busy.disabled, "the row says it is busy");
+  let_go();
+  await p.settle();
+  assert.equal(sheet.querySelector(".cap-note").textContent, "heritage: Unknown: not checked yet.", "an unknown answer is never signed in");
+  press(sheet, "Log in again");
+  await p.settle();
+  assert.deepEqual(sent.map((c) => c[0]), ["CHECK", "OPEN"]);
+  assert.match(sheet.querySelector(".cap-note").textContent, /^heritage: The site is open on the server's screen \(vnc:\/\/100\.64\.0\.9:5902\)/);
+});
+
+test("a login is added on its level, its password only a key's name from that level or a wider one, and Add a key opens Keys there", async () => {
+  const sent = [];
+  const { p, sheet } = await loginsOf([], sent, { door: "chrome-pool did not answer" });
+  press(sheet, "+ Add login");
+  const keyOptions = () => sheet.querySelector(".login-key").children.map((o) => o.value);
+  assert.deepEqual(keyOptions(), ["", "ALL_PASS", "REPO_PASS", "STRIPE"]);
+  const level = sheet.querySelector(".login-level");
+  level.value = "window";
+  level.onchange();
+  assert.deepEqual(keyOptions(), ["", "ALL_PASS", "STRIPE"], "a repo's key is not offered to a group's login");
+  const submit = async () => { await sheet.querySelector(".login-form").onsubmit({ preventDefault() {} }); await p.settle(); };
+  type(sheet, ".login-name", "heritage");
+  type(sheet, ".login-address", "https://www.myheritage.com/login");
+  await submit();
+  assert.match(sheet.querySelector(".login-form .cap-error").textContent, /shows that someone is signed in/);
+  type(sheet, ".login-signed-in", "#me");
+  const pick = sheet.querySelector(".login-key");
+  pick.value = "ALL_PASS";
+  pick.onchange();
+  await submit();
+  assert.match(sheet.querySelector(".login-form .cap-error").textContent, /needs the login form/);
+  for (const [cls, v] of [[".login-user-field", "#u"], [".login-pass-field", "#p"], [".login-button", "#go"]]) type(sheet, cls, v);
+  await submit();
+  assert.deepEqual(sent, [["POST", { name: "heritage", address: "https://www.myheritage.com/login", check: { url: "", signedInSelector: "#me" },
+    username: "", passwordKey: "ALL_PASS", form: { usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go" } }]]);
+  assert.equal(p.book.calls.filter((c) => c.method === "POST").at(-1).url, "/v1/windows/w1/logins");
+  assert.match(sheet.querySelector(".cap-note").textContent, /^heritage is saved\. .*chrome-pool was not told yet \(chrome-pool did not answer\)/);
+  press(sheet, "+ Add login");
+  sheet.querySelector(".login-level").value = "window";
+  sheet.querySelector(".login-level").onchange();
+  press(sheet, "Add a key…");
+  await p.settle();
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "app · keys");
+  assert.ok(sheet.querySelector(".key-form .key-name"), "the keys' form is open");
+  assert.equal(sheet.querySelector(".keys-tabs .seg-opt.on").textContent, "ChartLabs (1)", "on the login's level");
+});
+
+test("a keys list that could not be read says so in the password picker, and a kept key is not called gone", async () => {
+  const { sheet } = await loginsOf([heritage({ passwordKey: "MH_PASS", form: { usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go" } })], [],
+    { routes: [[/^GET \/v1\/workspaces\/ws1\/keys$/, () => { throw new Error("db gone"); }]] });
+  assert.equal(sheet.querySelector(".cap-error"), null, "the logins themselves were read");
+  press(sheet, "Edit");
+  assert.match(sheet.querySelector(".login-keys-error").textContent, /keys could not be read.*db gone/);
+  assert.deepEqual(sheet.querySelector(".login-key").children.map((o) => o.textContent), ["No key: a person logs in by hand", "MH_PASS"]);
+  assert.equal(sheet.querySelector(".login-key").value, "MH_PASS");
+});
+
+test("a key a login names that is not on its levels is said to be missing, once the keys were read", async () => {
+  const { sheet } = await loginsOf([heritage({ passwordKey: "GONE", form: { usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go" } })], []);
+  press(sheet, "Edit");
+  assert.equal(sheet.querySelector(".login-keys-error"), null);
+  assert.deepEqual(sheet.querySelector(".login-key").children.map((o) => o.value), ["", "ALL_PASS", "REPO_PASS", "STRIPE", "GONE"]);
+  assert.equal(sheet.querySelector(".login-key").children.at(-1).textContent, "GONE (no such key here)");
+});
+
+test("Edit sends only what changed, Delete wants a second press, and Ask me first is switched on the row", async () => {
+  const sent = [];
+  const { p, sheet } = await loginsOf([heritage({ passwordKey: "ALL_PASS", form: { usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go" } })], sent);
+  assert.equal(sheet.querySelectorAll("input").filter((i) => i.type === "password").length, 0, "no password is typed on this page");
+  const tick = sheet.querySelector(".login-ask-row");
+  tick.checked = true;
+  await tick.onchange();
+  await p.settle();
+  press(sheet, "Edit");
+  assert.equal(sheet.querySelector(".login-name"), null, "a name is not changed");
+  type(sheet, ".login-username", "sam");
+  await sheet.querySelector(".login-form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  press(sheet, "Edit");
+  press(sheet, "Delete");
+  assert.equal(sent.length, 2, "one press deletes nothing");
+  press(sheet, "Really delete? Its browser profile goes too.");
+  await p.settle();
+  assert.deepEqual(sent, [["PATCH", { ask: true }], ["PATCH", { username: "sam" }], ["DELETE", undefined]]);
+  assert.match(sheet.querySelector(".cap-note").textContent, /deleted, and its browser profile with it/);
+  press(sheet, "Edit");
+  p.doc.handlers.keydown({ key: "Escape", target: p.doc.body, preventDefault() {} });
+  assert.ok(!p.$("keys-overlay").classList.contains("hidden"), "Escape closes the form first");
+});
+
+test("logins that do not work here say why, a refusal stays on screen, and Settings > Keys has the ones everywhere", async () => {
+  const { p, sheet } = await loginsOf([], [], { off: "no key for chrome-pool", routes: [[/^POST \/v1\/workspaces\/ws1\/logins$/, () => { throw new Error("a login of that name is there already"); }]] });
+  assert.match(sheet.querySelector(".login-off").textContent, /do not work on this server yet: no key for chrome-pool/);
+  press(sheet, "+ Add login");
+  for (const [cls, v] of [[".login-name", "x"], [".login-address", "https://x.example"], [".login-signed-in", ".me"]]) type(sheet, cls, v);
+  await sheet.querySelector(".login-form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.equal(sheet.querySelector(".login-form .cap-error").textContent, "a login of that name is there already");
+  assert.equal(sheet.querySelector(".login-name").value, "x", "what was typed stays");
+  p.doc.handlers.keydown({ key: "Escape", target: p.doc.body, preventDefault() {} });
+  p.doc.handlers.keydown({ key: "Escape", target: p.doc.body, preventDefault() {} });
+  p.$("open-settings").click();
+  await p.settle();
+  const tab = p.doc.querySelector(".keys-tab");
+  press(tab, "Site logins");
+  await p.settle();
+  assert.ok(p.book.calls.some((c) => c.method === "GET" && c.url === "/v1/logins"));
+  assert.equal(tab.querySelector(".logins-levels"), null, "one level needs no tabs");
+  assert.equal(tab.querySelector(".quiet").textContent, "No logins here yet.");
+});
+
 // --- Copy and Show, behind a passkey ---
 
 // keeper is the daemon's side of it: locked until a touch, like the real one

@@ -1,6 +1,7 @@
 // threadkeysctl.js: the Keys screens on the thread page: the dialog of a
 // repo or a group, from its right-click menu, and the Keys tab of the
-// Settings window for the ones everywhere. Both are the same panel: tabs
+// Settings window for the ones everywhere, each with the saved site logins
+// beside the keys (threadloginsctl.js). Both are the same panel: tabs
 // for the levels, a row per key, a form to add or change one, and the use
 // log. What things mean is threadkeys.js. A value goes from the form to the
 // daemon; Copy and Show (threadkeysvalue.js) get one back after a passkey.
@@ -276,7 +277,60 @@
       return add(el("label", "key-field"), el("span", "", "Who can use it"), pick);
     }
 
-    return { open, close, cancel, typing: () => !!st.form, forget: () => { if (values.forget()) redraw(); } };
+    // addAt opens the form for a new key on a level, from the Logins page's
+    // "Add a key…" (open has read the levels by then).
+    function addAt(scope) {
+      if (st.levels.some((l) => l.scope === scope)) st.tab = scope;
+      edit(null);
+    }
+
+    return { open, close, cancel, addAt, typing: () => !!st.form, forget: () => { if (values.forget()) redraw(); } };
+  }
+
+  // pages is one place (the dialog, the Settings tab) with its two pages:
+  // the keys, and the saved site logins beside them (threadloginsctl.js),
+  // with a switch above. Only the page on show is open, so a redraw of the
+  // other one never draws over it. named(page) is told the page shown.
+  function pages(d, outer, named) {
+    const at = { inner: null, bar: null, page: "keys", target: null };
+    const keys = panel(d, () => at.inner);
+    const logins = window.ccmuxThreadLoginsCtl.panel({ call: d.call, passkeys: d.passkeys, addKey: (scope) => pick("keys", scope) }, () => at.inner,
+      { levels: (target, scopes) => K.levels(target, scopes, d.windowName), keysPath: K.basePath });
+    const now = () => (at.page === "keys" ? keys : logins);
+
+    function drawBar() {
+      at.bar.textContent = "";
+      add(at.bar, segment([["keys", "API keys"], ["logins", "Site logins"]], at.page, (page) => pick(page), "keys-pages-seg"));
+    }
+
+    // pick shows a page; scope, from "Add a key…", opens the keys' form on
+    // that level.
+    function pick(page, scope) {
+      if (page === at.page && !scope) return undefined;
+      now().close();
+      at.page = page;
+      drawBar();
+      named(page);
+      const done = now().open(at.target);
+      return scope ? done.then(() => keys.addAt(scope)) : done;
+    }
+
+    function open(target) {
+      const root = outer();
+      root.textContent = "";
+      Object.assign(at, { target, page: "keys", bar: el("div", "keys-pages"), inner: el("div", "keys-page") });
+      add(root, at.bar, at.inner);
+      drawBar();
+      named("keys");
+      return keys.open(target);
+    }
+    function close() {
+      if (!at.inner) return;
+      keys.close();
+      logins.close();
+      at.target = null;
+    }
+    return { open, close, cancel: () => now().cancel(), typing: () => now().typing(), forget: () => keys.forget() };
   }
 
   // create wires both screens to the page: d.call is its fetch,
@@ -285,14 +339,16 @@
   // key (threadkeyasksctl.js), d.overlay() and d.sheet() the dialog's
   // elements, and d.settings the Settings window, which gets the Keys tab.
   function create(d) {
-    let body = null;
-    const dialog = panel(d, () => body);
+    let body = null, title = null;
+    const dialog = pages(d, () => body, (page) => { if (title) title.textContent = `${title.dataset.name} · ${page === "keys" ? "keys" : "logins"}`; });
 
     function open(target) {
       const sheet = d.sheet();
       sheet.textContent = "";
       body = el("div", "sheet-body keys-body");
-      add(sheet, add(el("div", "sheet-head"), el("h2", "sheet-title", `${target.name} · keys`), button("✕", "sheet-close", close, "Close")), body);
+      title = el("h2", "sheet-title", `${target.name} · keys`);
+      title.dataset.name = target.name;
+      add(sheet, add(el("div", "sheet-head"), title, button("✕", "sheet-close", close, "Close")), body);
       d.overlay().classList.remove("hidden");
       return dialog.open(target);
     }
@@ -305,7 +361,7 @@
 
     const tab = d.settings.addTab({ page: "keys", label: "Keys", opened: () => everywhere.open({ kind: "all" }), closed: () => everywhere.close() });
     tab.classList.add("keys-tab");
-    const everywhere = panel(d, () => tab);
+    const everywhere = pages(d, () => tab, () => {});
 
     // Role agents have no keys of their own: they use their group's and the
     // ones everywhere. The group with no id is the repos in none.

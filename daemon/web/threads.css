@@ -795,6 +795,23 @@ a:hover { color: var(--blue-d); }
 .key-ask-off { overflow-wrap: anywhere; }
 .key-ask-open { font-size: 12.5px; color: var(--blue); }
 /* Passkeys (threadpasskeysctl.js): the unlocked chip, the person's devices and the dialog. */
+/* The two pages of the Keys dialog: the keys, and the saved site logins
+   beside them (threadloginsctl.js, threadloginsform.js). */
+.keys-page { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.keys-pages-seg .seg-opt { min-height: 32px; padding: 4px 14px; font-size: 13px; }
+.logins-levels { max-width: 100%; }
+.logins-levels .seg-opt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.login-state.login-in { color: var(--green); font-weight: 600; }
+.login-state.login-out { color: var(--red); font-weight: 600; }
+.login-warn { color: var(--amber); font-weight: 600; }
+.login-ask { grid-column: 1 / -1; }
+.login-help { font-size: 12px; font-weight: 400; color: var(--muted); }
+.login-key-line { display: flex; gap: 8px; align-items: center; }
+.login-key-line .nr-select { flex: 1; min-width: 0; }
+.login-key-line .plain.small { margin-top: 0; white-space: nowrap; }
+.login-part { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
+.login-part legend { padding: 0 4px; font-size: 12.5px; font-weight: 600; }
+.login-part > .login-help { margin: 0; }
 .pk-chip { border: 0; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--green); background: var(--green-bg); font-variant-numeric: tabular-nums; }
 .pk-off a { overflow-wrap: anywhere; }
 .pk-block { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
@@ -811,7 +828,9 @@ a:hover { color: var(--blue-d); }
   .key-ask .key-ask-open { flex-basis: 100%; padding: 6px 0; text-align: center; }
   .key-tick { min-height: 40px; }
   .key-field .nr-input, .key-field .nr-select { height: 42px; font-size: 16px; } /* 16px: iOS zooms into a smaller one */
-  .key-row .plain.small, .key-acts button, .keys-tools button, .keys-tabs .seg-opt { min-height: 40px; }
+  .key-row .plain.small, .key-acts button, .keys-tools button, .keys-tabs .seg-opt, .logins-levels .seg-opt, .keys-pages-seg .seg-opt { min-height: 40px; }
+  .login-key-line { flex-wrap: wrap; }
+  .login-key-line .nr-select { flex-basis: 100%; }
   .key-use { grid-template-columns: minmax(0, 1fr); }
 }
 

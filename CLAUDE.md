@@ -547,8 +547,19 @@ closest of a name wins**. A session says `login use NAME` (the peers shim's
 in a tab of its own. It never holds the site's password or chrome-pool's
 key. Rules: `internal/logins`; rows: `store/logins.go`, `store/loginasks.go`;
 routes: `api/logins*.go`, `api/loginasks.go`; the tool: `cmd/ccmux-peers/login.go`;
-runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`. The
-Logins page is not built yet: people manage logins over the routes.
+runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
+
+- **The Logins page** (task #359) is "Site logins" beside "API keys" in the
+  Keys dialog (a repo's and a group's "Keys…") and in Settings > Keys:
+  rules `web/threadlogins.js`, drawing `threadloginsctl.js` and
+  `threadloginsform.js`, the switch `pages()` in `threadkeysctl.js`. Only
+  the page on show is open, so a redraw of one never draws over the other;
+  logins are read when their page is picked. The password picker offers
+  key names of the login's level and wider (`logins.KeyLevels`); the
+  password is never typed there. "Log in again" is `POST
+  /v1/logins/{id}/open`, which answers `screen` (the VNC address, from
+  chrome-pool's open answer; "" when chrome-pool does not say) and `said`.
+  `-chrome-pool-url` points a test daemon at a fake chrome-pool.
 
 - **chrome-pool is on 127.0.0.1:8930**, called with ccmux's own key from
   `<config>/chrome-pool.key` (0600, in the daemon's config folder, which the
