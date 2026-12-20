@@ -193,8 +193,14 @@ func (p *Pool) call(ctx context.Context, within time.Duration, method, path stri
 	if res.StatusCode < 200 || res.StatusCode > 299 {
 		return poolSaid(res, hide)
 	}
+	return readAnswer(res, out)
+}
+
+// readAnswer reads a 2xx answer into out when that is not nil. A 204 has
+// no body: out keeps its zero parts.
+func readAnswer(res *http.Response, out any) error {
 	if out == nil || res.StatusCode == http.StatusNoContent {
-		return nil // a 204 has no body: out keeps its zero parts
+		return nil
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(out); err != nil {
 		return &PoolError{Status: res.StatusCode, Msg: "chrome-pool's answer was not the JSON it promised"}
