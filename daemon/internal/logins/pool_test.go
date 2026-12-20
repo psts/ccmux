@@ -114,6 +114,14 @@ func TestEveryCallCarriesTheKeyAndNoOrigin(t *testing.T) {
 	if got, _ := json.Marshal(sent); string(got) != want {
 		t.Errorf("what PUT sent:\n%s\nwant\n%s", got, want)
 	}
+	// A login with no form sends none: chrome-pool refuses half of one, and
+	// the page it checks is the site's own when none is named.
+	if err := p.Put(ctx, store.Login{ID: "plain-1a2b", Address: "https://www.example.com/", Check: store.LoginCheck{SignedInSelector: ".avatar"}}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := f.calls[len(f.calls)-1].Body, `{"address":"https://www.example.com/","check":{"url":"https://www.example.com/","signed_in_selector":".avatar"}}`; strings.TrimSpace(got) != want {
+		t.Errorf("what PUT sent for a login with no form:\n%s\nwant\n%s", got, want)
+	}
 	st, err := p.Status(ctx, l.ID)
 	if err != nil || !st.SignedIn() || !st.LastingCookie || st.CheckedAt != 1700000000000 {
 		t.Errorf("status: %+v, %v", st, err)
@@ -139,7 +147,7 @@ func TestEveryCallCarriesTheKeyAndNoOrigin(t *testing.T) {
 			t.Errorf("%s %s: wrong key or an Origin: %v", c.Method, c.Path, c.Header)
 		}
 	}
-	if got := strings.Join(routes, ", "); got != "PUT /login/heritage-1a2b, GET /login/heritage-1a2b/status, POST /login/heritage-1a2b/open, GET /login, DELETE /login/heritage-1a2b" {
+	if got := strings.Join(routes, ", "); got != "PUT /login/heritage-1a2b, PUT /login/plain-1a2b, GET /login/heritage-1a2b/status, POST /login/heritage-1a2b/open, GET /login, DELETE /login/heritage-1a2b" {
 		t.Errorf("the routes: %s", got)
 	}
 }

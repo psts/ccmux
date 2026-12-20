@@ -117,6 +117,7 @@ func TestWhatALoginMayHold(t *testing.T) {
 		"nothing to tell by":      {Name: "a", Address: "https://a.example"},
 		"a key that is no name":   {Name: "a", Address: "https://a.example", Check: check, Form: form, PasswordKey: "not a name"},
 		"a key and no form":       {Name: "a", Address: "https://a.example", Check: check, PasswordKey: "SITE_PASSWORD"},
+		"half a form":             {Name: "a", Address: "https://a.example", Check: check, Form: store.LoginForm{PasswordSelector: "#p", SubmitSelector: "button"}},
 	} {
 		l.KeyScope = repoA[2]
 		if _, err := b.Add(l, "pat"); kindOf(err) != keys.Invalid {

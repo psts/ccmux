@@ -260,6 +260,7 @@ func (r *fakeRunner) handler() http.Handler {
 	mux.HandleFunc("POST /mode", r.action)
 	mux.HandleFunc("POST /task/{id}/stop", r.action)
 	mux.HandleFunc("POST /shell", r.action)
+	mux.HandleFunc("POST /logins", r.action)
 	mux.HandleFunc("POST /permission/{id}/reply", r.reply)
 	mux.HandleFunc("POST /question/{id}/reply", r.reply)
 	return mux

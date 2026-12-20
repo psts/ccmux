@@ -80,6 +80,8 @@ type Status struct {
 	State         string `json:"state"`
 	LastingCookie bool   `json:"lasting_cookie"`
 	CheckedAt     int64  `json:"checked_at"`
+	// Detail is why chrome-pool could not tell, in its words, when it says.
+	Detail string `json:"detail,omitempty"`
 }
 
 // SignedIn says whether someone is signed in. Unknown is not.
@@ -238,11 +240,15 @@ type poolLogin struct {
 		URL              string `json:"url"`
 		SignedInSelector string `json:"signed_in_selector"`
 	} `json:"check"`
-	Form struct {
-		UsernameSelector string `json:"username_selector"`
-		PasswordSelector string `json:"password_selector"`
-		SubmitSelector   string `json:"submit_selector"`
-	} `json:"form"`
+	// Form is left out for a login with no form: chrome-pool refuses one
+	// that is there in part.
+	Form *poolForm `json:"form,omitempty"`
+}
+
+type poolForm struct {
+	UsernameSelector string `json:"username_selector"`
+	PasswordSelector string `json:"password_selector"`
+	SubmitSelector   string `json:"submit_selector"`
 }
 
 func doorPath(id, rest string) string { return "/login/" + url.PathEscape(id) + rest }
@@ -255,7 +261,9 @@ func (p *Pool) Put(ctx context.Context, l store.Login) error {
 	if in.Check.URL == "" {
 		in.Check.URL = l.Address // the site's own page is where it shows
 	}
-	in.Form.UsernameSelector, in.Form.PasswordSelector, in.Form.SubmitSelector = l.Form.UsernameSelector, l.Form.PasswordSelector, l.Form.SubmitSelector
+	if l.Form != (store.LoginForm{}) {
+		in.Form = &poolForm{l.Form.UsernameSelector, l.Form.PasswordSelector, l.Form.SubmitSelector}
+	}
 	return p.call(ctx, plainWithin, http.MethodPut, doorPath(l.ID, ""), in, nil, "")
 }
 

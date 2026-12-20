@@ -66,6 +66,35 @@ func (c *Client) RunShell(ctx context.Context, command string) (ShellResult, err
 	return out, err
 }
 
+// LoginServer is a saved login a session holds: the runner adds an MCP
+// server login-<Name> for it, whose address is the daemon's own door for
+// the login ID (api/logins_door.go). The runner builds that address and its
+// header from its own pane and token, so neither is sent.
+type LoginServer struct {
+	Name string `json:"name"`
+	ID   string `json:"id"`
+}
+
+// LoginsSet is what the runner made of the logins it was handed: the
+// servers it added and removed, and why one did not connect.
+type LoginsSet struct {
+	Added   []string          `json:"added"`
+	Removed []string          `json:"removed"`
+	Errors  map[string]string `json:"errors"`
+}
+
+// SetLogins hands the runner every login its session holds now. Its
+// browser servers are changed in the running session, tools and all, with
+// no restart. A runner from before this route answers 404.
+func (c *Client) SetLogins(ctx context.Context, list []LoginServer) (LoginsSet, error) {
+	var out LoginsSet
+	if list == nil {
+		list = []LoginServer{}
+	}
+	err := c.post(ctx, c.http, "/logins", map[string]any{"logins": list}, &out)
+	return out, err
+}
+
 // action posts one page action; a 409 is the runner's "no" in its words.
 func (c *Client) action(ctx context.Context, path string, in any) error {
 	return c.post(ctx, c.http, path, in, nil)

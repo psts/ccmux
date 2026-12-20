@@ -67,3 +67,29 @@ func TestAShellCommandAnswersItsOutputAndAnOldRunnerSaysWhy(t *testing.T) {
 		t.Fatalf("an older runner is said as such: %v", err)
 	}
 }
+
+// The logins a session holds reach the runner as the whole list, an empty
+// one included, and what the runner made of them comes back.
+func TestTheSessionsLoginsReachTheRunnerAsTheWholeList(t *testing.T) {
+	r := newRig(t)
+	sess, _ := r.sup.Create(NewSession{Cwd: "/r/app"})
+	r.reconcile()
+	fr := r.run[sess.ID]
+	c := r.sup.Runner(sess.ID)
+	ctx := context.Background()
+	fr.actionOut = `{"added":["login-tree"],"removed":[],"errors":{"login-shop":"refused"}}`
+	got, err := c.SetLogins(ctx, []LoginServer{{Name: "tree", ID: "tree-1a2b"}, {Name: "shop", ID: "shop-3c4d"}})
+	if err != nil || !slices.Equal(got.Added, []string{"login-tree"}) || got.Errors["login-shop"] != "refused" {
+		t.Fatalf("what the runner made of them: %+v %v", got, err)
+	}
+	if _, err := c.SetLogins(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{`/logins {"logins":[{"name":"tree","id":"tree-1a2b"},{"name":"shop","id":"shop-3c4d"}]}`, `/logins {"logins":[]}`}; !slices.Equal(fr.actions, want) {
+		t.Fatalf("what the runner was sent: %q", fr.actions)
+	}
+	fr.actionCode, fr.actionSaid = http.StatusNotFound, "no such route"
+	if _, err := c.SetLogins(ctx, nil); err == nil {
+		t.Fatalf("an older runner took the logins")
+	}
+}

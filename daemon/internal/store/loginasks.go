@@ -144,6 +144,9 @@ func (s *SQLite) AnswerLoginAsk(id int64, state string, use LoginUse) (a LoginAs
 			return err
 		}
 		answered = true
+		if state == AskAllowed && a.Kind == LoginAskLogin {
+			use.Action = LoginDone // the yes of a card that asked a person to log in
+		}
 		return logLoginAsk(tx, a, use)
 	})
 	return a, answered, err

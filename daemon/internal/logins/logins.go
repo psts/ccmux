@@ -130,7 +130,18 @@ func tidy(l store.Login) (store.Login, error) {
 	if l.Check.SignedInSelector == "" {
 		return l, invalid("say what on the page shows that someone is signed in: without it ccmux can never tell, and a login it cannot tell of is never handed out")
 	}
+	if err := checkForm(l.Form); err != nil {
+		return l, err
+	}
 	return l, checkPassword(&l)
+}
+
+// checkForm takes a whole form or none: chrome-pool refuses a part of one.
+func checkForm(f store.LoginForm) error {
+	if f != (store.LoginForm{}) && (f.UsernameSelector == "" || f.PasswordSelector == "" || f.SubmitSelector == "") {
+		return invalid("a login form is all three: the user name's field, the password's field and the button. Give all of them, or none")
+	}
+	return nil
 }
 
 // checkPassword is the key a login names for its password: a key's name,
@@ -143,8 +154,8 @@ func checkPassword(l *store.Login) error {
 	if err := keys.CheckName(l.PasswordKey); err != nil {
 		return err
 	}
-	if l.Form.PasswordSelector == "" || l.Form.SubmitSelector == "" {
-		return invalid("a login with a password key needs the password's field and the form's button: without them nothing can type it")
+	if l.Form == (store.LoginForm{}) {
+		return invalid("a login with a password key needs its form: the user name's field, the password's field and the button. Without them nothing can type it")
 	}
 	return nil
 }

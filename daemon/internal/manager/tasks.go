@@ -21,6 +21,10 @@ func (m *Manager) TodosChanged() { m.events.publish(Event{Kind: "todos-changed"}
 // that such an ask was answered or ended (api/keyasks.go).
 func (m *Manager) KeyAsksChanged() { m.events.publish(Event{Kind: "key-asks-changed"}) }
 
+// LoginAsksChanged tells every lens that a session asks a person for a
+// saved login, or that such a card was answered or ended (api/loginasks.go).
+func (m *Manager) LoginAsksChanged() { m.events.publish(Event{Kind: "login-asks-changed"}) }
+
 // taskRunner is the createdBy stamp on a task worker's pane: the tmux pane
 // of a worker started before task #176, and the pane of a builder session
 // since (builders.go).
