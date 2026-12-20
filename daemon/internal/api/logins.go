@@ -14,6 +14,7 @@ package api
 //	PATCH  /v1/logins/{id}                  {address?, check?, form?, username?, passwordKey?, ask?} -> {login, door}
 //	DELETE /v1/logins/{id}                  -> {deleted, door}
 //	POST   /v1/logins/{id}/check            -> {login}: asks chrome-pool now whether it is signed in
+//	POST   /v1/logins/{id}/detect           -> {login}: inspects open page in chrome-pool and saves signed-in selector
 //	POST   /v1/logins/{id}/open             -> {screen, said}: shows the site's page on the server's screen, to log in again on
 //
 // off is why logins do not work on this daemon ("" when they do), and door
@@ -77,6 +78,7 @@ func (s *Server) loginRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/logins/{id}", s.loginRoute(nil, s.changeLogin))
 	mux.HandleFunc("DELETE /v1/logins/{id}", s.loginRoute(nil, s.deleteLogin))
 	mux.HandleFunc("POST /v1/logins/{id}/check", s.loginRoute(nil, s.checkLogin))
+	mux.HandleFunc("POST /v1/logins/{id}/detect", s.loginRoute(nil, s.detectLogin))
 	mux.HandleFunc("POST /v1/logins/{id}/open", s.loginRoute(nil, s.openLoginRoute))
 	mux.HandleFunc("POST /v1/panes/{id}/logins", s.paneLogins)
 	for method := range doorMethods {
@@ -129,6 +131,7 @@ type loginBody struct {
 	Form        *store.LoginForm
 	Username    *string
 	PasswordKey *string
+	Password    *store.Secret
 	Ask         *bool
 }
 
@@ -143,11 +146,33 @@ func (s *Server) addLogin(r *http.Request, c keyCall) (int, any, error) {
 	if err := readKeyBody(r, &in); err != nil {
 		return 0, nil, err
 	}
-	l, err := s.logins.book.Add(newLogin(c.scopes[0], in), c.who)
+	scope := c.scopes[0]
+	locked := s.notUnlocked(r)
+	inlinePass, keyName, err := s.prepareAddPassword(scope, in, locked)
 	if err != nil {
 		return 0, nil, err
 	}
-	return http.StatusCreated, map[string]any{"login": l, "door": s.sendLogin(r.Context(), l)}, nil
+	row := newLogin(scope, in)
+	if inlinePass {
+		row.PasswordKey = keyName
+	}
+	l, err := s.logins.book.Add(row, c.who)
+	if err != nil {
+		return 0, nil, err
+	}
+	if inlinePass {
+		if err := s.saveLoginPassword(scope, keyName, l.Name, *in.Password, c.who, locked); err != nil {
+			_, _ = s.logins.book.Delete(l.ID, c.who)
+			return 0, nil, err
+		}
+	}
+	door := s.sendLogin(r.Context(), l)
+	note := s.maybeDetectForm(r.Context(), l, c.who, &door)
+	out := map[string]any{"login": l, "door": door}
+	if note != "" {
+		out["detectNote"] = note
+	}
+	return http.StatusCreated, out, nil
 }
 
 // newLogin is a login out of what the page sent, on a level.
@@ -197,17 +222,23 @@ func (s *Server) changeLogin(r *http.Request, c keyCall) (int, any, error) {
 	if err := readKeyBody(r, &in); err != nil {
 		return 0, nil, err
 	}
-	locked := s.notUnlocked(r)
-	l, err := s.logins.book.Change(r.PathValue("id"), in.change(locked == nil), c.who)
-	var p *keys.Problem
-	if errors.As(err, &p) && p.Kind == keys.NeedsTouch {
-		return 0, nil, touchWanted(p, locked)
-	}
+	old, err := s.logins.book.Get(r.PathValue("id"))
 	if err != nil {
 		return 0, nil, err
 	}
-	s.loginAsksChanged() // the login's open cards ended with the change
-	return http.StatusOK, map[string]any{"login": l, "door": s.sendLogin(r.Context(), l)}, nil
+	locked := s.notUnlocked(r)
+	keyName, hasPass, err := s.prepareChangePassword(old, in, locked)
+	if err != nil {
+		return 0, nil, err
+	}
+	if hasPass && old.PasswordKey != keyName {
+		in.PasswordKey = &keyName
+	}
+	l, changedRow, err := s.applyLoginChange(old, in, hasPass, c.who, locked)
+	if err != nil {
+		return 0, nil, err
+	}
+	return s.finishChangeLogin(r.Context(), old, l, in, changedRow, hasPass, keyName, c.who, locked)
 }
 
 // deleteLogin removes a login here and its browser profile in chrome-pool.
@@ -264,11 +295,18 @@ func (d *loginDesk) isLeaving(id string) bool {
 }
 
 // checkLogin asks chrome-pool now whether a login is signed in, and keeps
-// the answer.
-func (s *Server) checkLogin(r *http.Request, _ keyCall) (int, any, error) {
+// the answer. When no signed-in selector is set yet, it runs auto-detection.
+func (s *Server) checkLogin(r *http.Request, c keyCall) (int, any, error) {
 	l, err := s.logins.book.Get(r.PathValue("id"))
 	if err != nil {
 		return 0, nil, err
+	}
+	if l.Check.SignedInSelector == "" {
+		updated, _, err := s.detectSignedIn(r.Context(), l, c.who, s.notUnlocked(r))
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, map[string]any{"login": updated}, nil
 	}
 	st, err := s.loginStatus(r.Context(), l)
 	if err != nil {
@@ -278,10 +316,10 @@ func (s *Server) checkLogin(r *http.Request, _ keyCall) (int, any, error) {
 	return http.StatusOK, map[string]any{"login": l}, nil
 }
 
-// openLoginRoute is a person's "Log in again": the site's page opens in the
-// login's browser on the server's screen, where they log in over VNC. The
-// answer says where that screen is (screen, "" when chrome-pool does not
-// say) and what to do.
+// openLoginRoute is a person's "Log in" / "Log in again": the site's page
+// opens in the login's browser on the server's screen, where they log in
+// over VNC. The answer says where that screen is (screen, "" when
+// chrome-pool does not say) and what to do.
 func (s *Server) openLoginRoute(r *http.Request, c keyCall) (int, any, error) {
 	l, err := s.logins.book.Get(r.PathValue("id"))
 	if err != nil {
@@ -291,7 +329,7 @@ func (s *Server) openLoginRoute(r *http.Request, c keyCall) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	said := openedText(l, o) + " Log in there, then press Check now."
+	said := openedText(l, o) + " Log in there, then press I've signed in."
 	return http.StatusOK, map[string]any{"screen": o.Screen, "said": said}, nil
 }
 

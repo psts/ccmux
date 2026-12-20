@@ -2138,8 +2138,9 @@ function loginRoutes(list, sent, over = {}) {
     [/^GET \/v1\/logins$/, () => ({ scopes: scopes.slice(2), logins: list.filter((l) => l.scope === "global"), off: "" })],
     [/^GET \/v1\/workspaces\/ws1\/logins\/uses$/, () => ({ uses: [{ id: 1, scope: "repo", at: Date.now() - 120000, name: "heritage", action: "opened", who: "pat", note: "from the Logins page" }] })],
     [/^POST \/v1\/logins\/[^/]+\/check$/, note("CHECK", { login: { state: "signed_out" } })],
-    [/^POST \/v1\/logins\/[^/]+\/open$/, note("OPEN", { screen: "vnc://100.64.0.9:5902", said: "The site is open on the server's screen (vnc://100.64.0.9:5902), in the window LOGIN heritage-1. Log in there, then press Check now." })],
-    [/^POST .*\/logins$/, note("POST", { door: over.door || "" })], [/^PATCH \/v1\/logins\//, note("PATCH", { door: "" })], [/^DELETE \/v1\/logins\//, note("DELETE")],
+    [/^POST \/v1\/logins\/[^/]+\/detect$/, note("DETECT", { login: { state: "signed_in", check: { url: "https://www.myheritage.com/home", signedInSelector: "#me" } } })],
+    [/^POST \/v1\/logins\/[^/]+\/open$/, note("OPEN", { screen: "vnc://100.64.0.9:5902", said: "The site is open on the server's screen (vnc://100.64.0.9:5902), in the window LOGIN heritage-1. Log in there, then press I've signed in." })],
+    [/^POST .*\/logins$/, note("POST", { door: over.door || "", detectNote: over.detectNote || "" })], [/^PATCH \/v1\/logins\//, note("PATCH", { door: "" })], [/^DELETE \/v1\/logins\//, note("DELETE")],
     ...keyRoutes(keys, []),
   ];
 }
@@ -2200,10 +2201,36 @@ test("Check now and Log in again ask the daemon, and Log in again says where the
   assert.match(sheet.querySelector(".cap-note").textContent, /^heritage: The site is open on the server's screen \(vnc:\/\/100\.64\.0\.9:5902\)/);
 });
 
-test("a login is added on its level, its password only a key's name from that level or a wider one, and Add a key opens Keys there", async () => {
+test("simple login saves with only name + URL + password, and Log in -> I've signed in calls /detect", async () => {
+  const sent = [];
+  const { p, sheet } = await loginsOf([heritage({ id: "fresh-1", name: "fresh", state: "unknown", lastChecked: 0, check: { url: "", signedInSelector: "" } })], sent, { detectNote: "This site uses a multi-step login form." });
+  assert.match(loginRows(sheet)[0][2], /Not set up yet: click Log in to sign in once/);
+  press(sheet, "Log in");
+  await p.settle();
+  assert.ok(sheet.querySelector(".login-signin-strip"), "sign-in strip appears after opening");
+  assert.equal(sheet.querySelector(".login-vnc-link").href, "vnc://100.64.0.9:5902");
+  press(sheet, "I've signed in");
+  await p.settle();
+  assert.deepEqual(sent.map((c) => c[0]), ["OPEN", "DETECT"]);
+  assert.equal(sheet.querySelector(".login-signin-strip"), null, "strip clears after detect succeeds");
+  assert.equal(sheet.querySelector(".cap-note").textContent, "fresh: Signed in.");
+  // Adding a new login needs only name + address (+ optional password), with Advanced collapsed.
+  press(sheet, "+ Add login");
+  assert.equal(sheet.querySelector(".login-advanced").open, false, "Advanced selectors are collapsed by default");
+  type(sheet, ".login-name", "simple");
+  type(sheet, ".login-address", "https://simple.example/login");
+  type(sheet, ".login-password", "my-pass-1");
+  await sheet.querySelector(".login-form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  assert.deepEqual(sent.at(-1), ["POST", { name: "simple", address: "https://simple.example/login", username: "", password: "my-pass-1" }]);
+  assert.match(sheet.querySelector(".cap-note").textContent, /multi-step login form/);
+});
+
+test("a login can pick an existing key from its level or wider, and Add a key opens Keys there", async () => {
   const sent = [];
   const { p, sheet } = await loginsOf([], sent, { door: "chrome-pool did not answer" });
   press(sheet, "+ Add login");
+  press(sheet, "Or pick an existing key…");
   const keyOptions = () => sheet.querySelector(".login-key").children.map((o) => o.value);
   assert.deepEqual(keyOptions(), ["", "ALL_PASS", "REPO_PASS", "STRIPE"]);
   const level = sheet.querySelector(".login-level");
@@ -2213,14 +2240,10 @@ test("a login is added on its level, its password only a key's name from that le
   const submit = async () => { await sheet.querySelector(".login-form").onsubmit({ preventDefault() {} }); await p.settle(); };
   type(sheet, ".login-name", "heritage");
   type(sheet, ".login-address", "https://www.myheritage.com/login");
-  await submit();
-  assert.match(sheet.querySelector(".login-form .cap-error").textContent, /shows that someone is signed in/);
   type(sheet, ".login-signed-in", "#me");
   const pick = sheet.querySelector(".login-key");
   pick.value = "ALL_PASS";
   pick.onchange();
-  await submit();
-  assert.match(sheet.querySelector(".login-form .cap-error").textContent, /needs the login form/);
   for (const [cls, v] of [[".login-user-field", "#u"], [".login-pass-field", "#p"], [".login-button", "#go"]]) type(sheet, cls, v);
   await submit();
   assert.deepEqual(sent, [["POST", { name: "heritage", address: "https://www.myheritage.com/login", check: { url: "", signedInSelector: "#me" },
@@ -2230,6 +2253,7 @@ test("a login is added on its level, its password only a key's name from that le
   press(sheet, "+ Add login");
   sheet.querySelector(".login-level").value = "window";
   sheet.querySelector(".login-level").onchange();
+  press(sheet, "Or pick an existing key…");
   press(sheet, "Add a key…");
   await p.settle();
   assert.equal(sheet.querySelector(".sheet-title").textContent, "app · keys");
@@ -2242,6 +2266,7 @@ test("a keys list that could not be read says so in the password picker, and a k
     { routes: [[/^GET \/v1\/workspaces\/ws1\/keys$/, () => { throw new Error("db gone"); }]] });
   assert.equal(sheet.querySelector(".cap-error"), null, "the logins themselves were read");
   press(sheet, "Edit");
+  press(sheet, "Or pick an existing key…");
   assert.match(sheet.querySelector(".login-keys-error").textContent, /keys could not be read.*db gone/);
   assert.deepEqual(sheet.querySelector(".login-key").children.map((o) => o.textContent), ["No key: a person logs in by hand", "MH_PASS"]);
   assert.equal(sheet.querySelector(".login-key").value, "MH_PASS");
@@ -2250,6 +2275,7 @@ test("a keys list that could not be read says so in the password picker, and a k
 test("a key a login names that is not on its levels is said to be missing, once the keys were read", async () => {
   const { sheet } = await loginsOf([heritage({ passwordKey: "GONE", form: { usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go" } })], []);
   press(sheet, "Edit");
+  press(sheet, "Or pick an existing key…");
   assert.equal(sheet.querySelector(".login-keys-error"), null);
   assert.deepEqual(sheet.querySelector(".login-key").children.map((o) => o.value), ["", "ALL_PASS", "REPO_PASS", "STRIPE", "GONE"]);
   assert.equal(sheet.querySelector(".login-key").children.at(-1).textContent, "GONE (no such key here)");
@@ -2258,13 +2284,13 @@ test("a key a login names that is not on its levels is said to be missing, once 
 test("Edit sends only what changed, Delete wants a second press, and Ask me first is switched on the row", async () => {
   const sent = [];
   const { p, sheet } = await loginsOf([heritage({ passwordKey: "ALL_PASS", form: { usernameSelector: "#u", passwordSelector: "#p", submitSelector: "#go" } })], sent);
-  assert.equal(sheet.querySelectorAll("input").filter((i) => i.type === "password").length, 0, "no password is typed on this page");
   const tick = sheet.querySelector(".login-ask-row");
   tick.checked = true;
   await tick.onchange();
   await p.settle();
   press(sheet, "Edit");
   assert.equal(sheet.querySelector(".login-name"), null, "a name is not changed");
+  assert.equal(sheet.querySelector(".login-password").type, "password", "inline password field is available on edit");
   type(sheet, ".login-username", "sam");
   await sheet.querySelector(".login-form").onsubmit({ preventDefault() {} });
   await p.settle();

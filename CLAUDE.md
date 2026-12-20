@@ -549,17 +549,35 @@ key. Rules: `internal/logins`; rows: `store/logins.go`, `store/loginasks.go`;
 routes: `api/logins*.go`, `api/loginasks.go`; the tool: `cmd/ccmux-peers/login.go`;
 runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
 
-- **The Logins page** (task #359) is "Site logins" beside "API keys" in the
-  Keys dialog (a repo's and a group's "Keys…") and in Settings > Keys:
+- **The Logins page** (tasks #359, #360) is "Site logins" beside "API keys"
+  in the Keys dialog (a repo's and a group's "Keys…") and in Settings > Keys:
   rules `web/threadlogins.js`, drawing `threadloginsctl.js` and
   `threadloginsform.js`, the switch `pages()` in `threadkeysctl.js`. Only
   the page on show is open, so a redraw of one never draws over the other;
-  logins are read when their page is picked. The password picker offers
-  key names of the login's level and wider (`logins.KeyLevels`); the
-  password is never typed there. "Log in again" is `POST
-  /v1/logins/{id}/open`, which answers `screen` (the VNC address, from
-  chrome-pool's open answer; "" when chrome-pool does not say) and `said`.
+  logins are read when their page is picked. Only **Name** and **Site
+  address** are required; **User name** and **Password** are optional on the
+  form (typing a password auto-saves/updates a `LOGIN_<NAME>_PASSWORD` key
+  on that same level in `keys` via `store.Secret`, never in `logins` or any
+  response/log/use row, `TestLogins_InlinePasswordIsInNoAnswerLogOrUseRow`;
+  an expandable picker also lets a person choose an existing key of the
+  login's level or wider, `logins.KeyLevels`). Manual CSS selectors sit
+  under a collapsed **Advanced** section. "Log in" / "Log in again" is
+  `POST /v1/logins/{id}/open` (`screen` + `said`) and shows an inline strip
+  with **"I've signed in"** calling `POST /v1/logins/{id}/detect` (gated).
   `-chrome-pool-url` points a test daemon at a fake chrome-pool.
+- **Automatic selector detection** (task #360, `logins/detect.go`,
+  `api/logins_detect.go`): adding or editing a login with a password/key and
+  empty form selectors runs best-effort `POST /login/{id}/inspect`
+  (`mode: "form"`) and saves a single-step form if found. For a login with
+  no `signedInSelector` yet, `POST /v1/logins/{id}/detect`, `POST
+  /v1/logins/{id}/check`, and clicking **Done** on an in-chat `login` card
+  inspect the open browser (`mode: "signed_in"`) **before** any `PUT` (so
+  chrome-pool does not restart Chrome and drop the open tab), pick the best
+  landmark and check URL, save them (with `KeepAsks: true` on first-time
+  detection so open/approved cards survive), push `PUT`, and verify
+  `GET /status`. First-time detection on an "Ask me first" login needs no
+  passkey; overwriting an existing selector or editing an inline password on
+  one requires a passkey touch.
 
 - **chrome-pool is on 127.0.0.1:8930**, called with ccmux's own key from
   `<config>/chrome-pool.key` (0600, in the daemon's config folder, which the

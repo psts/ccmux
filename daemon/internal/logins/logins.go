@@ -58,6 +58,13 @@ func CheckName(name string) error {
 	return nil
 }
 
+// AutoKeyName is the key name ccmux creates when a person types a password
+// directly on a login's form. Guaranteed valid under keys.CheckName for any
+// valid login name.
+func AutoKeyName(loginName string) string {
+	return "LOGIN_" + strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(loginName), "-", "_")) + "_PASSWORD"
+}
+
 // NewID is a new login's id, which is its door's name in chrome-pool:
 // [a-z0-9-], at most 40 characters, the name with a random end.
 func NewID(name string) (string, error) {
@@ -127,9 +134,6 @@ func tidy(l store.Login) (store.Login, error) {
 			return l, err
 		}
 	}
-	if l.Check.SignedInSelector == "" {
-		return l, invalid("say what on the page shows that someone is signed in: without it ccmux can never tell, and a login it cannot tell of is never handed out")
-	}
 	if err := checkForm(l.Form); err != nil {
 		return l, err
 	}
@@ -144,20 +148,15 @@ func checkForm(f store.LoginForm) error {
 	return nil
 }
 
-// checkPassword is the key a login names for its password: a key's name,
-// and with it the form the password is typed into.
+// checkPassword is the key a login names for its password: a valid key name.
+// Form selectors may be empty (auto-detected after save, or a multi-step
+// site where a person logs in by hand).
 func checkPassword(l *store.Login) error {
 	l.PasswordKey = strings.TrimSpace(l.PasswordKey)
 	if l.PasswordKey == "" {
 		return nil
 	}
-	if err := keys.CheckName(l.PasswordKey); err != nil {
-		return err
-	}
-	if l.Form == (store.LoginForm{}) {
-		return invalid("a login with a password key needs its form: the user name's field, the password's field and the button. Without them nothing can type it")
-	}
-	return nil
+	return keys.CheckName(l.PasswordKey)
 }
 
 // Entry is a login as a list shows it. ReplacedBy is the closer level that
@@ -380,7 +379,7 @@ func (b *Book) Change(id string, c store.LoginChange, who string) (*store.Login,
 	if err != nil {
 		return nil, err
 	}
-	if c == (store.LoginChange{Unlocked: c.Unlocked}) {
+	if c == (store.LoginChange{Unlocked: c.Unlocked, KeepAsks: c.KeepAsks}) {
 		return nil, invalid("nothing to change")
 	}
 	l, err := tidy(changed(*old, c))

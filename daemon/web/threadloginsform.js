@@ -1,8 +1,8 @@
 // threadloginsform.js: the form that adds or changes a saved site login on
-// the Logins page (threadloginsctl.js draws the rest). Every box says in
-// plain words what it is for: a person who has never seen a CSS selector
-// fills it in here. What is typed is kept in the panel's form, so a redraw
-// loses none of it.
+// the Logins page (threadloginsctl.js draws the rest). Only Name and Site
+// address are required; User name and Password are optional, and manual CSS
+// selectors live under a collapsed Advanced section. What is typed is kept
+// in the panel's form, so a redraw loses none of it.
 (() => {
   "use strict";
 
@@ -38,11 +38,28 @@
       const missing = st.keysError ? f.passwordKey : `${f.passwordKey} (no such key here)`; // unread is not gone
       if (f.passwordKey && !names.includes(f.passwordKey)) add(pick, Object.assign(el("option", "", missing), { value: f.passwordKey }));
       pick.value = f.passwordKey;
-      pick.onchange = () => { f.passwordKey = pick.value; };
+      pick.onchange = () => { f.passwordKey = pick.value; f.password = ""; };
       const more = button("Add a key…", "plain small login-add-key", () => c.addKey(f.level));
-      const help = "The key that holds the site's password. The password itself is never typed on this page: add it under Keys, then pick it here.";
-      return add(el("div", "key-field"), el("span", "", "Password"), add(el("div", "login-key-line"), pick, more),
-        st.keysError ? el("span", "cap-error login-keys-error", st.keysError) : null, el("span", "login-help", help));
+      return add(el("div", "login-key-box"), add(el("div", "login-key-line"), pick, more),
+        st.keysError ? el("span", "cap-error login-keys-error", st.keysError) : null);
+    }
+
+    function passwordBlock() {
+      const f = st.form;
+      const input = el("input", "nr-input login-password");
+      Object.assign(input, {
+        type: "password", value: f.password, spellcheck: false, autocomplete: "new-password", autocapitalize: "off",
+        placeholder: f.passwordKey ? "Leave empty to keep current password" : "",
+      });
+      input.oninput = () => { f.password = input.value; };
+      const help = f.passwordKey
+        ? `Saved in key ${f.passwordKey}. Leave empty to keep current password.`
+        : "Saved safely in Keys automatically. Leave empty to log in by hand.";
+      const toggle = button(f.pickKey ? "Hide existing key picker" : "Or pick an existing key…", "plain small login-pick-key-toggle",
+        () => { f.pickKey = !f.pickKey; c.redraw(); });
+      return add(el("div", "key-field"),
+        add(el("label", "key-field"), el("span", "", "Password"), input, el("span", "login-help", help)),
+        toggle, f.pickKey ? keyPick() : null);
     }
 
     function askBox() {
@@ -58,14 +75,25 @@
       return part("How ccmux tells someone is signed in", "ccmux opens a page and looks for something only a signed-in person sees.",
         field("Page to check", "login-check-url", "checkUrl", { type: "url", placeholder: "Leave empty to use the site's address" }),
         field("What shows someone is signed in", "login-signed-in", "signedIn", { placeholder: "#account-menu" },
-          "A CSS selector, like the account menu or a Log out link. To find one: right-click it in your browser, pick Inspect, and copy its id as #id or its class as .class."));
+          "Optional CSS selector, like the account menu or a Log out link."));
     }
 
     function formPart() {
-      return part("The login form", "So ccmux can log in again by itself, with the password key. Fill in all three, or leave all three empty and a person logs in by hand.",
+      return part("The login form", "So ccmux can log in again by itself, with the password key. Fill in all three, or leave all three empty.",
         field("The user name's box", "login-user-field", "userField", { placeholder: "#email" }),
         field("The password's box", "login-pass-field", "passField", { placeholder: "#password" }),
         field("The button that logs in", "login-button", "button", { placeholder: "button[type=submit]" }));
+    }
+
+    function advancedPart() {
+      const f = st.form;
+      const det = el("details", "login-advanced");
+      det.open = !!f.advOpen;
+      det.ontoggle = () => { f.advOpen = det.open; };
+      return add(det,
+        el("summary", "", "Advanced (manual selectors)"),
+        el("p", "login-help", "ccmux detects these automatically when you sign in. Only fill these in if auto-detection misses a site."),
+        signedInPart(), formPart());
     }
 
     function acts() {
@@ -87,9 +115,10 @@
         f.id ? null : field("Name", "login-name", "name", { placeholder: "myheritage", maxLength: L.MAX_NAME }, "Sessions ask for the login by this name. Small letters, numbers and -."),
         f.id || st.levels.length < 2 ? null : levelPick(),
         field("Site address", "login-address", "address", { type: "url", placeholder: "https://www.example.com/login" }, "The page a person logs in on."),
-        field("User name", "login-username", "username", { placeholder: "pat@example.com" }, "The name or email the site knows you by."),
-        keyPick(), signedInPart(), formPart(),
+        field("User name", "login-username", "username", { placeholder: "pat@example.com" }, "Optional. The name or email the site knows you by."),
+        passwordBlock(),
         f.id ? null : askBox(),
+        advancedPart(),
         error, acts());
     }
 

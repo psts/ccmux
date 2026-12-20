@@ -241,14 +241,16 @@ func poolSaid(res *http.Response, hide string) error {
 
 // poolLogin is a login as chrome-pool takes it.
 type poolLogin struct {
-	Address string `json:"address"`
-	Check   struct {
-		URL              string `json:"url"`
-		SignedInSelector string `json:"signed_in_selector"`
-	} `json:"check"`
+	Address string     `json:"address"`
+	Check   *poolCheck `json:"check,omitempty"`
 	// Form is left out for a login with no form: chrome-pool refuses one
 	// that is there in part.
 	Form *poolForm `json:"form,omitempty"`
+}
+
+type poolCheck struct {
+	URL              string `json:"url"`
+	SignedInSelector string `json:"signed_in_selector"`
 }
 
 type poolForm struct {
@@ -263,9 +265,12 @@ func doorPath(id, rest string) string { return "/login/" + url.PathEscape(id) + 
 // any number of times.
 func (p *Pool) Put(ctx context.Context, l store.Login) error {
 	in := poolLogin{Address: l.Address}
-	in.Check.URL, in.Check.SignedInSelector = l.Check.URL, l.Check.SignedInSelector
-	if in.Check.URL == "" {
-		in.Check.URL = l.Address // the site's own page is where it shows
+	if l.Check.SignedInSelector != "" || l.Check.URL != "" {
+		checkURL := l.Check.URL
+		if checkURL == "" {
+			checkURL = l.Address // the site's own page is where it shows
+		}
+		in.Check = &poolCheck{URL: checkURL, SignedInSelector: l.Check.SignedInSelector}
 	}
 	if l.Form != (store.LoginForm{}) {
 		in.Form = &poolForm{l.Form.UsernameSelector, l.Form.PasswordSelector, l.Form.SubmitSelector}
@@ -333,6 +338,53 @@ func (p *Pool) Open(ctx context.Context, id string) (Opened, error) {
 		o.Screen = "" // not an address a person can be shown
 	}
 	return o, nil
+}
+
+// InspectCookie is one cookie chrome-pool saw on the page.
+type InspectCookie struct {
+	Name    string `json:"name"`
+	Domain  string `json:"domain"`
+	Lasting bool   `json:"lasting"`
+}
+
+// InspectForm is a candidate login form chrome-pool found on the page.
+type InspectForm struct {
+	UsernameSelector string `json:"username_selector"`
+	PasswordSelector string `json:"password_selector"`
+	SubmitSelector   string `json:"submit_selector"`
+	TwoStep          bool   `json:"two_step"`
+}
+
+// InspectLandmark is a candidate signed-in indicator chrome-pool found on
+// the page.
+type InspectLandmark struct {
+	Selector   string `json:"selector"`
+	Tag        string `json:"tag"`
+	Role       string `json:"role"`
+	AriaLabel  string `json:"aria_label"`
+	ID         string `json:"id"`
+	DataTestID string `json:"data_testid"`
+	Href       string `json:"href"`
+	Text       string `json:"text"`
+	Score      int    `json:"score"`
+}
+
+// InspectResult is chrome-pool's answer to POST /login/{id}/inspect.
+type InspectResult struct {
+	URL              string            `json:"url"`
+	Title            string            `json:"title"`
+	HasPasswordInput bool              `json:"has_password_input"`
+	Cookies          []InspectCookie   `json:"cookies"`
+	Forms            []InspectForm     `json:"forms"`
+	Landmarks        []InspectLandmark `json:"landmarks"`
+}
+
+// Inspect asks chrome-pool to inspect a login's page in mode ("form" or
+// "signed_in") and return candidate selectors.
+func (p *Pool) Inspect(ctx context.Context, id, mode string) (InspectResult, error) {
+	var out InspectResult
+	err := p.call(ctx, openWithin, http.MethodPost, doorPath(id, "/inspect"), map[string]string{"mode": mode}, &out, "")
+	return out, err
 }
 
 // Relogin has chrome-pool fill the login's form and send it, and answers

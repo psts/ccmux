@@ -128,6 +128,9 @@ func (s *Server) checkLoginsInUse(ctx context.Context, now time.Time) {
 		if ctx.Err() != nil {
 			return
 		}
+		if l.Check.SignedInSelector == "" {
+			continue
+		}
 		st, err := s.loginStatus(ctx, &l)
 		if err != nil {
 			log.Printf("logins: %s was not checked: %v", l.Name, err)

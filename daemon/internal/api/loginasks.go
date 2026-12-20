@@ -196,8 +196,12 @@ func (s *Server) loggedIn(ctx context.Context, a store.LoginAsk, c personCall) (
 	if err != nil {
 		return "", err
 	}
-	st, err := s.loginStatus(ctx, l)
-	if err != nil {
+	var st logins.Status
+	if l.Check.SignedInSelector == "" {
+		if _, st, err = s.detectSignedIn(ctx, l, c.login, nil); err != nil {
+			return "", err
+		}
+	} else if st, err = s.loginStatus(ctx, l); err != nil {
 		return "", err
 	}
 	if !st.SignedIn() {

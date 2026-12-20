@@ -33,9 +33,9 @@ func TestLogins_APersonManagesThemAndChromePoolIsTold(t *testing.T) {
 	if l := list["logins"].([]any)[0].(map[string]any); l["synced"] != true || l["passwordKey"] != "MH_PASS" || list["off"] != "" {
 		t.Errorf("the list = %v", list)
 	}
-	// The same name twice on a level, and a login that could not tell who is
-	// signed in, are refused before chrome-pool hears of them.
-	for body, code := range map[string]int{site("myheritage"): 409, `{"name":"other","address":"https://o.example.com"}`: 400, site("Not A Name"): 400} {
+	// The same name twice on a level, a bad address, and an invalid name are
+	// refused before chrome-pool hears of them.
+	for body, code := range map[string]int{site("myheritage"): 409, `{"name":"other","address":"ftp://o.example.com"}`: 400, site("Not A Name"): 400} {
 		if rec := k.call("POST", repo+"/logins", fromAway, "", body); rec.Code != code {
 			t.Errorf("%s: %d %s, want %d", body, rec.Code, rec.Body, code)
 		}
@@ -456,5 +456,200 @@ func TestLogins_OpenSaysWhereTheScreenIs(t *testing.T) {
 	}
 	if rec := k.call("POST", "/v1/logins/"+id+"/open", fromHere, "", ""); rec.Code != 401 {
 		t.Errorf("this machine with no token: %d %s", rec.Code, rec.Body)
+	}
+}
+
+// Inline password on Add/Edit creates LOGIN_<NAME>_PASSWORD on the same level,
+// sets passwordKey, and NEVER appears in any HTTP answer, error, log, or use row.
+func TestLogins_InlinePasswordIsInNoAnswerLogOrUseRow(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	var logged bytes.Buffer
+	log.SetOutput(&logged)
+	defer log.SetOutput(os.Stderr)
+	const secret = "inline-secret-99887766"
+	k.pool.set(func() {
+		k.pool.inspectRes["form"] = logins.InspectResult{
+			Forms: []logins.InspectForm{{UsernameSelector: "#email", PasswordSelector: "#pass", SubmitSelector: "#go"}},
+		}
+	})
+	var said strings.Builder
+	addRec := k.call("POST", repo+"/logins", fromAway, "", `{"name":"my-site","address":"https://mysite.example/login","username":"pat","password":"`+secret+`"}`)
+	said.WriteString(addRec.Body.String())
+	if addRec.Code != 201 {
+		t.Fatalf("add with inline password: %d %s", addRec.Code, addRec.Body)
+	}
+	var added struct {
+		Login store.Login
+		Door  string
+	}
+	if err := json.Unmarshal(addRec.Body.Bytes(), &added); err != nil {
+		t.Fatal(err)
+	}
+	if added.Login.PasswordKey != "LOGIN_MY_SITE_PASSWORD" {
+		t.Fatalf("passwordKey = %q, want LOGIN_MY_SITE_PASSWORD", added.Login.PasswordKey)
+	}
+	if added.Login.Form != (store.LoginForm{UsernameSelector: "#email", PasswordSelector: "#pass", SubmitSelector: "#go"}) {
+		t.Errorf("auto-detected form = %+v", added.Login.Form)
+	}
+	// The key was created on the repo level with Ask: false and holds the secret.
+	repoScope := []store.KeyScope{{Scope: store.KeyRepo, ScopeID: k.app}}
+	keysList, err := k.st.Keys(repoScope)
+	if err != nil || len(keysList) != 1 || keysList[0].Name != "LOGIN_MY_SITE_PASSWORD" || keysList[0].Ask {
+		t.Fatalf("auto-created key = %+v, err=%v", keysList, err)
+	}
+	// Also test invalid add with inline password does not leak secret or leave key behind.
+	badRec := k.call("POST", repo+"/logins", fromAway, "", `{"name":"bad-site","address":"not-a-url","password":"`+secret+`"}`)
+	said.WriteString(badRec.Body.String())
+	if badRec.Code != 400 {
+		t.Fatalf("bad url add: %d %s", badRec.Code, badRec.Body)
+	}
+	if keysAfter, _ := k.st.Keys(repoScope); len(keysAfter) != 1 {
+		t.Errorf("failed add created a stray key: %+v", keysAfter)
+	}
+	// Update inline password via PATCH; verify stored key value updated and never leaked.
+	const secret2 = "inline-secret-updated-5544"
+	patchRec := k.call("PATCH", "/v1/logins/"+added.Login.ID, fromAway, "", `{"password":"`+secret2+`"}`)
+	said.WriteString(patchRec.Body.String())
+	if patchRec.Code != 200 {
+		t.Fatalf("patch inline password: %d %s", patchRec.Code, patchRec.Body)
+	}
+	vals, err := k.st.KeyValues()
+	if err != nil || len(vals) != 1 || string(vals[0].Value) != secret2 {
+		t.Fatalf("key values = %d, want updated secret", len(vals))
+	}
+	for _, path := range []string{repo + "/logins", repo + "/logins/uses", repo + "/keys", repo + "/keys/uses"} {
+		said.WriteString(k.call("GET", path, fromAway, "", "").Body.String())
+	}
+	for _, row := range k.rowsOf(t) {
+		said.WriteString(row)
+	}
+	for _, s := range []string{secret, secret2, poolKeyMark} {
+		if strings.Contains(said.String(), s) || strings.Contains(logged.String(), s) {
+			t.Fatalf("secret %q leaked in answer, row, or log:\n%s\n%s", s, said.String(), logged.String())
+		}
+	}
+}
+
+// Editing an inline password on an "Ask me first" login requires a passkey touch.
+func TestLogins_InlinePasswordEditRequiresPasskeyWhenAskFirst(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, window, _ := k.levels()
+	pat := k.browser("pat@example.com")
+	id := k.addLogin(repo, `{"name":"bank","address":"https://bank.example/login","password":"first-password","ask":true}`)
+	if got := refusal(pat.send("PATCH", "/v1/logins/"+id, `{"password":"second-password"}`)); got != "401 locked" {
+		t.Fatalf("patch inline password on ask:true without passkey = %s, want 401 locked", got)
+	}
+	// Unlock via passkey and retry: succeeds.
+	mac := pat.register(t, "Mac")
+	pat.unlock(t, mac)
+	if rec := pat.send("PATCH", "/v1/logins/"+id, `{"password":"second-password"}`); rec.Code != 200 {
+		t.Fatalf("patch inline password after passkey unlock: %d %s", rec.Code, rec.Body)
+	}
+	// A login pointing to a wider-level key creates its own auto key on its own level when edited inline.
+	k.add(t, window, "SHARED_PASS", "window-secret")
+	id2 := k.addLogin(repo, `{"name":"shared","address":"https://shared.example/login","passwordKey":"SHARED_PASS"}`)
+	out := k.away(t, "PATCH", "/v1/logins/"+id2, `{"password":"repo-override-secret"}`)
+	if out["login"].(map[string]any)["passwordKey"] != "LOGIN_SHARED_PASSWORD" {
+		t.Errorf("expected repo-level auto key, got %v", out["login"])
+	}
+}
+
+// Form auto-detection on Add is best-effort: succeeds when single-step form found,
+// and keeps the saved login with detectNote when inspect fails or finds a 2-step form.
+func TestLogins_FormAutoDetectBestEffort(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	// Inspect fails -> Add still succeeds with detectNote.
+	k.pool.set(func() { k.pool.inspectErr["form"] = "page timed out" })
+	out := k.away(t, "POST", repo+"/logins", `{"name":"flaky","address":"https://flaky.example/login","password":"p1"}`)
+	if out["login"].(map[string]any)["id"] == "" || !strings.Contains(fmt.Sprint(out["detectNote"]), "page timed out") {
+		t.Fatalf("inspect failure should not fail Add: %v", out)
+	}
+	// Two-step form -> Add succeeds with multi-step detectNote and empty form.
+	k.pool.set(func() {
+		k.pool.inspectErr["form"] = ""
+		k.pool.inspectRes["form"] = logins.InspectResult{
+			Forms: []logins.InspectForm{{UsernameSelector: "#u", SubmitSelector: "#next", TwoStep: true}},
+		}
+	})
+	out = k.away(t, "POST", repo+"/logins", `{"name":"twostep","address":"https://two.example/login","password":"p2"}`)
+	if !strings.Contains(fmt.Sprint(out["detectNote"]), "multi-step") {
+		t.Fatalf("two-step form note = %v", out)
+	}
+}
+
+// POST /v1/logins/{id}/detect calls Inspect("signed_in") BEFORE Put, saves check,
+// verifies status, and respects passkey rules (first-time free, overwrite guarded).
+func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	pat := k.browser("pat@example.com")
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","ask":true}`)
+
+	// Still on login page (password input visible) -> 409 Conflict, row untouched.
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:              "https://tree.example/login",
+			HasPasswordInput: true,
+			Landmarks:        []logins.InspectLandmark{{Selector: "#nav", Score: 90}},
+		}
+	})
+	if rec := pat.send("POST", "/v1/logins/"+id+"/detect", ""); rec.Code != 409 || !strings.Contains(rec.Body.String(), "still on the login page") {
+		t.Fatalf("still on login page: %d %s", rec.Code, rec.Body)
+	}
+	if l, _ := k.st.Login(id); l.Check.SignedInSelector != "" {
+		t.Fatalf("failed detect modified row: %+v", l.Check)
+	}
+
+	// Signed in on dashboard -> Inspect runs BEFORE Put, then Status -> signed_in.
+	// First-time detection works on ask:true WITHOUT passkey touch!
+	beforeCalls := len(k.pool.did(id))
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:       "https://tree.example/dashboard?welcome=1",
+			Landmarks: []logins.InspectLandmark{{Selector: "#account-menu", Text: "Pat", Score: 88}},
+		}
+		k.pool.state[id] = store.LoginSignedIn
+	})
+	rec := pat.send("POST", "/v1/logins/"+id+"/detect", "")
+	if rec.Code != 200 {
+		t.Fatalf("first-time detect on ask:true: %d %s", rec.Code, rec.Body)
+	}
+	afterCalls := k.pool.did(id)[beforeCalls:]
+	wantOrder := []string{"POST /login/" + id + "/inspect", "PUT /login/" + id, "GET /login/" + id + "/status"}
+	if fmt.Sprint(afterCalls) != fmt.Sprint(wantOrder) {
+		t.Fatalf("call order = %v, want %v", afterCalls, wantOrder)
+	}
+	l, _ := k.st.Login(id)
+	if l.Check.URL != "https://tree.example/dashboard" || l.Check.SignedInSelector != "#account-menu" || l.State != store.LoginSignedIn {
+		t.Fatalf("detected login = %+v", l)
+	}
+
+	// Overwriting an existing selector on ask:true REQUIRES passkey touch.
+	if got := refusal(pat.send("POST", "/v1/logins/"+id+"/detect", "")); got != "401 locked" {
+		t.Fatalf("re-detect on ask:true without passkey = %s, want 401 locked", got)
+	}
+	mac := pat.register(t, "Mac")
+	pat.unlock(t, mac)
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:       "https://tree.example/home",
+			Landmarks: []logins.InspectLandmark{{Selector: ".logout-btn", Text: "Sign out", Score: 95}},
+		}
+	})
+	if rec := pat.send("POST", "/v1/logins/"+id+"/detect", ""); rec.Code != 200 {
+		t.Fatalf("re-detect with passkey: %d %s", rec.Code, rec.Body)
+	}
+	if l, _ = k.st.Login(id); l.Check.SignedInSelector != ".logout-btn" || l.Check.URL != "https://tree.example/home" {
+		t.Fatalf("re-detected login = %+v", l)
+	}
+
+	// POST /v1/logins/{id}/check on a login with empty selector auto-detects.
+	id2 := k.addLogin(repo, `{"name":"plain","address":"https://plain.example/login"}`)
+	k.pool.set(func() { k.pool.state[id2] = store.LoginSignedIn })
+	out := k.away(t, "POST", "/v1/logins/"+id2+"/check", "")
+	if out["login"].(map[string]any)["state"] != store.LoginSignedIn {
+		t.Fatalf("check auto-detect = %v", out)
 	}
 }

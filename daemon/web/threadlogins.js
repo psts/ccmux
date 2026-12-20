@@ -2,8 +2,8 @@
 // in them (threadloginsctl.js draws it). A saved site login is one site,
 // kept signed in by chrome-pool in a browser of its own, on a level as a
 // key is: a repo, a window (the sidebar's group) or everywhere, and the
-// closest level that has a name wins. Its password is never typed here: it
-// is a key, and a login only names it.
+// closest level that has a name wins. A typed password is saved safely in
+// Keys automatically by the daemon; or a person may pick an existing key.
 (() => {
   "use strict";
   const enc = encodeURIComponent;
@@ -40,6 +40,7 @@
   // state is how a login's state reads. Unknown is never signed in.
   function state(l) {
     if (l.state === "signed_in") return { kind: "in", text: "Signed in" };
+    if (l.check && !l.check.signedInSelector) return { kind: "unknown", text: "Not set up yet: click Log in to sign in once" };
     if (l.state === "signed_out") return { kind: "out", text: "Signed out" };
     return { kind: "unknown", text: l.lastChecked ? "Unknown: the site could not be checked" : "Unknown: not checked yet" };
   }
@@ -51,6 +52,7 @@
       const used = l.lastUsed ? `Last used ${ago(l.lastUsed)}${l.lastUsedBy ? ` by ${l.lastUsedBy}` : ""}` : "Never used";
       return {
         id: l.id, name: l.name, address: l.address, site: site(l.address), ask: !!l.ask, off: !!by,
+        hasCheck: !!(l.check && l.check.signedInSelector),
         state: state(l), checked: l.lastChecked ? `checked ${ago(l.lastChecked)}` : "",
         // A lasting cookie means something only once someone is signed in.
         shortLived: l.state === "signed_in" && !l.lastingCookie,
@@ -69,10 +71,11 @@
 
   // blank is a new login's form on a level, and fromLogin an edit's, which
   // keeps what was there to send only what changed.
-  const blank = (level) => ({ name: "", level, address: "", username: "", passwordKey: "", checkUrl: "", signedIn: "", userField: "", passField: "", button: "", ask: false });
+  const blank = (level) => ({ name: "", level, address: "", username: "", password: "", passwordKey: "", pickKey: false, advOpen: false, checkUrl: "", signedIn: "", userField: "", passField: "", button: "", ask: false });
   function fromLogin(l) {
     const c = l.check || {}, f = l.form || {};
-    const form = { id: l.id, name: l.name, level: l.scope, address: l.address, username: l.username || "", passwordKey: l.passwordKey || "",
+    const form = { id: l.id, name: l.name, level: l.scope, address: l.address, username: l.username || "",
+      password: "", passwordKey: l.passwordKey || "", pickKey: false, advOpen: false,
       checkUrl: c.url && c.url !== l.address ? c.url : "", signedIn: c.signedInSelector || "",
       userField: f.usernameSelector || "", passField: f.passwordSelector || "", button: f.submitSelector || "", ask: !!l.ask };
     return { ...form, was: { ...form } };
@@ -94,13 +97,13 @@
   function siteProblem(f) {
     if (!ADDRESS.test(t(f.address))) return "The site's address starts with https:// or http://.";
     if (t(f.checkUrl) && !ADDRESS.test(t(f.checkUrl))) return "The page to check starts with https:// or http://.";
-    return t(f.signedIn) ? "" : "Say what on the page shows that someone is signed in. Without it ccmux can never tell, and never hands the login out.";
+    return "";
   }
 
   function formProblem(f) {
     const filled = FORM.filter((k) => t(f[k])).length;
     if (filled && filled < 3) return "The login form is all three: the user name's field, the password's field and the button. Fill in all of them, or none.";
-    return t(f.passwordKey) && !filled ? "A password key needs the login form, or nothing can type it." : "";
+    return "";
   }
 
   // An empty page to check is the site's own address (the daemon and
@@ -113,7 +116,10 @@
   // page check and the form each whole or not at all.
   function body(f) {
     if (!f.id) {
-      const b = { name: t(f.name), address: t(f.address), check: checkOf(f), username: t(f.username), passwordKey: t(f.passwordKey) };
+      const b = { name: t(f.name), address: t(f.address), username: t(f.username) };
+      if (t(f.password)) b.password = f.password;
+      else if (t(f.passwordKey)) b.passwordKey = t(f.passwordKey);
+      if (t(f.checkUrl) || t(f.signedIn)) b.check = checkOf(f);
       if (FORM.some((k) => t(f[k]))) b.form = formOf(f);
       return f.ask ? { ...b, ask: true } : b;
     }
@@ -122,16 +128,17 @@
     if (differs(f, ["checkUrl", "signedIn"])) out.check = checkOf(f);
     if (differs(f, FORM)) out.form = formOf(f);
     if (differs(f, ["username"])) out.username = t(f.username);
-    if (differs(f, ["passwordKey"])) out.passwordKey = t(f.passwordKey);
+    if (t(f.password)) out.password = f.password;
+    else if (differs(f, ["passwordKey"])) out.passwordKey = t(f.passwordKey);
     return out;
   }
 
   // needsTouch says whether a change wants the person's passkey: on a login
-  // that asks first, switching that off or changing where it goes. The
-  // daemon judges it again.
+  // that asks first, switching that off or changing where it goes or its
+  // password. The daemon judges it again.
   function needsTouch(asked, b) {
     if (!asked) return false;
-    return b.ask === false || ["address", "check", "form", "username", "passwordKey"].some((k) => k in b);
+    return b.ask === false || ["address", "check", "form", "username", "passwordKey", "password"].some((k) => k in b);
   }
 
   const DID = { added: "added by", changed: "changed by", deleted: "deleted by", used: "used by", released: "given back by",

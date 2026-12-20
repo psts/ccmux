@@ -354,3 +354,46 @@ func TestLoginPass_ChecksTheLoginsInUseTwiceADay(t *testing.T) {
 		t.Errorf("a login nobody used for a month was asked about: %d", got)
 	}
 }
+
+// Clicking Done on an in-chat login card when signedInSelector is empty
+// automatically inspects the open page, saves the selector without expiring
+// the open card (or an ask:true use approval), verifies signed_in, and finishes.
+func TestLoginAsks_DoneAutoDetectsEmptySignedInSelector(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	pat := k.browser("pat@example.com")
+	// Add login with password key, no form, no signedInSelector, ask: true.
+	k.add(t, repo, "TREE_PASS", "pw-123")
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","passwordKey":"TREE_PASS","ask":true}`)
+
+	// First use asks to allow use (ask: true).
+	if got := k.use("p-main", "tree"); got != "waiting 1" {
+		t.Fatalf("expected use card, got %s", got)
+	}
+	got(t, k.card(pat, 1, "allow"))
+
+	// Next use sees empty signedInSelector -> raises login card without attempting relogin.
+	if got := k.use("p-main", "tree"); got != "waiting 2" || len(k.pool.relogins) != 0 {
+		t.Fatalf("expected login card without relogin, got %s (relogins=%d)", got, len(k.pool.relogins))
+	}
+
+	// Person opens, signs in on VNC, clicks Done -> auto-detects and verifies.
+	got(t, k.card(pat, 2, "open"))
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:       "https://tree.example/home",
+			Landmarks: []logins.InspectLandmark{{Selector: "#profile-menu", Text: "Pat", Score: 92}},
+		}
+		k.pool.state[id] = store.LoginSignedIn
+	})
+	if out := got(t, k.card(pat, 2, "done")); out["state"] != "allowed" || out["message"] != "Signed in." {
+		t.Fatalf("done = %v", out)
+	}
+	if l, _ := k.st.Login(id); l.Check.SignedInSelector != "#profile-menu" || l.Check.URL != "https://tree.example/home" {
+		t.Fatalf("saved check = %+v", l.Check)
+	}
+	// Session retries use -> ready immediately (both use approval and login succeeded)!
+	if got := k.use("p-main", "tree"); got != "ready" {
+		t.Fatalf("after Done auto-detect: %s", got)
+	}
+}

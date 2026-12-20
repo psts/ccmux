@@ -246,7 +246,9 @@ func loginJSON(c LoginCheck, f LoginForm) (check, form string, err error) {
 }
 
 // LoginChange is what to change of a login; nil leaves a part as it is.
-// Unlocked says a person has just shown their passkey.
+// Unlocked says a person has just shown their passkey. KeepAsks leaves
+// open and approved cards in place (used only when filling an empty
+// signed-in selector during first-time detection).
 type LoginChange struct {
 	Address     *string
 	Check       *LoginCheck
@@ -255,12 +257,17 @@ type LoginChange struct {
 	PasswordKey *string
 	Ask         *bool
 	Unlocked    bool
+	KeepAsks    bool
 }
 
 // site says whether a change is to where the login goes or what is typed
 // there, and not only to whether it asks.
 func (c LoginChange) site() bool {
 	return c.Address != nil || c.Check != nil || c.Form != nil || c.Username != nil || c.PasswordKey != nil
+}
+
+func (c LoginChange) blocked(asks bool) bool {
+	return asks && !c.Unlocked && (c.site() || (c.Ask != nil && !*c.Ask))
 }
 
 // ChangeLogin changes a login, records it, and ends the cards the login is
@@ -279,14 +286,16 @@ func (s *SQLite) ChangeLogin(id string, c LoginChange, use LoginUse) error {
 		if err := tx.QueryRow(`SELECT ask_first FROM logins WHERE id=?`, id).Scan(&asks); err != nil {
 			return err
 		}
-		if asks && !c.Unlocked && (c.site() || (c.Ask != nil && !*c.Ask)) {
+		if c.blocked(asks) {
 			return ErrLoginAsks
 		}
 		if err := setLogin(tx, id, c); err != nil {
 			return err
 		}
-		if err := endLoginAsks(tx, id, use.At); err != nil {
-			return err
+		if !c.KeepAsks {
+			if err := endLoginAsks(tx, id, use.At); err != nil {
+				return err
+			}
 		}
 		return logLoginChange(tx, c, asks, use)
 	})

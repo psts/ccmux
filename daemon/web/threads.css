@@ -812,6 +812,15 @@ a:hover { color: var(--blue-d); }
 .login-part { display: flex; flex-direction: column; gap: 10px; margin: 0; padding: 10px 12px 12px; border: 1px solid var(--line); border-radius: 8px; min-width: 0; }
 .login-part legend { padding: 0 4px; font-size: 12.5px; font-weight: 600; }
 .login-part > .login-help { margin: 0; }
+.login-pick-key-toggle { align-self: flex-start; padding: 2px 0; font-size: 12px; color: var(--muted); border: 0; background: transparent; }
+.login-pick-key-toggle:hover { color: var(--fg); }
+.login-key-box { display: flex; flex-direction: column; gap: 6px; }
+.login-advanced { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-width: 0; }
+.login-advanced summary { cursor: pointer; font-size: 13px; font-weight: 600; color: var(--fg2); }
+.login-advanced[open] { display: flex; flex-direction: column; gap: 10px; }
+.login-advanced > .login-help { margin: 0; }
+.login-signin-strip { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--soft); font-size: 12.5px; color: var(--fg2); }
+.login-vnc-link { font-family: var(--mono); font-size: 12px; color: var(--fg); overflow-wrap: anywhere; }
 .pk-chip { border: 0; border-radius: 999px; padding: 3px 10px; font-size: 12px; font-weight: 600; color: var(--green); background: var(--green-bg); font-variant-numeric: tabular-nums; }
 .pk-off a { overflow-wrap: anywhere; }
 .pk-block { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }

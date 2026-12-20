@@ -1,9 +1,9 @@
 // threadloginsctl.js: the Logins page beside Keys, in the Keys dialog of a
 // repo or a group and in Settings > Keys. Tabs for the levels, a row per
 // saved site login with its state and what can be done with it (check now,
-// log in again on the server's screen, ask me first), a form to add or
-// change one, and the use log. What things mean is threadlogins.js. No
-// password is typed here: a login names the key that holds it.
+// log in on the server's screen, I've signed in auto-detect, ask me first),
+// a form to add or change one, and the use log. What things mean is
+// threadlogins.js.
 (() => {
   "use strict";
   const L = window.ccmuxThreadLogins;
@@ -11,6 +11,7 @@
   const add = (parent, ...kids) => { for (const k of kids) if (k) parent.appendChild(k); return parent; };
   const enc = encodeURIComponent;
   const ago = (t) => window.ccmuxThreadModel.ago(t, Date.now());
+  const SAFE_SCREEN = /^(https?:|vnc:)/i;
 
   function button(label, cls, onclick, title) {
     const b = el("button", cls, label);
@@ -32,23 +33,24 @@
 
   // doorText is what a saved change means when chrome-pool was not told.
   const doorText = (door) => (door ? ` chrome-pool was not told yet (${door}); it is told when a session next uses the login.` : "");
+  const noteText = (note) => (note ? ` ${note}` : "");
 
   // panel draws one target's logins into box(). d.call is the page's
   // fetch, d.passkeys the touch a change of an "Ask me first" login wants,
   // and d.addKey(scope) opens the Keys page's form to add a key there.
   function panel(d, box, levelsOf) {
-    const st = { gen: 0, target: null, levels: [], logins: null, keys: [], keysError: "", uses: null, off: "", view: "logins", tab: "", form: null, sure: false, busy: false, rowBusy: {}, error: "", said: "" };
+    const st = { gen: 0, target: null, levels: [], logins: null, keys: [], keysError: "", uses: null, off: "", view: "logins", tab: "", form: null, sure: false, busy: false, rowBusy: {}, opened: {}, error: "", said: "" };
     d.passkeys.watch({ changed: redraw, ended: redraw });
 
     function open(target) {
       st.gen++;
-      Object.assign(st, { target, levels: [], logins: null, keys: [], keysError: "", uses: null, off: "", view: "logins", tab: "", form: null, sure: false, busy: false, rowBusy: {}, error: "", said: "" });
+      Object.assign(st, { target, levels: [], logins: null, keys: [], keysError: "", uses: null, off: "", view: "logins", tab: "", form: null, sure: false, busy: false, rowBusy: {}, opened: {}, error: "", said: "" });
       draw();
       return load();
     }
     function close() {
       st.gen++;
-      Object.assign(st, { target: null, logins: null, uses: null, form: null });
+      Object.assign(st, { target: null, logins: null, uses: null, form: null, opened: {} });
       box().textContent = "";
     }
 
@@ -117,7 +119,7 @@
       if (touched && got.error && got.error.code === "locked") { draw(); throw got.error; }
       if (got.error) { Object.assign(st, { error: got.error.message, sure: false }); draw(); return; }
       if (st.form && st.form.level) st.tab = st.form.level;
-      Object.assign(st, { form: null, sure: false, said: said + doorText(got.ok && got.ok.door) });
+      Object.assign(st, { form: null, sure: false, said: said + doorText(got.ok && got.ok.door) + noteText(got.ok && got.ok.detectNote) });
       await load();
     }
 
@@ -148,8 +150,8 @@
       return touchy(r.ask, body, `stop ${r.name} asking first`, (touched) => send("PATCH", `/v1/logins/${enc(r.id)}`, body, said, touched));
     }
 
-    // act is Check now or Log in again on a row: each can take a minute,
-    // so the row says it is busy and the rest of the page stays usable.
+    // act is Check now or Log in on a row: each can take a minute, so the
+    // row says it is busy and the rest of the page stays usable.
     async function act(r, what) {
       if (st.rowBusy[r.id]) return;
       const gen = st.gen;
@@ -160,7 +162,42 @@
       if (gen !== st.gen) return;
       delete st.rowBusy[r.id];
       if (got.error) st.error = `${r.name}: ${got.error}`;
-      else st.said = what === "open" ? `${r.name}: ${got.ok.said || "the site is open on the server's screen."}` : `${r.name}: ${L.state(got.ok.login || {}).text}.`;
+      else if (what === "open") {
+        st.opened[r.id] = got.ok.screen || true;
+        st.said = `${r.name}: ${got.ok.said || "the site is open on the server's screen."}`;
+      } else {
+        st.said = `${r.name}: ${L.state(got.ok.login || {}).text}.`;
+      }
+      await load();
+    }
+
+    // detect inspects the currently open browser page in chrome-pool and
+    // learns the signed-in selector. Overwriting an existing selector on an
+    // "Ask me first" login wants a passkey touch.
+    function detect(r) {
+      if (st.rowBusy[r.id]) return undefined;
+      if (r.hasCheck && r.ask && d.passkeys.can()) {
+        return d.passkeys.withTouch({
+          what: `re-detect ${r.name}`,
+          fail: (error) => { st.error = error; redraw(); },
+          go: (ready) => ready.then(() => runDetect(r, true)),
+        });
+      }
+      return runDetect(r, false);
+    }
+
+    async function runDetect(r, touched) {
+      const gen = st.gen;
+      st.rowBusy[r.id] = "detect";
+      Object.assign(st, { error: "", said: "" });
+      draw();
+      const got = await d.call("POST", `/v1/logins/${enc(r.id)}/detect`).then((ok) => ({ ok }), (error) => ({ error }));
+      if (gen !== st.gen) return;
+      delete st.rowBusy[r.id];
+      if (touched && got.error && got.error.code === "locked") { draw(); throw got.error; }
+      if (got.error) { st.error = `${r.name}: ${got.error.message}`; draw(); return; }
+      delete st.opened[r.id];
+      st.said = `${r.name}: ${L.state(got.ok.login || {}).text}.`;
       await load();
     }
 
@@ -214,6 +251,21 @@
       return list;
     }
 
+    function signInStrip(r) {
+      const opened = st.opened[r.id];
+      if (!opened) return null;
+      const busy = st.rowBusy[r.id];
+      const screen = typeof opened === "string" && SAFE_SCREEN.test(opened)
+        ? Object.assign(el("a", "login-vnc-link", opened), { href: opened, target: "_blank", rel: "noopener" })
+        : null;
+      const done = button(busy === "detect" ? "Detecting…" : "I've signed in", "primary small login-signed-in-btn", () => detect(r),
+        `Detect that ${r.name} is signed in and save it`);
+      done.disabled = !!busy;
+      return add(el("div", "login-signin-strip"),
+        el("span", "", screen ? "Sign in on the server's screen:" : "Sign in on the server's screen, then click:"),
+        screen, done);
+    }
+
     function row(r) {
       const open = !!st.form && st.form.id === r.id;
       const busy = st.rowBusy[r.id];
@@ -224,11 +276,16 @@
         add(el("div", "key-state"), el("span", "login-state login-" + r.state.kind, line), r.shortLived ? el("span", "login-warn", " · won't last a restart") : null),
         el("div", "key-state", r.used));
       const b = (label, kind, title) => { const x = button(busy === kind ? (kind === "open" ? "Opening…" : "Checking…") : label, "plain small", () => act(r, kind), title); x.disabled = !!busy; return x; };
+      const redetect = r.hasCheck && r.state.kind === "unknown"
+        ? Object.assign(button(busy === "detect" ? "Detecting…" : "Re-detect", "plain small login-redetect", () => detect(r), `Re-detect how ccmux tells ${r.name} is signed in`), { disabled: !!busy })
+        : null;
       const e = button("Edit", "plain small", () => edit(r), `Edit ${r.name}`);
       e.setAttribute("aria-label", `Edit ${r.name}`);
       e.setAttribute("aria-expanded", String(open));
+      const openLabel = r.hasCheck ? "Log in again" : "Log in";
       return add(el("div", "key-row login-row" + (r.off ? " off" : "")), text,
-        add(el("div", "key-btns"), b("Check now", "check", `Ask the site now whether ${r.name} is signed in`), b("Log in again", "open", `Open ${r.site} on the server's screen to log in by hand`), e),
+        add(el("div", "key-btns"), b("Check now", "check", `Ask the site now whether ${r.name} is signed in`), redetect, b(openLabel, "open", `Open ${r.site} on the server's screen to log in by hand`), e),
+        signInStrip(r),
         askSwitch(r), open ? form() : null);
     }
 

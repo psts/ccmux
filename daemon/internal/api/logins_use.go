@@ -123,6 +123,9 @@ func (s *Server) askToLogIn(u loginUse, trouble string) error {
 // again with its password key where that is needed and can be done.
 // trouble is why a person is needed, for the card, when nobody is.
 func (s *Server) signIn(ctx context.Context, u loginUse) (st logins.Status, trouble string, err error) {
+	if u.l.Check.SignedInSelector == "" {
+		return logins.Status{State: store.LoginSignedOut}, "This login has not been set up yet. Open it to sign in once, then press Done.", nil
+	}
 	if st, err = s.loginStatus(ctx, u.l); err != nil {
 		return st, "", err
 	}
@@ -133,6 +136,8 @@ func (s *Server) signIn(ctx context.Context, u loginUse) (st logins.Status, trou
 		return st, strings.TrimSpace("ccmux could not tell whether anyone is signed in. " + st.Detail), nil
 	case u.l.PasswordKey == "":
 		return st, "The site says nobody is signed in, and this login names no key to log in again with.", nil
+	case u.l.Form == (store.LoginForm{}):
+		return st, "The site says nobody is signed in, and this login has no form selectors to log in again by itself.", nil
 	}
 	return s.logInAgain(ctx, u)
 }

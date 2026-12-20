@@ -114,15 +114,19 @@ func TestWhatALoginMayHold(t *testing.T) {
 		"a script as address":     {Name: "a", Address: "javascript:alert(1)"},
 		"a check that is no page": {Name: "a", Address: "https://a.example", Check: store.LoginCheck{URL: "about:blank", SignedInSelector: ".me"}},
 		"a selector of two lines": {Name: "a", Address: "https://a.example", Check: store.LoginCheck{SignedInSelector: "a\nb"}},
-		"nothing to tell by":      {Name: "a", Address: "https://a.example"},
 		"a key that is no name":   {Name: "a", Address: "https://a.example", Check: check, Form: form, PasswordKey: "not a name"},
-		"a key and no form":       {Name: "a", Address: "https://a.example", Check: check, PasswordKey: "SITE_PASSWORD"},
 		"half a form":             {Name: "a", Address: "https://a.example", Check: check, Form: store.LoginForm{PasswordSelector: "#p", SubmitSelector: "button"}},
 	} {
 		l.KeyScope = repoA[2]
 		if _, err := b.Add(l, "pat"); kindOf(err) != keys.Invalid {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+	// Empty signedInSelector and passwordKey without form selectors are allowed
+	// (selectors can be auto-detected later).
+	minimal, err := b.Add(store.Login{KeyScope: repoA[2], Name: "minimal", Address: "https://min.example/login", PasswordKey: "MIN_PASS"}, "pat")
+	if err != nil || minimal.Check.SignedInSelector != "" || minimal.PasswordKey != "MIN_PASS" {
+		t.Fatalf("minimal login without selectors: %+v, %v", minimal, err)
 	}
 	ok := store.Login{KeyScope: repoA[2], Name: "my-heritage-2", Address: " https://www.myheritage.se/ ", Check: check, Form: form, Username: " pat@example.com ", PasswordKey: "SITE_PASSWORD"}
 	got, err := b.Add(ok, "pat")

@@ -45,11 +45,20 @@ type fakePool struct {
 	started  chan string   // told of each relogin that began
 	events   chan string   // a door's GET streams these as they come
 	streamed chan struct{} // closed when a door's GET has ended
+	// inspect answers for POST /login/{id}/inspect by mode ("form", "signed_in").
+	inspectRes map[string]logins.InspectResult
+	inspectErr map[string]string
+	inspectFn  func(id, mode string) (logins.InspectResult, string)
 }
 
 func newFakePool(t *testing.T) *fakePool {
 	t.Helper()
-	p := &fakePool{put: map[string]string{}, state: map[string]string{}, lasting: true, started: make(chan string, 20)}
+	p := &fakePool{
+		put: map[string]string{}, state: map[string]string{}, lasting: true,
+		started:    make(chan string, 20),
+		inspectRes: map[string]logins.InspectResult{},
+		inspectErr: map[string]string{},
+	}
 	p.hs = httptest.NewServer(http.HandlerFunc(p.serve))
 	t.Cleanup(p.hs.Close)
 	return p
@@ -79,6 +88,8 @@ func (p *fakePool) serve(w http.ResponseWriter, r *http.Request) {
 		p.status(w, id)
 	case "POST open":
 		p.open(w, id)
+	case "POST inspect":
+		p.inspect(w, id, string(body))
 	case "POST relogin":
 		p.relogin(w, id, string(body))
 	case "GET mcp", "POST mcp", "DELETE mcp":
@@ -98,6 +109,25 @@ func (p *fakePool) open(w http.ResponseWriter, id string) {
 	}
 	p.mu.Unlock()
 	_ = json.NewEncoder(w).Encode(out)
+}
+
+func (p *fakePool) inspect(w http.ResponseWriter, id, body string) {
+	var in struct{ Mode string }
+	_ = json.Unmarshal([]byte(body), &in)
+	p.mu.Lock()
+	fn := p.inspectFn
+	res := p.inspectRes[in.Mode]
+	errMsg := p.inspectErr[in.Mode]
+	p.mu.Unlock()
+	if fn != nil {
+		res, errMsg = fn(id, in.Mode)
+	}
+	if errMsg != "" {
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": errMsg})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(res)
 }
 
 func (p *fakePool) set(do func()) {
