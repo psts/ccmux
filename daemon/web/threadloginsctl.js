@@ -166,7 +166,9 @@
         st.opened[r.id] = got.ok.screen || true;
         st.said = `${r.name}: ${got.ok.said || "the site is open on the server's screen."}`;
       } else {
-        st.said = `${r.name}: ${L.state(got.ok.login || {}).text}.`;
+        const now = L.state(got.ok.login || {});
+        if (now.kind === "in") delete st.opened[r.id];
+        st.said = `${r.name}: ${now.text}.`;
       }
       await load();
     }
@@ -251,6 +253,9 @@
       return list;
     }
 
+    // signInStrip is the way back after "Log in". A login that is set up is
+    // only checked: detecting again would replace a selector that works, one
+    // set by hand too.
     function signInStrip(r) {
       const opened = st.opened[r.id];
       if (!opened) return null;
@@ -258,8 +263,8 @@
       const screen = typeof opened === "string" && SAFE_SCREEN.test(opened)
         ? Object.assign(el("a", "login-vnc-link", opened), { href: opened, target: "_blank", rel: "noopener" })
         : null;
-      const done = button(busy === "detect" ? "Detecting…" : "I've signed in", "primary small login-signed-in-btn", () => detect(r),
-        `Detect that ${r.name} is signed in and save it`);
+      const done = button(busy === "detect" || busy === "check" ? "Checking…" : "I've signed in", "primary small login-signed-in-btn", () => (r.hasCheck ? act(r, "check") : detect(r)),
+        `Check that ${r.name} is signed in`);
       done.disabled = !!busy;
       return add(el("div", "login-signin-strip"),
         el("span", "", screen ? "Sign in on the server's screen:" : "Sign in on the server's screen, then click:"),

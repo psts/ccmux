@@ -531,6 +531,70 @@ func TestLogins_InlinePasswordIsInNoAnswerLogOrUseRow(t *testing.T) {
 	}
 }
 
+// The password of a login marked "Ask me first" is a key a session could
+// use with no login, so that key asks a person too, from the start or from
+// when the login is marked.
+func TestLogins_InlinePasswordOfAnAskingLoginAsksToo(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	asks := func(name string) bool {
+		t.Helper()
+		list, err := k.st.Keys([]store.KeyScope{{Scope: store.KeyRepo, ScopeID: k.app}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range list {
+			if key.Name == name {
+				return key.Ask
+			}
+		}
+		t.Fatalf("no key %s in %+v", name, list)
+		return false
+	}
+	k.addLogin(repo, `{"name":"bank","address":"https://bank.example/login","password":"first-password","ask":true}`)
+	if !asks("LOGIN_BANK_PASSWORD") {
+		t.Error("the key of a new asking login does not ask")
+	}
+	id := k.addLogin(repo, `{"name":"later","address":"https://later.example/login","password":"first-password"}`)
+	if asks("LOGIN_LATER_PASSWORD") {
+		t.Error("the key of a login that does not ask asks")
+	}
+	k.away(t, "PATCH", "/v1/logins/"+id, `{"ask":true}`)
+	if !asks("LOGIN_LATER_PASSWORD") {
+		t.Error("marking the login did not mark its key")
+	}
+	// A key left from before, unmarked, taken over by an asking login.
+	k.add(t, repo, "LOGIN_OLD_PASSWORD", "old-password")
+	k.addLogin(repo, `{"name":"old","address":"https://old.example/login","password":"new-password","ask":true}`)
+	if !asks("LOGIN_OLD_PASSWORD") {
+		t.Error("an asking login's password went into a key that does not ask")
+	}
+	// A key a person picked stays as they left it.
+	k.add(t, repo, "MINE", "my-password")
+	id = k.addLogin(repo, `{"name":"mine","address":"https://mine.example/login","passwordKey":"MINE"}`)
+	k.away(t, "PATCH", "/v1/logins/"+id, `{"ask":true}`)
+	if asks("MINE") {
+		t.Error("a person's own key was marked")
+	}
+}
+
+// A site that could not be checked is not one where nobody is signed in:
+// each has its own words, chrome-pool's own where it gave some.
+func TestNotProved(t *testing.T) {
+	for _, c := range []struct {
+		st         logins.Status
+		has, hasNo string
+	}{
+		{logins.Status{State: store.LoginUnknown, Detail: "net::ERR_TIMED_OUT"}, "net::ERR_TIMED_OUT", "was not there"},
+		{logins.Status{State: store.LoginUnknown}, "did not load", "was not there"},
+		{logins.Status{State: store.LoginSignedOut, Detail: "seen"}, "was not there", "could not check"},
+	} {
+		if got := notProved(c.st); !strings.Contains(got, c.has) || strings.Contains(got, c.hasNo) {
+			t.Errorf("%+v: %q, want %q and not %q", c.st, got, c.has, c.hasNo)
+		}
+	}
+}
+
 // Editing an inline password on an "Ask me first" login requires a passkey touch.
 func TestLogins_InlinePasswordEditRequiresPasskeyWhenAskFirst(t *testing.T) {
 	k := newLoginsRig(t)
@@ -608,7 +672,7 @@ func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
 	k.pool.set(func() {
 		k.pool.inspectRes["signed_in"] = logins.InspectResult{
 			URL:       "https://tree.example/dashboard?welcome=1",
-			Landmarks: []logins.InspectLandmark{{Selector: "#account-menu", Text: "Pat", Score: 88}},
+			Landmarks: []logins.InspectLandmark{{Selector: "#out", Text: "Log out", Score: 105}},
 		}
 		k.pool.state[id] = store.LoginSignedIn
 	})
@@ -622,7 +686,7 @@ func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
 		t.Fatalf("call order = %v, want %v", afterCalls, wantOrder)
 	}
 	l, _ := k.st.Login(id)
-	if l.Check.URL != "https://tree.example/dashboard" || l.Check.SignedInSelector != "#account-menu" || l.State != store.LoginSignedIn {
+	if l.Check.URL != "https://tree.example/dashboard" || l.Check.SignedInSelector != "#out" || l.State != store.LoginSignedIn {
 		t.Fatalf("detected login = %+v", l)
 	}
 
@@ -635,7 +699,7 @@ func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
 	k.pool.set(func() {
 		k.pool.inspectRes["signed_in"] = logins.InspectResult{
 			URL:       "https://tree.example/home",
-			Landmarks: []logins.InspectLandmark{{Selector: ".logout-btn", Text: "Sign out", Score: 95}},
+			Landmarks: []logins.InspectLandmark{{Selector: ".logout-btn", Text: "Sign out", Score: 105}},
 		}
 	})
 	if rec := pat.send("POST", "/v1/logins/"+id+"/detect", ""); rec.Code != 200 {
@@ -644,6 +708,27 @@ func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
 	if l, _ = k.st.Login(id); l.Check.SignedInSelector != ".logout-btn" || l.Check.URL != "https://tree.example/home" {
 		t.Fatalf("re-detected login = %+v", l)
 	}
+	// A new find the site does not confirm: refused, and the old one is back
+	// here and in chrome-pool.
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:       "https://tree.example/home",
+			Landmarks: []logins.InspectLandmark{{Selector: "#wrong", Text: "Sign out", Score: 105}},
+		}
+		k.pool.state[id] = store.LoginUnknown
+	})
+	if got := refusal(pat.send("POST", "/v1/logins/"+id+"/detect", "")); !strings.HasPrefix(got, "409") {
+		t.Fatalf("a find the site does not confirm = %s, want 409", got)
+	}
+	if l, _ = k.st.Login(id); l.Check.SignedInSelector != ".logout-btn" || !strings.Contains(k.pool.put[id], ".logout-btn") {
+		t.Fatalf("the old check is not back: %+v, chrome-pool has %s", l.Check, k.pool.put[id])
+	}
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:       "https://plain.example/home",
+			Landmarks: []logins.InspectLandmark{{Selector: ".logout-btn", Text: "Sign out", Score: 100}},
+		}
+	})
 
 	// POST /v1/logins/{id}/check on a login with empty selector auto-detects.
 	id2 := k.addLogin(repo, `{"name":"plain","address":"https://plain.example/login"}`)
@@ -651,5 +736,8 @@ func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
 	out := k.away(t, "POST", "/v1/logins/"+id2+"/check", "")
 	if out["login"].(map[string]any)["state"] != store.LoginSignedIn {
 		t.Fatalf("check auto-detect = %v", out)
+	}
+	if l, _ := k.st.Login(id2); l.Check.SignedInSelector != ".logout-btn" {
+		t.Fatalf("check learned nothing: %+v", l.Check)
 	}
 }

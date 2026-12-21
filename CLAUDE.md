@@ -559,11 +559,14 @@ runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
   form (typing a password auto-saves/updates a `LOGIN_<NAME>_PASSWORD` key
   on that same level in `keys` via `store.Secret`, never in `logins` or any
   response/log/use row, `TestLogins_InlinePasswordIsInNoAnswerLogOrUseRow`;
+  the key of a login marked "Ask me first" is marked too, or `with-keys`
+  would hand the password out with nobody asked;
   an expandable picker also lets a person choose an existing key of the
   login's level or wider, `logins.KeyLevels`). Manual CSS selectors sit
   under a collapsed **Advanced** section. "Log in" / "Log in again" is
   `POST /v1/logins/{id}/open` (`screen` + `said`) and shows an inline strip
-  with **"I've signed in"** calling `POST /v1/logins/{id}/detect` (gated).
+  with **"I've signed in"**: `POST /v1/logins/{id}/detect` (gated) for a login
+  with no selector yet, a plain `/check` for one that has it.
   `-chrome-pool-url` points a test daemon at a fake chrome-pool.
 - **Automatic selector detection** (task #360, `logins/detect.go`,
   `api/logins_detect.go`): adding or editing a login with a password/key and
@@ -572,10 +575,15 @@ runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
   no `signedInSelector` yet, `POST /v1/logins/{id}/detect`, `POST
   /v1/logins/{id}/check`, and clicking **Done** on an in-chat `login` card
   inspect the open browser (`mode: "signed_in"`) **before** any `PUT` (so
-  chrome-pool does not restart Chrome and drop the open tab), pick the best
+  chrome-pool does not restart Chrome and drop the open tab), pick the
   landmark and check URL, save them (with `KeepAsks: true` on first-time
   detection so open/approved cards survive), push `PUT`, and verify
-  `GET /status`. First-time detection on an "Ask me first" login needs no
+  `GET /status`; a pick the site does not confirm is taken back.
+  **Only a way to sign out ("Log out", "Logga ut") is picked**, by its words
+  and never by chrome-pool's score: a header or "Cookie settings" (score 90)
+  is on a signed-out page too, and `status` says signed_in wherever the saved
+  selector is found, so a wrong pick would read "Signed in" for good. A site
+  that shows none needs a selector under Advanced. First-time detection on an "Ask me first" login needs no
   passkey; overwriting an existing selector or editing an inline password on
   one requires a passkey touch.
 

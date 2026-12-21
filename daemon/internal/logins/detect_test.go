@@ -88,7 +88,7 @@ func TestPickSignedIn(t *testing.T) {
 		t.Errorf("no landmarks: why = %q", why)
 	}
 
-	// Picks highest-scored non-login landmark, skips login prompt text, strips query/fragment on redirect.
+	// Picks the sign-out landmark whatever else scores higher, strips query/fragment on redirect.
 	got, why := PickSignedIn(loginURL, InspectResult{
 		URL: "https://www.example.com/dashboard?welcome=1#top",
 		Landmarks: []InspectLandmark{
@@ -111,9 +111,9 @@ func TestPickSignedIn(t *testing.T) {
 	got, why = PickSignedIn(loginURL, InspectResult{
 		URL:              "https://www.example.com/login/",
 		HasPasswordInput: false,
-		Landmarks:        []InspectLandmark{{Selector: "#account-menu", Score: 80}},
+		Landmarks:        []InspectLandmark{{Selector: "#out", AriaLabel: "Log out", Score: 105}},
 	})
-	if why != "" || got.URL != "" || got.SignedInSelector != "#account-menu" {
+	if why != "" || got.URL != "" || got.SignedInSelector != "#out" {
 		t.Errorf("same page SPA: %+v, %q", got, why)
 	}
 
@@ -121,10 +121,37 @@ func TestPickSignedIn(t *testing.T) {
 	got, why = PickSignedIn(loginURL, InspectResult{
 		URL:              "https://www.example.com/settings/security",
 		HasPasswordInput: true,
-		Landmarks:        []InspectLandmark{{Selector: "#profile", Score: 70}},
+		Landmarks:        []InspectLandmark{{Selector: "#out", Text: "Sign out", Score: 105}},
 	})
-	if why != "" || got.URL != "https://www.example.com/settings/security" || got.SignedInSelector != "#profile" {
+	if why != "" || got.URL != "https://www.example.com/settings/security" || got.SignedInSelector != "#out" {
 		t.Errorf("settings page with password box: %+v, %q", got, why)
+	}
+}
+
+// What chrome-pool answers for real pages (its own runs, 2026-12-21): only a
+// way to sign out is proof, whatever the score.
+func TestPickSignedIn_OnlyASignOutIsProof(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		lm   InspectLandmark
+		want bool
+	}{
+		{"log out link", InspectLandmark{Selector: "a", Text: "Log out", Href: "/logout", Score: 100}, true},
+		{"Swedish, scored as any header link", InspectLandmark{Selector: "a", Text: "Logga ut", Href: "/logga-ut", Score: 50}, true},
+		{"icon with an id", InspectLandmark{Selector: "#user-log_out", ID: "user-log_out", Score: 105}, true},
+		{"icon with a link", InspectLandmark{Selector: "a", Href: "/logout?next=/login", Score: 100}, true},
+		{"its selector matches other elements too", InspectLandmark{Selector: "a", Text: "Log out", Score: 95}, false},
+		{"cookie settings on a signed-out page", InspectLandmark{Selector: "#cookie-settings", ID: "cookie-settings", Text: "Cookie settings", Score: 90}, false},
+		{"account link", InspectLandmark{Selector: "#acct", Text: "My account", Href: "/account", Score: 90}, false},
+		{"the header", InspectLandmark{Selector: "#top", ID: "top", Score: 55}, false},
+		{"sign in that comes back to logout", InspectLandmark{Selector: "a", Text: "Sign in", Href: "/login?next=/logout", Score: 100}, false},
+		{"the same as an icon", InspectLandmark{Selector: "a", Href: "/login?next=/logout", Score: 100}, false},
+		{"Swedish sign in", InspectLandmark{Selector: "a", Text: "Logga in som medlem", Href: "/member/start", Score: 85}, false},
+	} {
+		got, why := PickSignedIn("https://a.example/", InspectResult{URL: "https://a.example/", Landmarks: []InspectLandmark{c.lm}})
+		if ok := why == "" && got.SignedInSelector == c.lm.Selector; ok != c.want {
+			t.Errorf("%s: taken = %v, want %v (%+v, %q)", c.name, ok, c.want, got, why)
+		}
 	}
 }
 

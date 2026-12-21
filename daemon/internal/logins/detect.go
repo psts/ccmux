@@ -35,39 +35,60 @@ func PickSignedIn(loginAddress string, res InspectResult) (store.LoginCheck, str
 	}
 	sel := bestLandmark(res.Landmarks)
 	if sel == "" {
-		return store.LoginCheck{}, "could not automatically find what shows you are signed in on this page; you can set a selector under Edit -> Advanced"
+		return store.LoginCheck{}, "could not find a log out button or link on this page, which is how ccmux tells that you are signed in. If you are signed in, open the page or menu that has it and try again, or set a selector under Edit -> Advanced"
 	}
 	return store.LoginCheck{URL: checkURLFor(loginAddress, res.URL), SignedInSelector: sel}, ""
 }
 
-// bestLandmark returns the highest-scored valid selector that is not a
-// sign-in or sign-up prompt.
+// sharedSelector is chrome-pool's score for a sign-out landmark whose
+// selector also matches other elements of the page, so it could match a
+// signed-out page too.
+const sharedSelector = 95
+
+// bestLandmark returns the highest-scored valid selector of a way to sign
+// out, the only thing taken as proof that someone is signed in. Whatever
+// else chrome-pool names (a header, an account link, "Cookie settings") is
+// there on a signed-out page too, some of it with a high score, and its
+// status says signed_in wherever the saved selector is found.
 func bestLandmark(list []InspectLandmark) string {
-	var best string
-	bestScore := 0
-	found := false
+	best, bestScore := "", 0
 	for _, lm := range list {
 		sel, err := checkText("what shows that someone is signed in", lm.Selector, maxSelector)
-		if err != nil || sel == "" || isLoginPrompt(lm) {
+		if err != nil || sel == "" || lm.Score == sharedSelector || !isSignOut(lm) {
 			continue
 		}
-		if !found || lm.Score > bestScore {
-			best, bestScore, found = sel, lm.Score, true
+		if best == "" || lm.Score > bestScore {
+			best, bestScore = sel, lm.Score
 		}
 	}
 	return best
 }
 
-var loginPromptWords = []string{
-	"log in", "login", "sign in", "signin", "sign up", "signup",
-	"register", "create account", "forgot password",
-}
+// Words on what signs out, and on what is there for someone who is not
+// signed in. chrome-pool knows only the English ones, so its score says
+// nothing about a Swedish site.
+var (
+	signOutWords = []string{"log out", "logout", "log off", "logoff", "sign out", "signout", "logga ut"}
+	signInWords  = []string{
+		"log in", "login", "sign in", "signin", "sign up", "signup",
+		"register", "create account", "forgot password",
+		"logga in", "registrera", "skapa konto", "bli medlem",
+	}
+)
 
-func isLoginPrompt(lm InspectLandmark) bool {
-	blob := strings.ToLower(lm.Text + " " + lm.AriaLabel)
-	return slices.ContainsFunc(loginPromptWords, func(w string) bool {
-		return strings.Contains(blob, w)
-	})
+// isSignOut says whether a landmark signs out. What a person reads on it
+// decides; its id and link count only where it has no words (an icon). A
+// link's query is left out: "/login?next=/logout" signs in.
+func isSignOut(lm InspectLandmark) bool {
+	words := lm.Text + " " + lm.AriaLabel
+	if strings.TrimSpace(words) == "" {
+		path, _, _ := strings.Cut(lm.Href, "?")
+		words = lm.ID + " " + lm.DataTestID + " " + path
+	}
+	words = strings.NewReplacer("-", " ", "_", " ").Replace(strings.ToLower(words))
+	words = strings.Join(strings.Fields(words), " ")
+	has := func(w string) bool { return strings.Contains(words, w) }
+	return slices.ContainsFunc(signOutWords, has) && !slices.ContainsFunc(signInWords, has)
 }
 
 var loginPathSegments = []string{"login", "signin", "sign-in", "log-in", "logon"}

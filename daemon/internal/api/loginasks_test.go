@@ -379,17 +379,32 @@ func TestLoginAsks_DoneAutoDetectsEmptySignedInSelector(t *testing.T) {
 
 	// Person opens, signs in on VNC, clicks Done -> auto-detects and verifies.
 	got(t, k.card(pat, 2, "open"))
+	// Done while the site does not say signed in by what was found: the card
+	// stays, and the wrong selector is not kept for the next Done.
 	k.pool.set(func() {
 		k.pool.inspectRes["signed_in"] = logins.InspectResult{
 			URL:       "https://tree.example/home",
-			Landmarks: []logins.InspectLandmark{{Selector: "#profile-menu", Text: "Pat", Score: 92}},
+			Landmarks: []logins.InspectLandmark{{Selector: "#gone", Text: "Log out", Score: 105}},
+		}
+		k.pool.state[id] = store.LoginSignedOut
+	})
+	if rec := k.card(pat, 2, "done"); rec.Code != 409 || !strings.Contains(rec.Body.String(), "nothing was saved") {
+		t.Fatalf("done on a site that says signed out: %d %s", rec.Code, rec.Body)
+	}
+	if l, _ := k.st.Login(id); l.Check != (store.LoginCheck{}) {
+		t.Fatalf("a selector that did not prove right was kept: %+v", l.Check)
+	}
+	k.pool.set(func() {
+		k.pool.inspectRes["signed_in"] = logins.InspectResult{
+			URL:       "https://tree.example/home",
+			Landmarks: []logins.InspectLandmark{{Selector: "#out", Text: "Log out", Score: 105}},
 		}
 		k.pool.state[id] = store.LoginSignedIn
 	})
 	if out := got(t, k.card(pat, 2, "done")); out["state"] != "allowed" || out["message"] != "Signed in." {
 		t.Fatalf("done = %v", out)
 	}
-	if l, _ := k.st.Login(id); l.Check.SignedInSelector != "#profile-menu" || l.Check.URL != "https://tree.example/home" {
+	if l, _ := k.st.Login(id); l.Check.SignedInSelector != "#out" || l.Check.URL != "https://tree.example/home" {
 		t.Fatalf("saved check = %+v", l.Check)
 	}
 	// Session retries use -> ready immediately (both use approval and login succeeded)!

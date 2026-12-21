@@ -2201,6 +2201,23 @@ test("Check now and Log in again ask the daemon, and Log in again says where the
   assert.match(sheet.querySelector(".cap-note").textContent, /^heritage: The site is open on the server's screen \(vnc:\/\/100\.64\.0\.9:5902\)/);
 });
 
+test("I've signed in on a login that is set up checks it, and never detects again", async () => {
+  const sent = [];
+  let state = "signed_out";
+  const check = (body) => { sent.push(["CHECK", body]); return { login: { state } }; };
+  const { p, sheet } = await loginsOf([heritage({ state: "signed_out" })], sent, { routes: [[/^POST \/v1\/logins\/[^/]+\/check$/, check]] });
+  press(sheet, "Log in again");
+  await p.settle();
+  press(sheet, "I've signed in");
+  await p.settle();
+  assert.ok(sheet.querySelector(".login-signin-strip"), "the strip stays while the site says signed out");
+  state = "signed_in";
+  press(sheet, "I've signed in");
+  await p.settle();
+  assert.deepEqual(sent.map((c) => c[0]), ["OPEN", "CHECK", "CHECK"]);
+  assert.equal(sheet.querySelector(".login-signin-strip"), null, "and goes when it says signed in");
+});
+
 test("simple login saves with only name + URL + password, and Log in -> I've signed in calls /detect", async () => {
   const sent = [];
   const { p, sheet } = await loginsOf([heritage({ id: "fresh-1", name: "fresh", state: "unknown", lastChecked: 0, check: { url: "", signedInSelector: "" } })], sent, { detectNote: "This site uses a multi-step login form." });

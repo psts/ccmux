@@ -161,7 +161,7 @@ func (s *Server) addLogin(r *http.Request, c keyCall) (int, any, error) {
 		return 0, nil, err
 	}
 	if inlinePass {
-		if err := s.saveLoginPassword(scope, keyName, l.Name, *in.Password, c.who, locked); err != nil {
+		if err := s.saveLoginPassword(l, keyName, *in.Password, c.who, locked); err != nil {
 			_, _ = s.logins.book.Delete(l.ID, c.who)
 			return 0, nil, err
 		}
@@ -238,7 +238,7 @@ func (s *Server) changeLogin(r *http.Request, c keyCall) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	return s.finishChangeLogin(r.Context(), old, l, in, changedRow, hasPass, keyName, c.who, locked)
+	return s.finishChangeLogin(r.Context(), l, in, changedRow, keyName, c.who, locked)
 }
 
 // deleteLogin removes a login here and its browser profile in chrome-pool.
