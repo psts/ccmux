@@ -11,6 +11,8 @@
   --amber: #8A5A00; --amber-bg: #FFFDF6; --amber-line: #E8C98A; --ask-bg: #FFFBF0; --ask-line: #E0D3B5;
   --user: #1F2A44; --claude: #D97757;
   --scrim: rgba(20, 20, 18, .32); --shadow: rgba(0, 0, 0, .14);
+  /* work going on in the sidebar: a task's pill, its ring, the Tasks row */
+  --work: #15803D; --work-fg: #14532D; --work-bg: #EEF8F1; --work-line: #CFE7D6;
   --run: #15803D; --wait: #B45309; --asleep: #8A8A84; --done: #2557D6;
   --sel: var(--card); --sel-mark: var(--fg2); /* the open sidebar row: its fill and the mark on its left */
   --on-accent: #FFFFFF; /* text on a strong colour: a primary button, a count, the Settings window's accent (settings.css) */
@@ -37,6 +39,8 @@
   --amber: #E0A643; --amber-bg: #24200F; --amber-line: #6B5320; --ask-bg: #2A2414; --ask-line: #5A4A28;
   --user: #34446A; --claude: #E08A6D;
   --scrim: rgba(0, 0, 0, .55); --shadow: rgba(0, 0, 0, .5);
+  /* a softer green than --green, to sit beside the to-do counts */
+  --work: #6FA57E; --work-fg: #9CC3A6; --work-bg: #1F2822; --work-line: #3A4D40;
   --run: #3FB868; --wait: #E8973A; --asleep: #77776F; --done: #7AA2F7;
   --on-accent: #161615;
   --hover: rgba(255, 255, 255, .06); --lift: rgba(0, 0, 0, .4); --pop: rgba(0, 0, 0, .5);
@@ -148,11 +152,11 @@ a:hover { color: var(--blue-d); }
 .repo.has-task.has-task-more .row-top.cols { grid-template-columns: minmax(0, 1fr) 70px 22px 38px; }
 .repo.has-task .row-top.cols .sync { grid-column: 3; }
 .repo > .side-repo-task { grid-area: 1 / 1; align-self: center; justify-self: end; position: relative; margin-right: 72px; }
-.side-repo-task { display: inline-flex; align-items: center; gap: 3px; height: 19px; max-width: 54px; padding: 0 5px; border-radius: 999px; font-family: var(--mono); font-size: 10px; font-weight: 600; line-height: 1; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; color: var(--green-d); background: var(--green-bg); border: 1px solid var(--green-line); }
+.side-repo-task { display: inline-flex; align-items: center; gap: 3px; height: 19px; max-width: 54px; padding: 0 5px; border-radius: 999px; font-family: var(--mono); font-size: 10px; font-weight: 600; line-height: 1; white-space: nowrap; overflow: hidden; font-variant-numeric: tabular-nums; color: var(--work-fg); background: var(--work-bg); border: 1px solid var(--work-line); }
 .repo.has-task-more .side-repo-task { max-width: 72px; }
 .side-repo-task:hover { filter: brightness(.95); }
 :root[data-theme="dark"] .side-repo-task:hover { filter: brightness(1.12); }
-.side-repo-task:focus-visible { outline: 2px solid var(--green); outline-offset: 1px; }
+.side-repo-task:focus-visible { outline: 2px solid var(--work); outline-offset: 1px; }
 .side-repo-task .st-spin { width: 9px; height: 9px; border-width: 1.5px; }
 .side-repo-task.needs { color: var(--amber); background: var(--amber-bg); border-color: var(--amber-line); }
 .side-repo-task.needs:focus-visible { outline-color: var(--wait); }
@@ -181,8 +185,8 @@ a:hover { color: var(--blue-d); }
 .side-task { gap: 8px; padding: 3px 8px 3px 22px; }
 .side-tasks:hover, .side-task:hover { background: var(--hover); }
 .side-tasks.on, .side-task.on { box-shadow: 0 1px 2px var(--lift); }
-.side-tasks.is-working { background: color-mix(in srgb, var(--green-bg) 70%, transparent); }
-.side-tasks.is-working:hover { background: var(--green-bg); }
+.side-tasks.is-working { background: color-mix(in srgb, var(--work-bg) 70%, transparent); }
+.side-tasks.is-working:hover { background: var(--work-bg); }
 .side-tasks.is-working .st-name { color: var(--fg); font-weight: 600; }
 .side-tasks.att-waiting { background: rgba(180, 83, 9, .10); }
 .side-tasks.att-waiting .st-name { color: var(--wait); font-weight: 600; }
@@ -190,16 +194,16 @@ a:hover { color: var(--blue-d); }
   .side-tasks.att-waiting { animation: row-pulse-wait 1.6s ease-in-out infinite; }
 }
 .st-icon { width: 11px; flex: none; font-size: 12px; line-height: 20px; text-align: center; color: var(--muted); }
-.st-spin { width: 11px; height: 11px; flex: none; display: inline-block; border-radius: 50%; border: 1.75px solid color-mix(in srgb, var(--run) 25%, transparent); border-top-color: var(--run); }
+.st-spin { width: 11px; height: 11px; flex: none; display: inline-block; border-radius: 50%; border: 1.75px solid color-mix(in srgb, var(--work) 25%, transparent); border-top-color: var(--work); }
 @media (prefers-reduced-motion: no-preference) {
   .st-spin { animation: st-spin .9s linear infinite; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .st-spin { border: 0; background: var(--run); width: 7px; height: 7px; margin: 2px; }
+  .st-spin { border: 0; background: var(--work); width: 7px; height: 7px; margin: 2px; }
   .side-repo-task .st-spin, .group-head.att-working .st-spin { width: 6px; height: 6px; margin: 1.5px; }
 }
 @keyframes st-spin { to { transform: rotate(360deg); } }
-.st-live { flex: none; font-size: 11px; font-weight: 600; line-height: 17px; padding: 0 7px; border-radius: 999px; color: var(--green-d); background: var(--green-bg); border: 1px solid var(--green-line); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.st-live { flex: none; font-size: 11px; font-weight: 600; line-height: 17px; padding: 0 7px; border-radius: 999px; color: var(--work-fg); background: var(--work-bg); border: 1px solid var(--work-line); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .st-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--run); }
 .side-task.alert .st-dot { background: var(--wait); }
 #tree .row.thread.task-alert .dot { background: var(--wait); }
@@ -920,7 +924,7 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .group-head.att-waiting { background: rgba(180, 83, 9, .10); }
 .group-head.att-waiting .group-name { color: var(--wait); }
 .group-head.att-done { background: rgba(21, 128, 61, .10); }
-.group-head.att-working { background: color-mix(in srgb, var(--green-bg) 65%, transparent); }
+.group-head.att-working { background: color-mix(in srgb, var(--work-bg) 65%, transparent); }
 @media (prefers-reduced-motion: no-preference) {
   .group-head.att-waiting { animation: row-pulse-wait 1.6s ease-in-out infinite; }
   .group-head.att-done { animation: row-pulse-done 1.6s ease-in-out infinite; }
@@ -928,7 +932,7 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .group-count { flex: none; min-width: 18px; padding: 0 6px; margin: 0 4px 0 0; border-radius: 9px; font-size: 11px; font-weight: 600; text-align: center; color: var(--on-accent); background: var(--muted); }
 .group-head.att-waiting .group-count { background: var(--wait); }
 .group-head.att-done .group-count { background: var(--run); }
-.group-head.att-working .group-count { display: inline-flex; align-items: center; gap: 4px; color: var(--green-d); background: var(--green-bg); border: 1px solid var(--green-line); }
+.group-head.att-working .group-count { display: inline-flex; align-items: center; gap: 4px; color: var(--work-fg); background: var(--work-bg); border: 1px solid var(--work-line); }
 .group-head.att-working .group-count .st-spin { width: 9px; height: 9px; border-width: 1.5px; }
 .group.drop-before { box-shadow: 0 -3px 0 var(--blue); }
 .group.drop-after { box-shadow: 0 3px 0 var(--blue); }
