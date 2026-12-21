@@ -111,3 +111,14 @@ func TestABuilderWithNoLoadoutIsNotOutOfDate(t *testing.T) {
 		t.Fatalf("a builder's loadout = %+v stale=%v, want none and never out of date", rec, stale)
 	}
 }
+
+// The queue asks by pane, the supervisor answers by session.
+func TestTheQueueAsksABuildersSessionForItsBackgroundWork(t *testing.T) {
+	s, _, _ := builderServer(t)
+	if !s.builderWorking("run1") {
+		t.Fatal("the builder's background work was not seen")
+	}
+	if s.builderWorking("nope") {
+		t.Fatal("an unknown pane has background work")
+	}
+}

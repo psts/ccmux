@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"path/filepath"
 	"time"
 
@@ -156,7 +157,7 @@ func (s *Server) StartTaskRunner(ctx context.Context, every time.Duration, slots
 		Store: s.tasks, Host: host, Git: taskq.ExecGit{}, MergeGit: taskq.ExecGit{}, BuildersOff: buildersOff,
 		Jobs: merges, JobsOff: jobsOff, CheckLine: 20 * time.Minute, Lock: &s.tasksMu,
 		Slots: slots, WindowSlots: s.mgr.WindowSlots, TotalSlots: s.mgr.TaskSlotsTotal, BuilderSDK: s.mgr.TaskBuilderSDK, WindowPriorities: s.mgr.WindowPriorities,
-		Root: root, Now: time.Now,
+		Working: s.builderWorking, Root: root, Now: time.Now,
 	}
 	s.taskSettler = r
 	if slots <= 0 {
@@ -164,6 +165,22 @@ func (s *Server) StartTaskRunner(ctx context.Context, every time.Duration, slots
 	}
 	s.taskRunner = r
 	r.Start(ctx, every)
+}
+
+// builderWorking is taskq.Runner.Working: whether the builder session on
+// paneID has background work running. A session that cannot be asked counts
+// as having none, so its part asks for a person rather than waiting unseen.
+func (s *Server) builderWorking(paneID string) bool {
+	p, ok := s.mgr.RunnerPane(paneID)
+	if !ok || s.runners == nil {
+		return false
+	}
+	works, err := s.runners.BackgroundWork(p.SessionID)
+	if err != nil {
+		log.Printf("tasks: whether builder %s has background work was not read, taken as none: %v", p.SessionID, err)
+		return false
+	}
+	return works
 }
 
 // TaskJobHandlers is the daemon's side of each kind of job the task queue

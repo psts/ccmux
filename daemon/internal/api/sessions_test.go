@@ -154,6 +154,14 @@ func (f *fakeRunners) SetWanted(id, wanted string) error {
 	return nil
 }
 
+// BackgroundWork: s1 has some; every other session cannot be asked.
+func (f *fakeRunners) BackgroundWork(id string) (bool, error) {
+	if id != "s1" {
+		return false, store.ErrNoSession
+	}
+	return true, nil
+}
+
 func (f *fakeRunners) RestartBetweenTurns(id string) error { return f.Restart(id) }
 
 func (f *fakeRunners) StartOver(id string) error {

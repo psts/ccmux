@@ -108,8 +108,16 @@ type Runner struct {
 	// window id -> 1 to 9, 1 served first (ByPriority). Nil, or an error,
 	// serves every window in queue order.
 	WindowPriorities func() (map[string]int, error)
-	Root             string // where worktrees and briefs go
-	Now              func() time.Time
+	// Working says whether the session on a pane has background work running
+	// (quiet.go). Asked under Lock, so it must answer within seconds; false
+	// for "could not ask". Nil means none ever has.
+	Working func(paneID string) bool
+	Root    string // where worktrees and briefs go
+	Now     func() time.Time
+
+	// worked is when each part's background work was last seen running, by
+	// the part's id (quiet.go). Guarded by Lock.
+	worked map[int64]time.Time
 
 	// parked is the built features waiting on a person's own folder (its
 	// trunk has uncommitted changes, say), by id: they hold no slot
@@ -250,7 +258,7 @@ func (r *Runner) watch(parts []store.Part, untold map[int64]bool) bool {
 		st, ok := r.Host.TaskPane(p.PaneID)
 		next, moved := Judge(p, st, ok, now)
 		if moved && next.Note == noteQuiet {
-			next = r.nudge(p, next)
+			next, moved = r.quiet(p, next, st, now)
 		}
 		if moved && r.savePart(next) {
 			parts[i] = next
@@ -258,25 +266,6 @@ func (r *Runner) watch(parts []store.Part, untold map[int64]bool) bool {
 		}
 	}
 	return changed
-}
-
-// nudge stands between a quiet worker and a person, once per run of a
-// part: was is the part at work, quiet is what Judge made of it (waiting on
-// a person, "stopped without reporting"). The first time, the worker is
-// asked over the bus to report and the part stays at work, marked as
-// asked; the message counts as a prompt, so its old Stop no longer reads
-// as quiet. A worker already asked, or one nobody can reach, is the
-// person's. Under the lock.
-func (r *Runner) nudge(was, quiet store.Part) store.Part {
-	if was.Note == noteNudged {
-		return quiet
-	}
-	if err := r.Host.TellWorker(was.PaneID, "", nudgeText(was.TaskID)); err != nil {
-		log.Printf("tasks: #%d part in %s stopped without reporting and could not be asked: %v", was.TaskID, was.RepoPath, err)
-		return quiet
-	}
-	was.Note = noteNudged
-	return was
 }
 
 // rollup sets each started task's status from its parts.

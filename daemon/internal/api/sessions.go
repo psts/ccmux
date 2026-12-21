@@ -44,6 +44,7 @@ type runnerSupervisor interface {
 	StartOver(sessionID string) error
 	RestartBetweenTurns(sessionID string) error
 	Liveness(sessionID string) (string, error)
+	BackgroundWork(sessionID string) (bool, error)
 	Sleep(sessionID string, fresh bool) error
 	SetFresh(sessionID string, fresh bool) error
 	ReplyCard(ctx context.Context, sessionID string, r runner.CardReply) (bool, error)

@@ -680,6 +680,15 @@ watchdog, reports, the merge and tidy-up jobs, send-back.
   that ended, not a person typing. "A person typed" comes from the prompt
   route (`api.personTyped`), because a runner's own prompt hook is not heard.
   A new way to prompt a builder as a person must call `NoteTaskPrompt` too.
+- **A builder that only waits is not "Needs you"** (`taskq/quiet.go`). A
+  turn that ended 10 minutes ago with no report gets one reminder, whatever
+  runs. After it, a builder with background work running (a command that
+  ends at a teammate's commit) is left alone for up to 2 hours; a dev server
+  looks the same from here, so it is a limit and the reminder comes first.
+  The question reads the whole snapshot under the queue's lock: once a
+  minute at most, never in `TaskPane`. Any new sign that is not a question
+  clears the watchdog's own "stopped without reporting"; a builder's own
+  "stuck" report still wants a person.
 - **Gone means asleep.** A builder's Claude counts as exited when its row
   says asleep, never when its unit is down between two restarts.
 - **Names are the task's**: `<repo>-task-<n>` on the bus. A repo's plain name

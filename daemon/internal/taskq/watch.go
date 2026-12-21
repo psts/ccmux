@@ -109,18 +109,22 @@ const noteNudged = "stopped without reporting; ccmux asked it to report"
 // reporting. Most such workers are waiting for something to wake them that
 // never will: a commit review that found nothing sends no message.
 func nudgeText(taskID int64) string {
-	return fmt.Sprintf(`[ccmux] Task #%d: you ended your turn a while ago without reporting, and
-nothing is going to wake you: a clean review sends no message, and nobody
-is watching this session. Do one of these now:
+	return fmt.Sprintf(`[ccmux] Task #%d: you ended your turn a while ago without reporting. Most
+often nothing is going to wake you: a clean review sends no message, and
+nobody is watching this session. Do one of these now:
 
 - Your part is done, committed and its checks are green: call the tasks
   tool with action "report", status "done".
 - You were waiting for something (a review, an install, a test run): look
   at it yourself now, finish, then report.
+- You are waiting for something that is not there yet (a teammate's
+  commit): make sure a background command of yours is running that ends
+  when it comes, then end your turn. While one runs you have up to two
+  hours.
 - You cannot go on: report "stuck" with exactly what you need.
 
-This is the only reminder. If you stop again without a report, the task
-waits for a person.`, taskID)
+This is the only reminder. If you stop again without a report, and with no
+background command running, the task waits for a person.`, taskID)
 }
 
 // noteSettling is a built feature's note while its merge waits for a
@@ -179,9 +183,18 @@ func unanswered(t store.Part, st PaneState) bool {
 // it: they typed into its session, or answered the question it asked. Only
 // a signal newer than the part's last change counts, so the Stop that ends a
 // worker's own "stuck" report does not read as an answer.
+//
+// A part the watcher itself called quiet goes back to work on any sign that
+// is not a question: a teammate's message can start a turn in it that is
+// over again before the next pass. It keeps the mark of a builder already
+// asked to report, or each such message would buy it one more reminder.
 func judgeWaitingOnYou(t store.Part, st PaneState) (store.Part, bool) {
 	if st.At <= t.UpdatedAt {
 		return t, false
+	}
+	if (t.Note == noteQuiet || t.Note == noteUnanswered) && !st.asking() && !st.prompted() {
+		t.Status, t.Note = Running, noteNudged
+		return t, true
 	}
 	// Asking or silent, any newer sign that is not another question means
 	// it moved on; after its own "stuck" report only a person typing does.
