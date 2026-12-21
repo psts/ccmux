@@ -589,9 +589,62 @@ func TestNotProved(t *testing.T) {
 		{logins.Status{State: store.LoginUnknown}, "did not load", "was not there"},
 		{logins.Status{State: store.LoginSignedOut, Detail: "seen"}, "was not there", "could not check"},
 	} {
-		if got := notProved(c.st); !strings.Contains(got, c.has) || strings.Contains(got, c.hasNo) {
-			t.Errorf("%+v: %q, want %q and not %q", c.st, got, c.has, c.hasNo)
+		for _, lasting := range []bool{false, true} {
+			got := notProved(c.st, lasting)
+			if !strings.Contains(got, c.has) || strings.Contains(got, c.hasNo) {
+				t.Errorf("%+v, lasting %v: %q, want %q and not %q", c.st, lasting, got, c.has, c.hasNo)
+			}
+			// Only a signed-out site that gave no lasting cookie may be to blame.
+			want := c.st.State == store.LoginSignedOut && !lasting
+			if strings.Contains(got, noLastingLogin) != want {
+				t.Errorf("%+v, lasting %v: %q, says %q: want %v", c.st, lasting, got, noLastingLogin, want)
+			}
 		}
+	}
+}
+
+// noLastingLogin is what a person reads when the site may have dropped the
+// login itself.
+const noLastingLogin = "it gave no lasting login"
+
+// A log out button that is gone when the site is opened again: the answer
+// says so, blames the site's cookies only when none of them lasts, names no
+// cookie, and the login keeps the check it had.
+func TestLogins_DetectSaysWhenTheSiteKeepsNoLogin(t *testing.T) {
+	session := logins.InspectCookie{Name: "sid-mark", Domain: "tree.example"}
+	lasting := logins.InspectCookie{Name: "keep-mark", Domain: "tree.example", Lasting: true}
+	for name, c := range map[string]struct {
+		cookies []logins.InspectCookie
+		says    bool
+	}{
+		"only a session cookie":       {[]logins.InspectCookie{session}, true},
+		"a lasting one after another": {[]logins.InspectCookie{session, lasting}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := newLoginsRig(t)
+			repo, _, _ := k.levels()
+			id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login"}`)
+			before, _ := k.st.Login(id)
+			k.pool.set(func() {
+				k.pool.inspectRes["signed_in"] = logins.InspectResult{
+					URL:       "https://tree.example/home",
+					Cookies:   c.cookies,
+					Landmarks: []logins.InspectLandmark{{Selector: "#out", Text: "Log out", Score: 105}},
+				}
+				k.pool.state[id] = store.LoginSignedOut
+			})
+			rec := k.call("POST", "/v1/logins/"+id+"/detect", fromAway, "", "")
+			body := rec.Body.String()
+			if rec.Code != 409 || !strings.Contains(body, "was not there") || strings.Contains(body, noLastingLogin) != c.says {
+				t.Errorf("%d %s, want 409, and %q in it: %v", rec.Code, body, noLastingLogin, c.says)
+			}
+			if strings.Contains(body, "-mark") {
+				t.Errorf("the answer names a cookie: %s", body)
+			}
+			if after, _ := k.st.Login(id); after.Check != before.Check {
+				t.Errorf("the check is %+v, was %+v", after.Check, before.Check)
+			}
+		})
 	}
 }
 

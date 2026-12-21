@@ -12,6 +12,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -181,7 +182,7 @@ func (s *Server) detectSignedIn(ctx context.Context, l *store.Login, who string,
 	if err != nil {
 		return nil, logins.Status{}, err
 	}
-	st, err := s.proveDetected(ctx, updated)
+	st, err := s.proveDetected(ctx, updated, anyLasting(res.Cookies))
 	if err != nil {
 		s.undoDetectedCheck(ctx, l, who)
 		return nil, logins.Status{}, err
@@ -192,7 +193,8 @@ func (s *Server) detectSignedIn(ctx context.Context, l *store.Login, who string,
 
 // proveDetected sends a login with its new check to chrome-pool and wants
 // the site to say signed in by it. An error means the check is no good.
-func (s *Server) proveDetected(ctx context.Context, l *store.Login) (logins.Status, error) {
+// lasting is whether the open page had any cookie that lasts.
+func (s *Server) proveDetected(ctx context.Context, l *store.Login, lasting bool) (logins.Status, error) {
 	if door := s.sendLogin(ctx, l); door != "" {
 		return logins.Status{}, poolProblem(errors.New(door))
 	}
@@ -201,16 +203,27 @@ func (s *Server) proveDetected(ctx context.Context, l *store.Login) (logins.Stat
 		return logins.Status{}, err
 	}
 	if !st.SignedIn() {
-		return logins.Status{}, &keys.Problem{Kind: keys.Conflict, Msg: notProved(st)}
+		return logins.Status{}, &keys.Problem{Kind: keys.Conflict, Msg: notProved(st, lasting)}
 	}
 	return st, nil
 }
 
+// anyLasting is whether any cookie outlives the browser. True proves
+// nothing, it may be a tracker's; only false says something.
+func anyLasting(cookies []logins.InspectCookie) bool {
+	return slices.ContainsFunc(cookies, func(c logins.InspectCookie) bool { return c.Lasting })
+}
+
 // notProved is why what was found on the page was not kept. Unknown is not
-// "it was not there": the page may not have loaded.
-func notProved(st logins.Status) string {
+// "it was not there": the page may not have loaded. A site with no lasting
+// cookie may have dropped the login itself, if its browser restarted.
+func notProved(st logins.Status, lasting bool) string {
 	if st.State == store.LoginSignedOut {
-		return "found a log out button, but it was not there when ccmux opened the site again, so nothing was saved. Open the site and sign in, then try again, or set a selector under Edit -> Advanced"
+		why := "found a log out button, but it was not there when ccmux opened the site again, so nothing was saved. Open the site and sign in, then try again, or set a selector under Edit -> Advanced"
+		if !lasting {
+			why += `. The site may also have signed you out: it gave no lasting login, so look for a "keep me logged in" box when you sign in.`
+		}
+		return why
 	}
 	why := st.Detail
 	if why == "" {

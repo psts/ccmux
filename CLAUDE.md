@@ -582,6 +582,9 @@ runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
   landmark and check URL, save them (with `KeepAsks: true` on first-time
   detection so open/approved cards survive), push `PUT`, and verify
   `GET /status`; a pick the site does not confirm is taken back.
+  chrome-pool keeps its Chrome running when only the check changes (from its
+  release with task #361); before that the save restarted it, and a site with
+  only a session cookie could not finish setup.
   **Only a way to sign out ("Log out", "Logga ut") is picked**, by its words
   and never by chrome-pool's score: a header or "Cookie settings" (score 90)
   is on a signed-out page too, and `status` says signed_in wherever the saved
