@@ -560,7 +560,8 @@ runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
   on that same level in `keys` via `store.Secret`, never in `logins` or any
   response/log/use row, `TestLogins_InlinePasswordIsInNoAnswerLogOrUseRow`;
   the key of a login marked "Ask me first" is marked too, or `with-keys`
-  would hand the password out with nobody asked;
+  would hand the password out with nobody asked; login and key are written
+  in one transaction, `store.LoginKey`, so a refusal changes neither;
   an expandable picker also lets a person choose an existing key of the
   login's level or wider, `logins.KeyLevels`). Manual CSS selectors sit
   under a collapsed **Advanced** section. "Log in" / "Log in again" is
@@ -571,7 +572,9 @@ runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
 - **Automatic selector detection** (task #360, `logins/detect.go`,
   `api/logins_detect.go`): adding or editing a login with a password/key and
   empty form selectors runs best-effort `POST /login/{id}/inspect`
-  (`mode: "form"`) and saves a single-step form if found. For a login with
+  (`mode: "form"`) and saves a single-step form if found; an edit does so
+  only when the address, the key or the password changed (`movesForm`), since
+  it can take a minute. For a login with
   no `signedInSelector` yet, `POST /v1/logins/{id}/detect`, `POST
   /v1/logins/{id}/check`, and clicking **Done** on an in-chat `login` card
   inspect the open browser (`mode: "signed_in"`) **before** any `PUT` (so
@@ -583,7 +586,8 @@ runner: `claudeserve/logins.mjs`; card: `web/threadloginasks*.js`.
   and never by chrome-pool's score: a header or "Cookie settings" (score 90)
   is on a signed-out page too, and `status` says signed_in wherever the saved
   selector is found, so a wrong pick would read "Signed in" for good. A site
-  that shows none needs a selector under Advanced. First-time detection on an "Ask me first" login needs no
+  that shows none needs a selector under Advanced. Clearing the selector
+  makes the login's state unknown again. First-time detection on an "Ask me first" login needs no
   passkey; overwriting an existing selector or editing an inline password on
   one requires a passkey touch.
 

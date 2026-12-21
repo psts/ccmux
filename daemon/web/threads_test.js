@@ -2218,6 +2218,39 @@ test("I've signed in on a login that is set up checks it, and never detects agai
   assert.equal(sheet.querySelector(".login-signin-strip"), null, "and goes when it says signed in");
 });
 
+test("a detection that fails keeps the way back: the strip, its button and why", async () => {
+  const sent = [];
+  const routes = [[/^POST \/v1\/logins\/[^/]+\/detect$/, () => { sent.push(["DETECT"]); return { fail: 409, error: "could not find a log out button" }; }]];
+  const { p, sheet } = await loginsOf([heritage({ state: "unknown", lastChecked: 0, check: { url: "", signedInSelector: "" } })], sent, { routes });
+  press(sheet, "Log in");
+  await p.settle();
+  press(sheet, "I've signed in");
+  await p.settle();
+  assert.match(sheet.querySelector(".cap-error").textContent, /^heritage: could not find a log out button/);
+  assert.ok(sheet.querySelector(".login-signin-strip"), "the strip stays");
+  assert.equal(sheet.querySelector(".login-signed-in-btn").disabled, false);
+  press(sheet, "I've signed in");
+  await p.settle();
+  assert.deepEqual(sent.map((c) => c[0]), ["OPEN", "DETECT", "DETECT"], "and can be pressed again");
+});
+
+test("Re-detect asks for the passkey first on a login that asks first, and not on another", async () => {
+  for (const ask of [true, false]) {
+    const sent = [];
+    const k = await keyPage({ routes: loginRoutes([heritage({ ask, state: "unknown" })], sent) });
+    await k.tap(k.sheet, "Site logins");
+    await k.tap(k.sheet, "Re-detect");
+    assert.equal(k.asks(), ask);
+    if (ask) {
+      assert.match(k.ask.textContent, /re-detect heritage/);
+      assert.deepEqual(sent, [], "nothing before the touch");
+      await k.go();
+    }
+    assert.deepEqual(sent.map((c) => c[0]), ["DETECT"]);
+    assert.equal(k.note(), "heritage: Signed in.");
+  }
+});
+
 test("simple login saves with only name + URL + password, and Log in -> I've signed in calls /detect", async () => {
   const sent = [];
   const { p, sheet } = await loginsOf([heritage({ id: "fresh-1", name: "fresh", state: "unknown", lastChecked: 0, check: { url: "", signedInSelector: "" } })], sent, { detectNote: "This site uses a multi-step login form." });

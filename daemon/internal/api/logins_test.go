@@ -741,3 +741,208 @@ func TestLogins_DetectSignedInOrderAndPasskey(t *testing.T) {
 		t.Fatalf("check learned nothing: %+v", l.Check)
 	}
 }
+
+// keyNow is a repo key as it is stored, with its value; nil for none.
+func (k *loginsRig) keyNow(name string) (*store.Key, string) {
+	k.t.Helper()
+	list, err := k.st.Keys([]store.KeyScope{{Scope: store.KeyRepo, ScopeID: k.app}})
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	vals, err := k.st.KeyValues()
+	if err != nil {
+		k.t.Fatal(err)
+	}
+	for i := range list {
+		if list[i].Name != name {
+			continue
+		}
+		for _, v := range vals {
+			if v.Name == name {
+				return &list[i], string(v.Value)
+			}
+		}
+	}
+	return nil, ""
+}
+
+// A typed password that may not go into its key saves nothing at all: no
+// login, no moved address, no ended card, nothing sent to chrome-pool.
+func TestLogins_ARefusedPasswordChangesNothing(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	pat := k.browser("pat@example.com")
+	marked := func(name string) {
+		t.Helper()
+		if rec := k.call("POST", repo+"/keys", fromAway, "", `{"name":"`+name+`","value":"kept-value-1","ask":true}`); rec.Code != 201 {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	add := `{"name":"fresh","address":"https://fresh.example/login","password":"typed-value-1"}`
+	marked("LOGIN_FRESH_PASSWORD")
+	if got := refusal(pat.send("POST", repo+"/logins", add)); got != "401 locked" {
+		t.Fatalf("add onto a marked key = %s", got)
+	}
+	if list, _ := k.st.Logins([]store.KeyScope{{Scope: store.KeyRepo, ScopeID: k.app}}); len(list) != 0 {
+		t.Fatalf("the refused login was saved: %+v", list)
+	}
+
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login"}`)
+	marked("LOGIN_TREE_PASSWORD")
+	if got := k.use("p-main", "tree"); got != "waiting 1" {
+		t.Fatalf("use = %s", got)
+	}
+	before, _ := k.st.Login(id)
+	did := len(k.pool.did(id))
+	change := `{"address":"https://moved.example/login","password":"typed-value-1"}`
+	if got := refusal(pat.send("PATCH", "/v1/logins/"+id, change)); got != "401 locked" {
+		t.Fatalf("change onto a marked key = %s", got)
+	}
+	if after, _ := k.st.Login(id); *after != *before {
+		t.Errorf("the refused change left %+v, was %+v", after, before)
+	}
+	if asks, _ := k.st.OpenLoginAsks(); len(asks) != 1 {
+		t.Errorf("open cards = %+v, want the one that was", asks)
+	}
+	if n := len(k.pool.did(id)); n != did {
+		t.Errorf("chrome-pool was called: %v", k.pool.did(id)[did:])
+	}
+	for _, name := range []string{"LOGIN_FRESH_PASSWORD", "LOGIN_TREE_PASSWORD"} {
+		if _, v := k.keyNow(name); v != "kept-value-1" {
+			t.Errorf("%s was overwritten", name)
+		}
+	}
+
+	// After a touch both go through, and the keys go on asking.
+	pat.unlock(t, pat.register(t, "Mac"))
+	if rec := pat.send("POST", repo+"/logins", add); rec.Code != 201 {
+		t.Fatalf("add after a touch: %d %s", rec.Code, rec.Body)
+	}
+	if rec := pat.send("PATCH", "/v1/logins/"+id, change); rec.Code != 200 {
+		t.Fatalf("change after a touch: %d %s", rec.Code, rec.Body)
+	}
+	if after, _ := k.st.Login(id); after.Address != "https://moved.example/login" || after.PasswordKey != "LOGIN_TREE_PASSWORD" {
+		t.Errorf("changed login = %+v", after)
+	}
+	for _, name := range []string{"LOGIN_FRESH_PASSWORD", "LOGIN_TREE_PASSWORD"} {
+		if key, v := k.keyNow(name); v != "typed-value-1" || !key.Ask {
+			t.Errorf("%s: new value %v, asks %v; want both", name, v == "typed-value-1", key.Ask)
+		}
+	}
+}
+
+// A name that is taken leaves the password of the login that has it alone.
+func TestLogins_ATakenNameLeavesTheOtherLoginsPassword(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","password":"first-value"}`)
+	rec := k.call("POST", repo+"/logins", fromAway, "", `{"name":"tree","address":"https://other.example/login","password":"second-value"}`)
+	if _, v := k.keyNow("LOGIN_TREE_PASSWORD"); rec.Code != 409 || v != "first-value" {
+		t.Fatalf("%d %s, first password kept: %v", rec.Code, rec.Body, v == "first-value")
+	}
+}
+
+// A new password for a login on a key a person picked goes into that key,
+// and ends no card: nothing a card showed has changed.
+func TestLogins_ANewPasswordGoesIntoTheKeyTheLoginNames(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	k.add(t, repo, "MH_PASS", "old-value")
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","passwordKey":"MH_PASS"}`)
+	if got := k.use("p-main", "tree"); got != "waiting 1" {
+		t.Fatalf("use = %s", got)
+	}
+	k.away(t, "PATCH", "/v1/logins/"+id, `{"password":"new-value"}`)
+	if key, v := k.keyNow("MH_PASS"); v != "new-value" || key.Ask {
+		t.Errorf("the picked key has the new value: %v, asks: %v", v == "new-value", key.Ask)
+	}
+	if key, _ := k.keyNow("LOGIN_TREE_PASSWORD"); key != nil {
+		t.Error("a second key was made")
+	}
+	if l, _ := k.st.Login(id); l.PasswordKey != "MH_PASS" {
+		t.Errorf("the login names %q now", l.PasswordKey)
+	}
+	if asks, _ := k.st.OpenLoginAsks(); len(asks) != 1 {
+		t.Errorf("open cards = %+v, want the one that was", asks)
+	}
+}
+
+// The site is looked at for a login form only when a change can have made
+// it another one.
+func TestLogins_OnlyAChangeToTheSiteOrPasswordLooksForAForm(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","password":"first-value"}`)
+	inspects := func() (n int) {
+		for _, call := range k.pool.did(id) {
+			if strings.HasSuffix(call, "/inspect") {
+				n++
+			}
+		}
+		return n
+	}
+	for _, c := range []struct {
+		body string
+		want int
+	}{
+		{`{"username":"pat"}`, 0},
+		{`{"check":{"url":"","signedInSelector":"#out"}}`, 0},
+		{`{"address":"https://tree.example/signin"}`, 1},
+		{`{"password":"second-value"}`, 1},
+		{`{"passwordKey":"OTHER"}`, 1},
+		{`{"ask":true}`, 0},
+	} {
+		was := inspects()
+		out := k.away(t, "PATCH", "/v1/logins/"+id, c.body)
+		if got := inspects() - was; got != c.want || (out["detectNote"] != nil) != (c.want == 1) {
+			t.Errorf("%s: looked %d times, want %d; note %v", c.body, got, c.want, out["detectNote"])
+		}
+	}
+}
+
+// A login whose selector is taken away was last said to be signed in by
+// that selector, so nothing is known of it any more. Another selector, or
+// another part, leaves what was said.
+func TestLogins_AClearedSelectorTakesTheStateWithIt(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","check":{"url":"","signedInSelector":"#out"}}`)
+	k.signedIn(id, true)
+	k.away(t, "POST", "/v1/logins/"+id+"/check", "")
+	for _, body := range []string{`{"username":"pat"}`, `{"check":{"url":"","signedInSelector":"#bye"}}`} {
+		k.away(t, "PATCH", "/v1/logins/"+id, body)
+		if l, _ := k.st.Login(id); l.State != store.LoginSignedIn || l.LastChecked == 0 {
+			t.Fatalf("%s changed the state: %+v", body, l)
+		}
+	}
+	out := k.away(t, "PATCH", "/v1/logins/"+id, `{"check":{"url":"","signedInSelector":""}}`)
+	l, _ := k.st.Login(id)
+	if l.State != store.LoginUnknown || l.LastChecked != 0 || l.LastingCookie {
+		t.Errorf("stored: %+v", l)
+	}
+	if got := out["login"].(map[string]any); got["state"] != store.LoginUnknown || got["lastChecked"] != 0.0 {
+		t.Errorf("answered: %v", got)
+	}
+}
+
+// A login with a password key and no form (a site that asks in two steps)
+// asks a person when it is signed out. Its password is not read for that.
+func TestLogins_ALoginWithNoFormAsksAPersonAndLeavesTheKeyAlone(t *testing.T) {
+	k := newLoginsRig(t)
+	repo, _, _ := k.levels()
+	k.add(t, repo, "MH_PASS", "a-password")
+	id := k.addLogin(repo, `{"name":"tree","address":"https://tree.example/login","passwordKey":"MH_PASS","check":{"url":"","signedInSelector":"#out"}}`)
+	k.signedIn(id, false)
+	if got := k.use("p-main", "tree"); got != "waiting 1" {
+		t.Fatalf("use = %s, want a card", got)
+	}
+	if asks, _ := k.st.OpenLoginAsks(); len(asks) != 1 || asks[0].Kind != store.LoginAskLogin {
+		t.Errorf("cards = %+v", asks)
+	}
+	if len(k.pool.relogins) != 0 {
+		t.Errorf("the password was sent with no form to fill (%d times)", len(k.pool.relogins))
+	}
+	if key, _ := k.keyNow("MH_PASS"); key.LastUsedAt != 0 {
+		t.Error("the key was read")
+	}
+}

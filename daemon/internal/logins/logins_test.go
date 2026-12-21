@@ -43,7 +43,7 @@ func site(name string) store.Login {
 func mustAdd(t *testing.T, b *Book, at store.KeyScope, l store.Login) *store.Login {
 	t.Helper()
 	l.KeyScope = at
-	got, err := b.Add(l, "pat@example.com")
+	got, err := b.Add(l, nil, "pat@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,18 +118,18 @@ func TestWhatALoginMayHold(t *testing.T) {
 		"half a form":             {Name: "a", Address: "https://a.example", Check: check, Form: store.LoginForm{PasswordSelector: "#p", SubmitSelector: "button"}},
 	} {
 		l.KeyScope = repoA[2]
-		if _, err := b.Add(l, "pat"); kindOf(err) != keys.Invalid {
+		if _, err := b.Add(l, nil, "pat"); kindOf(err) != keys.Invalid {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	// Empty signedInSelector and passwordKey without form selectors are allowed
 	// (selectors can be auto-detected later).
-	minimal, err := b.Add(store.Login{KeyScope: repoA[2], Name: "minimal", Address: "https://min.example/login", PasswordKey: "MIN_PASS"}, "pat")
+	minimal, err := b.Add(store.Login{KeyScope: repoA[2], Name: "minimal", Address: "https://min.example/login", PasswordKey: "MIN_PASS"}, nil, "pat")
 	if err != nil || minimal.Check.SignedInSelector != "" || minimal.PasswordKey != "MIN_PASS" {
 		t.Fatalf("minimal login without selectors: %+v, %v", minimal, err)
 	}
 	ok := store.Login{KeyScope: repoA[2], Name: "my-heritage-2", Address: " https://www.myheritage.se/ ", Check: check, Form: form, Username: " pat@example.com ", PasswordKey: "SITE_PASSWORD"}
-	got, err := b.Add(ok, "pat")
+	got, err := b.Add(ok, nil, "pat")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestWhatALoginMayHold(t *testing.T) {
 	if !strings.HasPrefix(got.ID, "my-heritage-2-") || len(got.ID) > 40 || !nameShape.MatchString(got.ID) {
 		t.Errorf("its id %q is not a door's name", got.ID)
 	}
-	if _, err := b.Add(ok, "pat"); kindOf(err) != keys.Conflict {
+	if _, err := b.Add(ok, nil, "pat"); kindOf(err) != keys.Conflict {
 		t.Errorf("a second of the name on the level: %v", err)
 	}
 }

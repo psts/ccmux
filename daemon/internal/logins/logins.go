@@ -208,7 +208,7 @@ type Store interface {
 	Logins(scopes []store.KeyScope) ([]store.Login, error)
 	LoginsUsedSince(since int64) ([]store.Login, error)
 	Login(id string) (*store.Login, error)
-	AddLogin(l store.Login, use store.LoginUse) error
+	AddLogin(l store.Login, key *store.LoginKey, use store.LoginUse) error
 	ChangeLogin(id string, c store.LoginChange, use store.LoginUse) error
 	DeleteLogin(id string, use store.LoginUse) error
 	SetLoginState(id, state string, lasting bool, at int64) error
@@ -301,8 +301,10 @@ func (b *Book) Find(scopes []store.KeyScope, name string) (*store.Login, error) 
 	return nil, &keys.Problem{Kind: keys.Missing, Msg: msg + ". A person adds one under Logins in ccmux."}
 }
 
-// Add saves a new login, by who: its level and what it holds are in l.
-func (b *Book) Add(l store.Login, who string) (*store.Login, error) {
+// Add saves a new login, by who: its level and what it holds are in l. key
+// is the password that was typed for it, nil for none; both are saved, or
+// neither.
+func (b *Book) Add(l store.Login, key *store.LoginKey, who string) (*store.Login, error) {
 	l.Name = strings.TrimSpace(l.Name)
 	if err := CheckName(l.Name); err != nil {
 		return nil, err
@@ -311,20 +313,46 @@ func (b *Book) Add(l store.Login, who string) (*store.Login, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := checkKey(key); err != nil {
+		return nil, err
+	}
 	if l.ID, err = NewID(l.Name); err != nil {
 		return nil, err
 	}
 	l.CreatedAt = b.now()
 	l.UpdatedAt, l.State = l.CreatedAt, store.LoginUnknown
-	err = b.Store.AddLogin(l, store.LoginUse{Name: l.Name, KeyScope: l.KeyScope, At: l.CreatedAt, Action: store.LoginAdded, Who: who})
+	err = b.Store.AddLogin(l, key, store.LoginUse{Name: l.Name, KeyScope: l.KeyScope, At: l.CreatedAt, Action: store.LoginAdded, Who: who})
 	if errors.Is(err, store.ErrLoginTaken) {
 		return nil, &keys.Problem{Kind: keys.Conflict, Msg: l.Name + " is already there. Use Edit to change it."}
 	}
 	if err != nil {
-		return nil, err
+		return nil, asksProblem(err, l.Name, key)
 	}
 	b.forget()
 	return &l, nil
+}
+
+// checkKey checks the password typed for a login, when one was.
+func checkKey(k *store.LoginKey) error {
+	if k == nil {
+		return nil
+	}
+	if err := keys.CheckName(k.Name); err != nil || k.Value == nil {
+		return err
+	}
+	return keys.CheckValue(*k.Value)
+}
+
+// asksProblem puts the refusal of a login, or of its key, that asks a
+// person first in words; any other error stays as it is.
+func asksProblem(err error, name string, key *store.LoginKey) error {
+	switch {
+	case errors.Is(err, store.ErrLoginAsks):
+		return &keys.Problem{Kind: keys.NeedsTouch, Msg: name + ` is marked "Ask me first": use your passkey to change where it goes or to switch that off`}
+	case errors.Is(err, store.ErrKeyAsks) && key != nil:
+		return &keys.Problem{Kind: keys.NeedsTouch, Msg: key.Name + ` is marked "Ask me first": use your passkey to replace its value`}
+	}
+	return err
 }
 
 // changed is a login with a change laid over it.
@@ -346,6 +374,9 @@ func changed(l store.Login, c store.LoginChange) store.Login {
 	}
 	if c.Ask != nil {
 		l.Ask = *c.Ask
+	}
+	if c.Unsets() {
+		l.State, l.LastingCookie, l.LastChecked = store.LoginUnknown, false, 0
 	}
 	return l
 }
@@ -386,13 +417,13 @@ func (b *Book) Change(id string, c store.LoginChange, who string) (*store.Login,
 	if err != nil {
 		return nil, err
 	}
+	if err := checkKey(c.Key); err != nil {
+		return nil, err
+	}
 	l.UpdatedAt, l.Synced = b.now(), false
 	err = b.Store.ChangeLogin(id, tidied(c, l), store.LoginUse{Name: l.Name, KeyScope: l.KeyScope, At: l.UpdatedAt, Action: store.LoginChanged, Who: who})
-	if errors.Is(err, store.ErrLoginAsks) {
-		return nil, &keys.Problem{Kind: keys.NeedsTouch, Msg: l.Name + ` is marked "Ask me first": use your passkey to change where it goes or to switch that off`}
-	}
 	if err != nil {
-		return nil, err
+		return nil, asksProblem(err, l.Name, c.Key)
 	}
 	return &l, nil
 }

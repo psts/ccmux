@@ -129,7 +129,7 @@ func (s *Server) checkLoginsInUse(ctx context.Context, now time.Time) {
 			return
 		}
 		if l.Check.SignedInSelector == "" {
-			continue
+			continue // not set up: its state is unknown already (LoginChange.Unsets)
 		}
 		st, err := s.loginStatus(ctx, &l)
 		if err != nil {

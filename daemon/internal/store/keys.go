@@ -179,21 +179,27 @@ func (s *SQLite) Key(id int64) (*Key, error) {
 // AddKey saves a new key and the record that use.Who added it.
 func (s *SQLite) AddKey(k Key, value Secret, use KeyUse) (int64, error) {
 	var id int64
-	err := s.inTx(func(tx *sql.Tx) error {
-		res, err := tx.Exec(`INSERT INTO keys (scope, scope_id, name, note, value, ask, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)
-ON CONFLICT(scope, scope_id, name) DO NOTHING`, k.Scope, k.ScopeID, k.Name, k.Note, string(value), k.Ask, k.CreatedAt, k.UpdatedAt)
-		if err != nil {
-			return err
-		}
-		if n, err := res.RowsAffected(); err != nil || n == 0 {
-			return errors.Join(err, ErrKeyTaken)
-		}
-		if id, err = res.LastInsertId(); err != nil {
-			return err
-		}
-		return addKeyUse(tx, use)
+	err := s.inTx(func(tx *sql.Tx) (err error) {
+		id, err = addKey(tx, k, value, use)
+		return err
 	})
 	return id, err
+}
+
+func addKey(tx *sql.Tx, k Key, value Secret, use KeyUse) (int64, error) {
+	res, err := tx.Exec(`INSERT INTO keys (scope, scope_id, name, note, value, ask, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?)
+ON CONFLICT(scope, scope_id, name) DO NOTHING`, k.Scope, k.ScopeID, k.Name, k.Note, string(value), k.Ask, k.CreatedAt, k.UpdatedAt)
+	if err != nil {
+		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return 0, errors.Join(err, ErrKeyTaken)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return 0, err
+	}
+	return id, addKeyUse(tx, use)
 }
 
 // KeyChange is what to change of a key; nil leaves a part as it is.
@@ -211,25 +217,27 @@ type KeyChange struct {
 // otherwise switch the asking off. That is judged on the row as it is in
 // this very step. A key that is not there is sql.ErrNoRows.
 func (s *SQLite) ChangeKey(id int64, c KeyChange, use KeyUse) error {
-	return s.inTx(func(tx *sql.Tx) error {
-		if _, err := tx.Exec(`UPDATE keys SET updated_at=? WHERE id=?`, use.At, id); err != nil {
-			return err
-		}
-		var asks bool
-		if err := tx.QueryRow(`SELECT ask FROM keys WHERE id=?`, id).Scan(&asks); err != nil {
-			return err
-		}
-		if asks && !c.Unlocked && (c.Value != nil || (c.Ask != nil && !*c.Ask)) {
-			return ErrKeyAsks
-		}
-		if err := setKey(tx, id, c); err != nil {
-			return err
-		}
-		if err := endKeyAsks(tx, id, use.At); err != nil {
-			return err
-		}
-		return logChange(tx, c, asks, use)
-	})
+	return s.inTx(func(tx *sql.Tx) error { return changeKey(tx, id, c, use) })
+}
+
+func changeKey(tx *sql.Tx, id int64, c KeyChange, use KeyUse) error {
+	if _, err := tx.Exec(`UPDATE keys SET updated_at=? WHERE id=?`, use.At, id); err != nil {
+		return err
+	}
+	var asks bool
+	if err := tx.QueryRow(`SELECT ask FROM keys WHERE id=?`, id).Scan(&asks); err != nil {
+		return err
+	}
+	if asks && !c.Unlocked && (c.Value != nil || (c.Ask != nil && !*c.Ask)) {
+		return ErrKeyAsks
+	}
+	if err := setKey(tx, id, c); err != nil {
+		return err
+	}
+	if err := endKeyAsks(tx, id, use.At); err != nil {
+		return err
+	}
+	return logChange(tx, c, asks, use)
 }
 
 func setKey(tx *sql.Tx, id int64, c KeyChange) error {

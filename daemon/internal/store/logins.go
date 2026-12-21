@@ -4,8 +4,9 @@
 // internal/logins owns the rules; this file keeps the rows, the record of
 // what was done with each login, and which sessions hold one now.
 //
-// No password is ever in here. A login names the key that holds it
-// (password_key, a row of keys), and the value is read only when the login
+// No password is ever in these tables. A login names the key that holds it
+// (password_key, a row of keys; a typed one is written there in the same
+// step as the login, LoginKey), and the value is read only when the login
 // is made again (internal/api).
 package store
 
@@ -216,8 +217,50 @@ func (s *SQLite) Login(id string) (*Login, error) {
 	return &l, nil
 }
 
-// AddLogin saves a new login and the record that use.Who added it.
-func (s *SQLite) AddLogin(l Login, use LoginUse) error {
+// LoginKey is the key of a login's password, written in the same step as
+// the login: neither is saved without the other. With a Value the key is
+// made, or gets it (ErrKeyAsks for one that asks a person first, unless
+// Unlocked). Ask marks the key "Ask me first"; false leaves its mark. Note
+// is a new key's.
+type LoginKey struct {
+	KeyScope
+	Name, Note    string
+	Value         *Secret
+	Ask, Unlocked bool
+}
+
+// putLoginKey writes a login's key; by is who saves the login, and when.
+func putLoginKey(tx *sql.Tx, k *LoginKey, by LoginUse) error {
+	if k == nil {
+		return nil
+	}
+	use := KeyUse{Name: k.Name, KeyScope: k.KeyScope, At: by.At, Who: by.Who, Action: KeyAdded}
+	var id int64
+	var asks bool
+	err := tx.QueryRow(`SELECT id, ask FROM keys WHERE scope=? AND scope_id=? AND name=?`, k.Scope, k.ScopeID, k.Name).Scan(&id, &asks)
+	if errors.Is(err, sql.ErrNoRows) {
+		if k.Value == nil {
+			return nil // nothing to mark
+		}
+		_, err = addKey(tx, Key{KeyScope: k.KeyScope, Name: k.Name, Note: k.Note, Ask: k.Ask, CreatedAt: by.At, UpdatedAt: by.At}, *k.Value, use)
+	}
+	if err != nil || id == 0 {
+		return err
+	}
+	c := KeyChange{Value: k.Value, Unlocked: k.Unlocked}
+	if k.Ask && !asks {
+		c.Ask = &k.Ask
+	}
+	if c.Value == nil && c.Ask == nil {
+		return nil // as it should be: its approvals stand
+	}
+	use.Action = KeyChanged
+	return changeKey(tx, id, c, use)
+}
+
+// AddLogin saves a new login, its key (nil for none typed) and the record
+// that use.Who added it, all or nothing.
+func (s *SQLite) AddLogin(l Login, key *LoginKey, use LoginUse) error {
 	check, form, err := loginJSON(l.Check, l.Form)
 	if err != nil {
 		return err
@@ -231,6 +274,9 @@ VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(level, level_id, name) DO NOTHING
 		}
 		if n, err := res.RowsAffected(); err != nil || n == 0 {
 			return errors.Join(err, ErrLoginTaken)
+		}
+		if err := putLoginKey(tx, key, use); err != nil {
+			return err
 		}
 		return addLoginUse(tx, use)
 	})
@@ -247,8 +293,9 @@ func loginJSON(c LoginCheck, f LoginForm) (check, form string, err error) {
 
 // LoginChange is what to change of a login; nil leaves a part as it is.
 // Unlocked says a person has just shown their passkey. KeepAsks leaves
-// open and approved cards in place (used only when filling an empty
-// signed-in selector during first-time detection).
+// open and approved cards in place: for what ccmux filled in by itself, and
+// for a new password, which changes nothing a card showed. Key is what to
+// write of the login's key in the same step.
 type LoginChange struct {
 	Address     *string
 	Check       *LoginCheck
@@ -258,13 +305,18 @@ type LoginChange struct {
 	Ask         *bool
 	Unlocked    bool
 	KeepAsks    bool
+	Key         *LoginKey
 }
 
 // site says whether a change is to where the login goes or what is typed
 // there, and not only to whether it asks.
 func (c LoginChange) site() bool {
-	return c.Address != nil || c.Check != nil || c.Form != nil || c.Username != nil || c.PasswordKey != nil
+	return c.Address != nil || c.Check != nil || c.Form != nil || c.Username != nil || c.PasswordKey != nil || (c.Key != nil && c.Key.Value != nil)
 }
+
+// Unsets says whether a change takes away what shows that someone is signed
+// in. What was last said of the login was said by that, so it goes too.
+func (c LoginChange) Unsets() bool { return c.Check != nil && c.Check.SignedInSelector == "" }
 
 func (c LoginChange) blocked(asks bool) bool {
 	return asks && !c.Unlocked && (c.site() || (c.Ask != nil && !*c.Ask))
@@ -290,6 +342,9 @@ func (s *SQLite) ChangeLogin(id string, c LoginChange, use LoginUse) error {
 			return ErrLoginAsks
 		}
 		if err := setLogin(tx, id, c); err != nil {
+			return err
+		}
+		if err := putLoginKey(tx, c.Key, use); err != nil {
 			return err
 		}
 		if !c.KeepAsks {
@@ -322,6 +377,10 @@ func setLogin(tx *sql.Tx, id string, c LoginChange) error {
 	_, err := tx.Exec(`UPDATE logins SET address=COALESCE(?, address), check_json=COALESCE(?, check_json), form_json=COALESCE(?, form_json),
 username=COALESCE(?, username), password_key=COALESCE(?, password_key), ask_first=COALESCE(?, ask_first) WHERE id=?`,
 		c.Address, check, form, c.Username, c.PasswordKey, c.Ask, id)
+	if err != nil || !c.Unsets() {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE logins SET state=?, lasting_cookie=0, last_checked=0 WHERE id=?`, LoginUnknown, id)
 	return err
 }
 

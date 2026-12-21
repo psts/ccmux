@@ -41,153 +41,66 @@ func (s *Server) keyOnScope(scope store.KeyScope, name string) (*store.Key, erro
 	return nil, nil
 }
 
-// checkKeyUpsert validates an inline password and checks that updating an
-// existing "Ask me first" key on scope has a passkey touch before anything
-// is written.
-func (s *Server) checkKeyUpsert(scope store.KeyScope, keyName string, val store.Secret, locked error) error {
-	if err := keys.CheckValue(val); err != nil {
-		return err
-	}
-	existing, err := s.keyOnScope(scope, keyName)
-	if err != nil {
-		return err
-	}
-	if existing != nil && existing.Ask && locked != nil {
-		p := &keys.Problem{Kind: keys.NeedsTouch, Msg: keyName + ` is marked "Ask me first": use your passkey to replace its value or to switch that off`}
-		return touchWanted(p, locked)
-	}
-	return nil
+// typedPassword is the key a typed password goes into, on a login's level.
+// The key of a login marked "Ask me first" is marked too: a session is told
+// its keys' names and may use them with no login, so an unmarked one would
+// hand out the password with nobody asked.
+func typedPassword(at store.KeyScope, keyName, login string, ask bool, val *store.Secret, locked error) *store.LoginKey {
+	return &store.LoginKey{KeyScope: at, Name: keyName, Note: "Password for site login " + login, Value: val, Ask: ask, Unlocked: locked == nil}
 }
 
-func (s *Server) prepareAddPassword(scope store.KeyScope, in loginBody, locked error) (bool, string, error) {
+// newLoginKey is the key that is saved with a new login, nil when no
+// password was typed.
+func newLoginKey(row store.Login, in loginBody, locked error) *store.LoginKey {
 	if !hasInlinePassword(in) {
-		return false, "", nil
-	}
-	name := strings.TrimSpace(in.Name)
-	if err := logins.CheckName(name); err != nil {
-		return false, "", err
-	}
-	keyName := logins.AutoKeyName(name)
-	if err := s.checkKeyUpsert(scope, keyName, *in.Password, locked); err != nil {
-		return false, "", err
-	}
-	return true, keyName, nil
-}
-
-func (s *Server) prepareChangePassword(old *store.Login, in loginBody, locked error) (string, bool, error) {
-	if !hasInlinePassword(in) {
-		return "", false, nil
-	}
-	if old.Ask && locked != nil {
-		p := &keys.Problem{Kind: keys.NeedsTouch, Msg: old.Name + ` is marked "Ask me first": use your passkey to change where it goes or to switch that off`}
-		return "", false, touchWanted(p, locked)
-	}
-	keyName := logins.AutoKeyName(old.Name)
-	if existing, err := s.keyOnScope(old.KeyScope, old.PasswordKey); err != nil {
-		return "", false, err
-	} else if existing != nil {
-		keyName = existing.Name
-	}
-	if err := s.checkKeyUpsert(old.KeyScope, keyName, *in.Password, locked); err != nil {
-		return "", false, err
-	}
-	return keyName, true, nil
-}
-
-// saveLoginPassword creates or updates the key backing an inline login
-// password on l's level. The key of a login marked "Ask me first" is marked
-// too: a session is told its keys' names and may use them with no login, so
-// an unmarked one would hand out the password with nobody asked. A key that
-// is marked already stays so.
-func (s *Server) saveLoginPassword(l *store.Login, keyName string, val store.Secret, who string, locked error) error {
-	existing, err := s.keyOnScope(l.KeyScope, keyName)
-	if err != nil {
-		return err
-	}
-	if existing != nil {
-		ch := store.KeyChange{Value: &val, Unlocked: locked == nil}
-		if l.Ask {
-			ch.Ask = &l.Ask
-		}
-		_, err = s.keys.book.Change(existing.ID, ch, who)
-		var p *keys.Problem
-		if errors.As(err, &p) && p.Kind == keys.NeedsTouch {
-			return touchWanted(p, locked)
-		}
-		if err != nil {
-			return err
-		}
-		s.keyAsksChanged()
 		return nil
 	}
-	k := store.Key{KeyScope: l.KeyScope, Name: keyName, Note: "Password for site login " + l.Name, Ask: l.Ask}
-	_, err = s.keys.book.Add(k, val, who)
+	name := strings.TrimSpace(row.Name)
+	return typedPassword(row.KeyScope, logins.AutoKeyName(name), name, row.Ask, in.Password, locked)
+}
+
+// changedLoginKey is what a change writes of a login's key: a typed
+// password goes into the key the login names on its own level, or into one
+// ccmux makes. With none typed, a login that is marked "Ask me first" has
+// the key ccmux made for it marked too; a key a person picked is theirs to
+// mark. nil is neither.
+func (s *Server) changedLoginKey(old *store.Login, in loginBody, locked error) (*store.LoginKey, error) {
+	auto := logins.AutoKeyName(old.Name)
+	marks := in.Ask != nil && *in.Ask
+	if !hasInlinePassword(in) {
+		names := old.PasswordKey
+		if in.PasswordKey != nil {
+			names = strings.TrimSpace(*in.PasswordKey)
+		}
+		if !marks || names != auto {
+			return nil, nil
+		}
+		return &store.LoginKey{KeyScope: old.KeyScope, Name: auto, Ask: true}, nil
+	}
+	own, err := s.keyOnScope(old.KeyScope, old.PasswordKey)
+	if err != nil {
+		return nil, err
+	}
+	if own != nil {
+		auto = own.Name
+	}
+	asks := marks || (in.Ask == nil && old.Ask)
+	return typedPassword(old.KeyScope, auto, old.Name, asks, in.Password, locked), nil
+}
+
+// orTouch is err, or what a change that wants a passkey touch lacks.
+func orTouch(err, locked error) error {
+	var p *keys.Problem
+	if errors.As(err, &p) && p.Kind == keys.NeedsTouch {
+		return touchWanted(p, locked)
+	}
 	return err
 }
 
-// markLoginKey marks the key ccmux made for a login's password "Ask me
-// first", when the login itself was just marked. A key a person picked is
-// theirs to mark.
-func (s *Server) markLoginKey(l *store.Login, who string) error {
-	if l.PasswordKey != logins.AutoKeyName(l.Name) {
-		return nil
-	}
-	k, err := s.keyOnScope(l.KeyScope, l.PasswordKey)
-	if err != nil || k == nil || k.Ask {
-		return err
-	}
-	if _, err := s.keys.book.Change(k.ID, store.KeyChange{Ask: &l.Ask}, who); err != nil {
-		return err
-	}
-	s.keyAsksChanged()
-	return nil
-}
-
-// changeLoginKey is the key's side of a changed login: a password that was
-// typed, or the login's new "Ask me first" mark.
-func (s *Server) changeLoginKey(l *store.Login, in loginBody, keyName, who string, locked error) error {
-	if keyName != "" {
-		return s.saveLoginPassword(l, keyName, *in.Password, who, locked)
-	}
-	if in.Ask != nil && *in.Ask {
-		return s.markLoginKey(l, who)
-	}
-	return nil
-}
-
-func (s *Server) applyLoginChange(old *store.Login, in loginBody, hasPass bool, who string, locked error) (*store.Login, bool, error) {
-	ch := in.change(locked == nil)
-	if hasPass && ch == (store.LoginChange{Unlocked: ch.Unlocked}) {
-		return old, false, nil
-	}
-	l, err := s.logins.book.Change(old.ID, ch, who)
-	var p *keys.Problem
-	if errors.As(err, &p) && p.Kind == keys.NeedsTouch {
-		return nil, false, touchWanted(p, locked)
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	return l, true, nil
-}
-
-func (s *Server) finishChangeLogin(ctx context.Context, l *store.Login, in loginBody, changedRow bool, keyName, who string, locked error) (int, any, error) {
-	if err := s.changeLoginKey(l, in, keyName, who, locked); err != nil {
-		return 0, nil, err
-	}
-	door := ""
-	if changedRow {
-		s.loginAsksChanged() // the login's open cards ended with the change
-		door = s.sendLogin(ctx, l)
-	}
-	out := map[string]any{"login": l, "door": door}
-	if in.Form == nil {
-		if note := s.maybeDetectForm(ctx, l, who, &door); note != "" {
-			out["detectNote"] = note
-		}
-		out["door"] = door
-	}
-	return http.StatusOK, out, nil
+// movesForm says whether a change can have made another login form the one
+// to fill: only then is the site looked at again, which can take a minute.
+func (b loginBody) movesForm() bool {
+	return b.Form == nil && (b.Address != nil || b.PasswordKey != nil || hasInlinePassword(b))
 }
 
 // maybeDetectForm best-effort inspects a login's page for a single-step
@@ -205,6 +118,7 @@ func (s *Server) maybeDetectForm(ctx context.Context, l *store.Login, who string
 	}
 	res, err := s.logins.pool.Inspect(ctx, l.ID, "form")
 	if err != nil {
+		log.Printf("logins: the login form of %s could not be read: %v", l.Name, err)
 		return "Could not inspect the login page automatically: " + err.Error() + ". You can log in by hand, or set the form under Edit -> Advanced."
 	}
 	form, ok := logins.PickForm(res)
@@ -213,6 +127,7 @@ func (s *Server) maybeDetectForm(ctx context.Context, l *store.Login, who string
 	}
 	updated, err := s.logins.book.Change(l.ID, store.LoginChange{Form: &form, Unlocked: true, KeepAsks: true}, who)
 	if err != nil {
+		log.Printf("logins: the login form of %s was found and could not be saved: %v", l.Name, err)
 		return "Found the login form, but could not save it: " + err.Error()
 	}
 	*l = *updated
@@ -319,12 +234,8 @@ func (s *Server) undoDetectedCheck(ctx context.Context, old *store.Login, who st
 func (s *Server) saveDetectedCheck(id string, check store.LoginCheck, firstTime bool, who string, locked error) (*store.Login, error) {
 	ch := store.LoginChange{Check: &check, Unlocked: firstTime || locked == nil, KeepAsks: firstTime}
 	updated, err := s.logins.book.Change(id, ch, who)
-	var p *keys.Problem
-	if errors.As(err, &p) && p.Kind == keys.NeedsTouch {
-		return nil, touchWanted(p, locked)
-	}
 	if err != nil {
-		return nil, err
+		return nil, orTouch(err, locked)
 	}
 	if !firstTime {
 		s.loginAsksChanged()

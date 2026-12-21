@@ -37,10 +37,11 @@
     return m ? m[1] : address || "";
   }
 
-  // state is how a login's state reads. Unknown is never signed in.
+  // state is how a login's state reads. Unknown is never signed in, and
+  // neither is a login with nothing to tell it by, whatever was said before.
   function state(l) {
-    if (l.state === "signed_in") return { kind: "in", text: "Signed in" };
     if (l.check && !l.check.signedInSelector) return { kind: "unknown", text: "Not set up yet: click Log in to sign in once" };
+    if (l.state === "signed_in") return { kind: "in", text: "Signed in" };
     if (l.state === "signed_out") return { kind: "out", text: "Signed out" };
     return { kind: "unknown", text: l.lastChecked ? "Unknown: the site could not be checked" : "Unknown: not checked yet" };
   }
@@ -55,7 +56,7 @@
         hasCheck: !!(l.check && l.check.signedInSelector),
         state: state(l), checked: l.lastChecked ? `checked ${ago(l.lastChecked)}` : "",
         // A lasting cookie means something only once someone is signed in.
-        shortLived: l.state === "signed_in" && !l.lastingCookie,
+        shortLived: state(l).kind === "in" && !l.lastingCookie,
         used: by ? `Not used here: ${by.name} has its own.` : used,
         login: l,
       };

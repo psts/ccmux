@@ -22,6 +22,7 @@ test("unknown is never signed in, empty check says not set up yet, and won't-las
   const read = (over) => { const [r] = L.rows([login(over)], "repo", levels, ago); return [r.state.kind, r.state.text, r.shortLived, r.checked, r.used]; };
   assert.deepEqual(read({}), ["unknown", "Unknown: not checked yet", false, "", "Never used"]);
   assert.deepEqual(read({ check: { url: "", signedInSelector: "" } }).slice(0, 2), ["unknown", "Not set up yet: click Log in to sign in once"]);
+  assert.deepEqual(read({ check: { url: "", signedInSelector: "" }, state: "signed_in" }).slice(0, 3), ["unknown", "Not set up yet: click Log in to sign in once", false]);
   assert.deepEqual(read({ check: { url: "", signedInSelector: "" }, state: "signed_out" }).slice(0, 2), ["unknown", "Not set up yet: click Log in to sign in once"]);
   assert.deepEqual(read({ state: "unknown", lastChecked: 5 }), ["unknown", "Unknown: the site could not be checked", false, "checked 5 ago", "Never used"]);
   assert.deepEqual(read({ state: "signed_in", lastChecked: 5 }), ["in", "Signed in", true, "checked 5 ago", "Never used"]);

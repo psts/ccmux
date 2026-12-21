@@ -146,25 +146,18 @@ func (s *Server) addLogin(r *http.Request, c keyCall) (int, any, error) {
 	if err := readKeyBody(r, &in); err != nil {
 		return 0, nil, err
 	}
-	scope := c.scopes[0]
 	locked := s.notUnlocked(r)
-	inlinePass, keyName, err := s.prepareAddPassword(scope, in, locked)
+	row := newLogin(c.scopes[0], in)
+	key := newLoginKey(row, in, locked)
+	if key != nil {
+		row.PasswordKey = key.Name
+	}
+	l, err := s.logins.book.Add(row, key, c.who)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, orTouch(err, locked)
 	}
-	row := newLogin(scope, in)
-	if inlinePass {
-		row.PasswordKey = keyName
-	}
-	l, err := s.logins.book.Add(row, c.who)
-	if err != nil {
-		return 0, nil, err
-	}
-	if inlinePass {
-		if err := s.saveLoginPassword(l, keyName, *in.Password, c.who, locked); err != nil {
-			_, _ = s.logins.book.Delete(l.ID, c.who)
-			return 0, nil, err
-		}
+	if key != nil {
+		s.keyAsksChanged() // a key that was there may have had open asks
 	}
 	door := s.sendLogin(r.Context(), l)
 	note := s.maybeDetectForm(r.Context(), l, c.who, &door)
@@ -217,6 +210,8 @@ func (s *Server) sendLogin(ctx context.Context, l *store.Login) string {
 	return ""
 }
 
+// changeLogin changes a login, and its key when a password was typed, in one
+// step: a refusal leaves both as they were.
 func (s *Server) changeLogin(r *http.Request, c keyCall) (int, any, error) {
 	var in loginBody
 	if err := readKeyBody(r, &in); err != nil {
@@ -226,19 +221,46 @@ func (s *Server) changeLogin(r *http.Request, c keyCall) (int, any, error) {
 	if err != nil {
 		return 0, nil, err
 	}
-	locked := s.notUnlocked(r)
-	keyName, hasPass, err := s.prepareChangePassword(old, in, locked)
+	l, err := s.saveLoginChange(old, in, c.who, s.notUnlocked(r))
 	if err != nil {
 		return 0, nil, err
 	}
-	if hasPass && old.PasswordKey != keyName {
-		in.PasswordKey = &keyName
+	out := map[string]any{}
+	door := s.sendLogin(r.Context(), l)
+	if in.movesForm() {
+		if note := s.maybeDetectForm(r.Context(), l, c.who, &door); note != "" {
+			out["detectNote"] = note
+		}
 	}
-	l, changedRow, err := s.applyLoginChange(old, in, hasPass, c.who, locked)
+	out["login"], out["door"] = l, door
+	return http.StatusOK, out, nil
+}
+
+// saveLoginChange saves a change here and tells the pages of the cards that
+// ended with it. locked is why no passkey touch counts, nil when one does.
+func (s *Server) saveLoginChange(old *store.Login, in loginBody, who string, locked error) (*store.Login, error) {
+	key, err := s.changedLoginKey(old, in, locked)
 	if err != nil {
-		return 0, nil, err
+		return nil, err
 	}
-	return s.finishChangeLogin(r.Context(), l, in, changedRow, keyName, c.who, locked)
+	if key != nil && key.Value != nil {
+		in.PasswordKey = nil
+		if old.PasswordKey != key.Name {
+			in.PasswordKey = &key.Name
+		}
+	}
+	ch := in.change(locked == nil)
+	ch.KeepAsks = ch == store.LoginChange{Unlocked: ch.Unlocked} // a new password and nothing else
+	ch.Key = key
+	l, err := s.logins.book.Change(old.ID, ch, who)
+	if err != nil {
+		return nil, orTouch(err, locked)
+	}
+	if key != nil {
+		s.keyAsksChanged()
+	}
+	s.loginAsksChanged()
+	return l, nil
 }
 
 // deleteLogin removes a login here and its browser profile in chrome-pool.
