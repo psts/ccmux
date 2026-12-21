@@ -150,7 +150,7 @@ func TestSnapshotHold(t *testing.T) {
 		`{"permissions":[{"id":"p"}]}`:                        "a card is open",
 		`not json`:                                            "snapshot unreadable",
 	} {
-		if got := snapshotHold(json.RawMessage(body), now); got != want {
+		if got := snapshotHold(json.RawMessage(body), now, defaultCacheTTL); got != want {
 			t.Errorf("%s: %q, want %q", body, got, want)
 		}
 	}
@@ -298,12 +298,12 @@ func TestSnapshotCold(t *testing.T) {
 		{"unreadable", `{`, false},
 	}
 	for _, c := range cases {
-		if got := snapshotQuiet(json.RawMessage(c.body), now, true); got != c.want {
+		if got := snapshotQuiet(json.RawMessage(c.body), now, defaultCacheTTL, true); got != c.want {
 			t.Errorf("%s: got %v", c.name, got)
 		}
 		// Finished waits for everything but the cache.
 		finished := c.want || strings.HasPrefix(c.name, "warm")
-		if got := snapshotQuiet(json.RawMessage(c.body), now, false); got != finished {
+		if got := snapshotQuiet(json.RawMessage(c.body), now, defaultCacheTTL, false); got != finished {
 			t.Errorf("finished, %s: got %v", c.name, got)
 		}
 	}

@@ -50,7 +50,21 @@ const (
 	refreshAsk = 10 * time.Second
 	// defaultCacheTTL is the cache lifetime of a turn that did not say.
 	defaultCacheTTL = 5 * time.Minute
+	// agyQuiet is how long an Antigravity session is left alone after its
+	// last turn. Antigravity never says how long its cache lives (Google
+	// drops it when it likes), so this is a chosen wait, as long as a
+	// Claude session's hour, and no claim about the cache: the page shows
+	// no countdown for it.
+	agyQuiet = time.Hour
 )
+
+// untoldTTL is the wait for a turn whose runner gave no cache lifetime.
+func untoldTTL(sess *store.RunnerSession) time.Duration {
+	if sess.SDKName() == store.SDKAntigravity {
+		return agyQuiet
+	}
+	return defaultCacheTTL
+}
 
 // refresher is the in-memory part: which session was just restarted, and
 // when each other one is next worth asking. Losing it (a daemon restart)
@@ -290,7 +304,7 @@ func (s *Supervisor) refreshIfIdle(ctx context.Context, id, why string) bool {
 	if err != nil || sess.Wanted != store.SessionRunning {
 		return false
 	}
-	if hold := s.refreshHold(ctx, id); hold != "" {
+	if hold := s.refreshHold(ctx, sess); hold != "" {
 		s.refresh.later(id, s.now().Add(refreshRecheck))
 		return false
 	}
@@ -310,7 +324,8 @@ func (s *Supervisor) refreshIfIdle(ctx context.Context, id, why string) bool {
 
 // refreshHold is why the session must not be restarted now, "" when it
 // may: cheapest questions first, its full snapshot last.
-func (s *Supervisor) refreshHold(ctx context.Context, id string) string {
+func (s *Supervisor) refreshHold(ctx context.Context, sess *store.RunnerSession) string {
+	id := sess.ID
 	ask, cancel := context.WithTimeout(ctx, refreshAsk)
 	defer cancel()
 	c := s.dial(s.paths.Socket(id))
@@ -328,7 +343,7 @@ func (s *Supervisor) refreshHold(ctx context.Context, id string) string {
 	if err != nil {
 		return "no snapshot"
 	}
-	return snapshotHold(snap.Body, s.now())
+	return snapshotHold(snap.Body, s.now(), untoldTTL(sess))
 }
 
 // refreshHeldByRows is what the registry says waits on the session: a card
@@ -351,8 +366,9 @@ const holdWarm = "cache warm"
 
 // snapshotHold reads a runner's snapshot: a background task (a restart
 // kills it), a question or permission it shows, or a warm cache (a restart
-// now would pay for it) holds the restart. A session with no finished turn since it started has no cache.
-func snapshotHold(body json.RawMessage, now time.Time) string {
+// now would pay for it; untold is its lifetime when the turn did not say)
+// holds the restart. A session with no finished turn since it started has no cache.
+func snapshotHold(body json.RawMessage, now time.Time, untold time.Duration) string {
 	var snap struct {
 		Result *struct {
 			EndedAt    int64 `json:"endedAt"`
@@ -378,7 +394,7 @@ func snapshotHold(body json.RawMessage, now time.Time) string {
 	}
 	ttl := time.Duration(snap.Result.CacheTTLMs) * time.Millisecond
 	if ttl <= 0 {
-		ttl = defaultCacheTTL
+		ttl = untold
 	}
 	if now.Before(time.UnixMilli(snap.Result.EndedAt).Add(ttl)) {
 		return holdWarm

@@ -750,7 +750,8 @@ that repo's own main session (`internal/threads/side.go`).
   (`taskq.DropScratch`). Real work in another repo is a task part.
 - **It ends when its cache is cold** (`threads.ExpireSide`, every minute,
   over `runner.Supervisor.Cold`): idle past the last turn's cache lifetime
-  (1 hour on this host), no card, no message waiting, a finished turn, and
+  (1 hour on this host; Antigravity gives no lifetime, so it gets a chosen
+  hour, `runner.agyQuiet`, for this and for the restarts below), no card, no message waiting, a finished turn, and
   no delegation it still owes. The next question starts a fresh one. The
   same pass closes a side thread whose main session ended without its
   helpers being stood down (`OpenSideThreads`, which does not filter on the

@@ -83,3 +83,42 @@ func TestARunnerThatDoesNotAnswerIsNotCold(t *testing.T) {
 		t.Fatal("no runner has answered for it, so it is not cold")
 	}
 }
+
+// Antigravity never says how long its cache lives: its sessions are left
+// alone for an hour, for a restart and for a side helper's end alike. A
+// Claude turn that did not say keeps the five minutes.
+func TestAntigravityWaitsAnHour(t *testing.T) {
+	for name, c := range map[string]struct {
+		sdk  string
+		ago  time.Duration
+		cold bool
+	}{
+		"antigravity, 6 minutes":  {store.SDKAntigravity, 6 * time.Minute, false},
+		"antigravity, 59 minutes": {store.SDKAntigravity, 59 * time.Minute, false},
+		"antigravity, 61 minutes": {store.SDKAntigravity, 61 * time.Minute, true},
+		"claude, 6 minutes":       {store.SDKClaude, 6 * time.Minute, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.clock.at = time.Now()
+			r.sup.cfg.Agy = "/usr/bin/agy"
+			r.sup.cfg.AgySidecar = func() (string, string, error) { return "/bin/agy.mjs", "/usr/bin/node", nil }
+			sess, err := r.sup.Create(NewSession{Cwd: "/r/app", SDK: c.sdk})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.reconcile()
+			r.run[sess.ID].snap = map[string]any{"result": map[string]any{"endedAt": time.Now().Add(-c.ago).UnixMilli(), "cacheTtlMs": 0}}
+			if got := r.sup.Cold(sess.ID); got != c.cold {
+				t.Errorf("cold: got %v", got)
+			}
+			row, err := r.sup.row(sess.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.sup.refreshHold(t.Context(), row); (got == "") != c.cold {
+				t.Errorf("restart held by %q", got)
+			}
+		})
+	}
+}

@@ -10,8 +10,8 @@ import (
 
 // Cold says a session could end now and lose nothing a next message would
 // not have paid for anyway: its last turn ended longer ago than its prompt
-// cache lives, and nothing waits on it (no turn, no card, no message not yet
-// delivered, no background task). A session that has not finished a turn
+// cache lives (untoldTTL when it did not say), and nothing waits on it (no
+// turn, no card, no message not yet delivered, no background task). A session that has not finished a turn
 // yet is never cold: it has not answered what started it. One that does
 // not answer is not cold either, unless it is asleep, which has no turn to
 // cut. A main session's side helper ends on this (internal/threads
@@ -47,14 +47,14 @@ func (s *Supervisor) quiet(id string, cache bool) bool {
 	if err != nil {
 		return false
 	}
-	return snapshotQuiet(snap.Body, s.now(), cache)
+	return snapshotQuiet(snap.Body, s.now(), untoldTTL(sess), cache)
 }
 
 // snapshotQuiet reads a runner's snapshot: quiet when nothing in it holds a
 // restart (snapshotHold; a warm cache counts only when cache is set) and a
 // turn has ended.
-func snapshotQuiet(body json.RawMessage, now time.Time, cache bool) bool {
-	if hold := snapshotHold(body, now); hold != "" && (cache || hold != holdWarm) {
+func snapshotQuiet(body json.RawMessage, now time.Time, untold time.Duration, cache bool) bool {
+	if hold := snapshotHold(body, now, untold); hold != "" && (cache || hold != holdWarm) {
 		return false
 	}
 	var snap struct {
