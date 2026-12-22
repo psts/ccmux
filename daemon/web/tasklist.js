@@ -218,7 +218,7 @@
   function activeRepoTask(tasks, repoPath) {
     const list = tasks || [];
     const isNeedy = (t) => repoNeedsPerson(t, repoPath);
-    const spinning = list.filter((t) => SPIN_RANK[t.status] !== undefined && !isNeedy(t))
+    const spinning = list.filter((t) => SPIN_RANK[t.status] !== undefined && !needsPerson(t))
       .sort((a, b) => SPIN_RANK[a.status] - SPIN_RANK[b.status]);
     if (spinning.length) {
       return { task: spinning[0], count: spinning.length, extra: spinning.length - 1, spinning: true, needsPerson: false };

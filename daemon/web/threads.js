@@ -638,14 +638,19 @@
     });
   }
 
+  const repoClickAlert = (r, g) => (g && g.id
+    ? repoTaskInfo(g, r)
+    : { taskNeeds: !!(r.alert && r.alert.task), taskSession: r.alert ? r.alert.session : null });
+
   // pickRepo applies the 1-row sidebar click rule:
   // flashing -> flashing session (including a needing task's live builder);
   // quiet + same repo on session tab -> Dashboard;
   // quiet otherwise -> last open tab for this repo (or Dashboard).
   function pickRepo(r, g) {
     const curWs = workspace();
-    const sameRepo = !Tasks.isOpen() && !Todo.isOpen() && !!curWs && curWs.id === r.id;
-    const info = g && g.id ? repoTaskInfo(g, r) : { taskNeeds: !!(r.alert && r.alert.task), taskSession: r.alert && r.alert.session };
+    const overlayOpen = Tasks.isOpen() || Todo.isOpen();
+    const sameRepo = !overlayOpen && !!curWs && curWs.id === r.id;
+    const info = repoClickAlert(r, g);
     const target = Model.repoClickTarget(r, {
       taskNeeds: info.taskNeeds,
       taskSession: info.taskSession,
@@ -653,7 +658,7 @@
       activeTab: sameRepo ? activeTabOf() : "",
       lastTab: Model.readLastTab(storage(), r.id),
     });
-    if (R.threadHref(target) !== R.threadHref(S.sel) || Tasks.isOpen() || Todo.isOpen()) select(target);
+    if (overlayOpen || R.threadHref(target) !== R.threadHref(S.sel)) select(target);
   }
 
   // isMerging says the picked session's thread has a merge job running right

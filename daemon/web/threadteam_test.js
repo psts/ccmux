@@ -84,7 +84,8 @@ test("a task's builder is named as one, with its teammates, and no lead is asked
   const rows = (name) => tree[0].repos.find((r) => r.name === name).threads.map((x) => x.session.id);
   assert.ok(rows("app").includes("TA"));
   assert.deepEqual(rows("backend"), ["TB"]);
-  assert.equal(t.teamState(appB, both), "waiting", "a teammate's question shows on the task's rows");
+  assert.equal(t.teamState(appB, both), "running", "each task builder keeps its own state so another repo's waiting builder does not flash this repo");
+  assert.equal(t.teamState(apiB, both), "waiting");
 });
 
 test("a member whose repo session is not in the lists is named after its folder", () => {

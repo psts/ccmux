@@ -64,8 +64,12 @@
 
   // teamState is where a thread is, as one word: it needs you when any
   // member does, it runs while any member runs, it is merging while its
-  // merge job runs, and otherwise it is where its lead is.
+  // merge job runs, and otherwise it is where its lead is. A task builder
+  // keeps its own state: each repo's builder already has its own sidebar row
+  // and tab, so a sibling builder waiting in another repo must not flash
+  // this repo orange.
   function teamState(lead, sessions, threads) {
+    if (isBuilder(lead)) return Model.stateOf(lead);
     const states = membersOf(lead, sessions, threads).map(Model.stateOf);
     if (states.includes("waiting")) return "waiting";
     const own = Model.stateOf(lead);

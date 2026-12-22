@@ -293,6 +293,9 @@ test("repoNeedsPerson scopes multi-repo needs_you and merge blocks to the affect
   };
   assert.strictEqual(L.repoNeedsPerson(blocked, "/r/backend"), true);
   assert.strictEqual(L.repoNeedsPerson(blocked, "/r/app"), false);
+  assert.strictEqual(L.activeRepoTask([blocked], "/r/backend").needsPerson, true);
+  assert.strictEqual(L.activeRepoTask([blocked], "/r/backend").spinning, false);
+  assert.strictEqual(L.activeRepoTask([blocked], "/r/app"), null, "blocked merge does not spin on sibling repo");
 
   const failed = { id: 373, status: "merge_failed", parts: [{ repo: "backend", repoPath: "/r/backend", status: "ready" }] };
   assert.strictEqual(L.repoNeedsPerson(failed, "/r/backend"), true);

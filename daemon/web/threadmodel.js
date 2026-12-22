@@ -121,6 +121,24 @@
 
   const harnessTag = (sdk) => (normalizeSDK(sdk) === "antigravity" ? "agy" : "claude");
 
+  function repoEntries(r) {
+    const entries = [];
+    if (r && r.lead) entries.push({ session: r.lead, state: r.leadState !== undefined ? r.leadState : stateOf(r.lead) });
+    for (const t of (r && r.threads) || []) entries.push({ session: t.session, state: t.state !== undefined ? t.state : stateOf(t.session) });
+    return entries;
+  }
+
+  const oldestSession = (list) => list.slice()
+    .sort((a, b) => ((a.session.attentionSince || a.session.createdAt || 0) - (b.session.attentionSince || b.session.createdAt || 0)))[0].session;
+
+  const ALERT_RANK = [
+    { state: "done", match: ["done"], pick: oldestSession },
+    { state: "running", match: ["running", "merging"], pick: (l) => l[0].session },
+    { state: "stuck", match: ["stuck"], pick: (l) => l[0].session },
+    { state: "idle", match: ["idle"], pick: () => null },
+    { state: "unknown", match: ["unknown"], pick: () => null },
+  ];
+
   // repoAlert rolls up state across all non-ended sessions of repo r AND any
   // unfinished task for that repo needing a person:
   // waiting (orange) > done (green) > running > stuck > idle > unknown > asleep.
@@ -128,22 +146,14 @@
   // needing task has a live builder session in this repo (taskSession), the
   // alert carries that session so clicking the repo opens it directly.
   function repoAlert(r, taskNeeds, taskSession) {
-    const entries = [];
-    if (r && r.lead) entries.push({ session: r.lead, state: r.leadState !== undefined ? r.leadState : stateOf(r.lead) });
-    for (const t of (r && r.threads) || []) entries.push({ session: t.session, state: t.state !== undefined ? t.state : stateOf(t.session) });
-    const oldest = (list) => list.slice().sort((a, b) => ((a.session.attentionSince || a.session.createdAt || 0) - (b.session.attentionSince || b.session.createdAt || 0)))[0].session;
-    const by = (want) => entries.filter((e) => want.includes(e.state));
-    const waiting = by(["waiting"]);
-    if (waiting.length) return { state: "waiting", session: oldest(waiting), task: false };
+    const entries = repoEntries(r);
+    const waiting = entries.filter((e) => e.state === "waiting");
+    if (waiting.length) return { state: "waiting", session: oldestSession(waiting), task: false };
     if (taskNeeds) return { state: "waiting", session: taskSession || null, task: true };
-    const done = by(["done"]);
-    if (done.length) return { state: "done", session: oldest(done), task: false };
-    const running = by(["running", "merging"]);
-    if (running.length) return { state: "running", session: running[0].session, task: false };
-    const stuck = by(["stuck"]);
-    if (stuck.length) return { state: "stuck", session: stuck[0].session, task: false };
-    if (by(["idle"]).length) return { state: "idle", session: null, task: false };
-    if (by(["unknown"]).length) return { state: "unknown", session: null, task: false };
+    for (const step of ALERT_RANK) {
+      const hit = entries.filter((e) => step.match.includes(e.state));
+      if (hit.length) return { state: step.state, session: step.pick(hit), task: false };
+    }
     return { state: "asleep", session: null, task: false };
   }
 
@@ -153,6 +163,12 @@
     r.alert = repoAlert(r, !!taskNeeds, taskSession || null);
     r.state = r.alert.state;
     return r;
+  }
+
+  function lastLiveTab(r, lastTab) {
+    if (!lastTab || lastTab === "dashboard") return null;
+    const live = [r.lead, ...((r.threads || []).map((t) => t.session))].filter(Boolean);
+    return live.some((s) => s.id === lastTab && s.state !== "done") ? { kind: "session", id: lastTab } : null;
   }
 
   // repoClickTarget picks where clicking a repo row in the sidebar lands:
@@ -166,19 +182,13 @@
   //    else Dashboard.
   function repoClickTarget(r, opts) {
     const o = opts || {};
+    const dash = { kind: "dash", ws: r.id };
     const alert = repoAlert(r, !!o.taskNeeds, o.taskSession || null);
     if (alert.state === "waiting" || alert.state === "done") {
-      if (!alert.session || (o.sameRepo && o.activeTab === alert.session.id)) return { kind: "dash", ws: r.id };
-      return { kind: "session", id: alert.session.id };
+      return !alert.session || (o.sameRepo && o.activeTab === alert.session.id) ? dash : { kind: "session", id: alert.session.id };
     }
-    if (o.sameRepo && o.activeTab && o.activeTab !== "dashboard") {
-      return { kind: "dash", ws: r.id };
-    }
-    if (o.lastTab && o.lastTab !== "dashboard") {
-      const live = [r.lead, ...((r.threads || []).map((t) => t.session))].filter(Boolean);
-      if (live.some((s) => s.id === o.lastTab && s.state !== "done")) return { kind: "session", id: o.lastTab };
-    }
-    return { kind: "dash", ws: r.id };
+    if (o.sameRepo && o.activeTab && o.activeTab !== "dashboard") return dash;
+    return lastLiveTab(r, o.lastTab) || dash;
   }
 
   function sessionTab(session, state, tag, active, ws, temp) {
@@ -190,6 +200,24 @@
     return tab;
   }
 
+  function leadTab(r, active, ws) {
+    if (r.lead) {
+      const state = r.leadState !== undefined ? r.leadState : stateOf(r.lead);
+      return sessionTab(r.lead, state, harnessTag(r.lead.sdk), active, ws, false);
+    }
+    return {
+      id: "lead-draft", kind: "draft", ws: r.id, as: "lead", label: "Claude",
+      tag: "claude", state: "asleep", on: active === "lead-draft",
+    };
+  }
+
+  function builderTabs(threads, active, ws, needyBuilders) {
+    return threads.filter((x) => x.session.role === "builder").map((t) => {
+      const st = needyBuilders && needyBuilders.has(t.session.id) ? "waiting" : t.state;
+      return sessionTab(t.session, st, "", active, ws, false);
+    });
+  }
+
   // repoTabs returns the slim top tab strip items for a repo workspace:
   // Dashboard, then lead (or Claude draft), then coworkers oldest first,
   // then live task builders oldest first, plus a temporary closable tab
@@ -197,27 +225,13 @@
   function repoTabs(r, opts) {
     const o = opts || {};
     const active = o.activeTab || "dashboard";
-    const needyBuilders = o.needyBuilders || null;
-    const tabs = [{
-      id: "dashboard", kind: "dash", ws: r.id, label: "Dashboard",
-      count: o.docCount || 0, alert: o.taskNeeds ? "waiting" : "", on: active === "dashboard",
-    }];
-    if (r.lead) {
-      tabs.push(sessionTab(r.lead, r.leadState !== undefined ? r.leadState : stateOf(r.lead), harnessTag(r.lead.sdk), active, o.ws, false));
-    } else {
-      tabs.push({
-        id: "lead-draft", kind: "draft", ws: r.id, as: "lead", label: "Claude",
-        tag: "claude", state: "asleep", on: active === "lead-draft",
-      });
-    }
     const threads = r.threads || [];
-    for (const t of threads.filter((x) => x.session.kind === "coworker")) {
-      tabs.push(sessionTab(t.session, t.state, harnessTag(t.session.sdk), active, o.ws, false));
-    }
-    for (const t of threads.filter((x) => x.session.role === "builder")) {
-      const st = needyBuilders && needyBuilders.has(t.session.id) ? "waiting" : t.state;
-      tabs.push(sessionTab(t.session, st, "", active, o.ws, false));
-    }
+    const tabs = [
+      { id: "dashboard", kind: "dash", ws: r.id, label: "Dashboard", count: o.docCount || 0, alert: o.taskNeeds ? "waiting" : "", on: active === "dashboard" },
+      leadTab(r, active, o.ws),
+      ...threads.filter((x) => x.session.kind === "coworker").map((t) => sessionTab(t.session, t.state, harnessTag(t.session.sdk), active, o.ws, false)),
+      ...builderTabs(threads, active, o.ws, o.needyBuilders),
+    ];
     const cur = o.activeSession;
     if (cur && cur.workspaceId === r.id && !tabs.some((x) => x.id === cur.id)) {
       tabs.push(sessionTab(cur, stateOf(cur), "", active, o.ws, true));

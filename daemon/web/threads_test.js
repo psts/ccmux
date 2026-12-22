@@ -1317,8 +1317,8 @@ test("multi-repo needs_you flashes only the stuck repo; switching back to a read
   const other = { id: "ws2", name: "dukascopy", repoPath: "/p/dukascopy", git: { isGitRepo: true, branch: "main" } };
   const lead1 = { ...lead, attention: "idle" };
   const lead2 = { ...lead, id: "lead2", workspaceId: "ws2", attention: "idle" };
-  const bApp = { id: "b-app", workspaceId: "ws1", kind: "thread", role: "builder", title: "Task #370: Fix", cwd: "/w1", state: "running", attention: "idle", createdAt: 2 };
-  const bDuk = { id: "b-duk", workspaceId: "ws2", kind: "thread", role: "builder", title: "Task #370: Fix", cwd: "/w2", state: "running", attention: "idle", createdAt: 3 };
+  const bApp = { id: "b-app", workspaceId: "ws1", threadId: 9, kind: "thread", role: "builder", title: "Task #370: Fix", cwd: "/w1", state: "running", attention: "idle", createdAt: 2 };
+  const bDuk = { id: "b-duk", workspaceId: "ws2", threadId: 9, kind: "thread", role: "builder", title: "Task #370: Fix", cwd: "/w2", state: "running", attention: "needs_input", createdAt: 3 };
   const tasks = [{
     id: 370, windowId: "w1", title: "Fix", status: "needs_you",
     parts: [
@@ -1335,7 +1335,7 @@ test("multi-repo needs_you flashes only the stuck repo; switching back to a read
     routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { needs_you: 1 } } })]],
   });
   const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
-  assert.ok(!repoBox("app").querySelector(".row").classList.contains("att-waiting"), "ready repo does not flash orange");
+  assert.ok(!repoBox("app").querySelector(".row").classList.contains("att-waiting"), "ready repo does not flash orange even when sibling builder shares threadId and waits");
   assert.ok(repoBox("dukascopy").querySelector(".row").classList.contains("att-waiting"), "stuck repo flashes orange");
 
   // Click Claude on app, jump to dukascopy (opens Task #370 builder directly), then click app -> returns to Claude.
@@ -1347,6 +1347,49 @@ test("multi-repo needs_you flashes only the stuck repo; switching back to a read
   repoBox("app").querySelector(".row").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?s=lead1", "returning to quiet repo reopens remembered Claude tab");
+});
+
+test("needing task without live builder highlights Dashboard; mixed needing tasks highlight both and toggle on second click", async () => {
+  const leadIdle = { ...lead, attention: "idle" };
+  const endedBuilder = { id: "b-old", workspaceId: "ws1", kind: "thread", role: "builder", title: "Task #10: Old", cwd: "/w", state: "done", attention: "idle", createdAt: 2 };
+  const liveBuilder = { id: "b-live", workspaceId: "ws1", kind: "thread", role: "builder", title: "Task #11: Live", cwd: "/w", state: "running", attention: "idle", createdAt: 3 };
+  const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1"], taskSlots: 2 }];
+
+  // Case 1: merge_failed task whose builder has ended -> Dashboard tab gets att-waiting and clicking repo opens Dashboard.
+  const p1 = await boot({
+    workspaces: [repo], windows, sessions: [leadIdle, endedBuilder], search: "?s=lead1",
+    routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({
+      tasks: [{ id: 10, windowId: "w1", title: "Old", status: "merge_failed", parts: [{ id: 1, repo: "app", repoPath: "/p/app", status: "ready", sessionId: "b-old" }], moves: [] }],
+      counts: { w1: { merge_failed: 1 } },
+    })]],
+  });
+  const tabs1 = p1.$("repo-tabs").querySelectorAll(".rtab");
+  assert.ok(tabs1[0].classList.contains("att-waiting"), "Dashboard tab highlights when needing task has no live builder");
+  p1.$("tree").querySelector(".repo .row").click();
+  await p1.settle();
+  assert.equal(p1.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard", "clicking repo with builder-less needing task opens Dashboard");
+
+  // Case 2: mixed (one live builder needs_you + one builder-less merge_failed) -> both Dashboard and builder highlight;
+  // first repo click opens the live builder, second click on same repo while on that builder opens Dashboard.
+  const p2 = await boot({
+    workspaces: [repo], windows, sessions: [leadIdle, liveBuilder], search: "?s=lead1",
+    routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({
+      tasks: [
+        { id: 11, windowId: "w1", title: "Live", status: "needs_you", parts: [{ id: 2, repo: "app", repoPath: "/p/app", status: "needs_you", sessionId: "b-live" }], moves: [] },
+        { id: 10, windowId: "w1", title: "Old", status: "merge_failed", parts: [{ id: 1, repo: "app", repoPath: "/p/app", status: "ready" }], moves: [] },
+      ],
+      counts: { w1: { needs_you: 1, merge_failed: 1 } },
+    })]],
+  });
+  const tabs2 = p2.$("repo-tabs").querySelectorAll(".rtab");
+  assert.ok(tabs2[0].classList.contains("att-waiting"), "Dashboard tab highlights for the builder-less task");
+  assert.ok(tabs2.find((t) => t.dataset.tab === "b-live").classList.contains("att-waiting"), "live builder tab highlights for its needing task");
+  p2.$("tree").querySelector(".repo .row").click();
+  await p2.settle();
+  assert.equal(p2.book.pushed.pop(), "/threads.html?s=b-live", "first click jumps to the live needing builder");
+  p2.$("tree").querySelector(".repo .row").click();
+  await p2.settle();
+  assert.equal(p2.book.pushed.pop(), "/threads.html?ws=ws1&tab=dashboard", "second click while already on that builder toggles to Dashboard");
 });
 
 // The task queue on the thread page: a Tasks row per group with its counts,
