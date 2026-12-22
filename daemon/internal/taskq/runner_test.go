@@ -241,6 +241,7 @@ type fakeGit struct {
 	rmErr       map[string]error       // repo -> its worktree will not go
 	gateChanges map[string][]string    // repo -> files its branch changes under .claude
 	inTrunk     map[string]bool        // repo -> its work is in the trunk already (merged by hand)
+	aheadErr    map[string]error       // repo -> Ahead fails
 	dirty       map[string]string      // repo -> uncommitted work in its worktree
 	moved       map[string]string      // repo -> how its worktree changed after the checks
 	ffs         []string               // repos fast-forwarded, in order
@@ -267,6 +268,9 @@ func (g *fakeGit) TrunkBlocked(repo, trunk string) (FolderBlock, error) {
 func (g *fakeGit) Ahead(repo, trunk, rev string) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if err := g.aheadErr[repo]; err != nil {
+		return 0, err
+	}
 	if g.inTrunk[repo] {
 		return 0, nil
 	}
@@ -944,6 +948,44 @@ func TestMerge_HandMergedWorkClosesWithoutChecks(t *testing.T) {
 	}
 	if n := g.checks.ran.Load(); n != 0 {
 		t.Fatalf("checks ran %d times on work already in the trunk", n)
+	}
+}
+
+// A read-only or already-merged part with zero commits ahead of trunk does not
+// block on uncommitted changes in its repo's trunk folder, and skips
+// FastForward while the sibling repo with real commits still merges cleanly.
+func TestMerge_NoOpPartDoesNotBlockOnDirtyTrunk(t *testing.T) {
+	g := newRig(t)
+	g.feature(1, 0, "app", "backend")
+	g.tick()
+	g.doneParts(1)
+	g.git.inTrunk["/p/app"] = true
+	g.git.blocked["/p/app"] = "app has uncommitted changes on dev"
+	g.tick()
+	got := g.st.task(1)
+	if got.Status != Done || got.Note != "merged app (no changes), backend into dev" {
+		t.Fatalf("no-op part merge = %+v", got)
+	}
+	if len(g.git.ffs) != 1 || !strings.HasPrefix(g.git.ffs[0], "backend@") {
+		t.Fatalf("ffs = %v; want backend only (app skipped)", g.git.ffs)
+	}
+	if n := g.checks.ran.Load(); n != 1 {
+		t.Fatalf("checks ran %d times; want 1 (backend only)", n)
+	}
+}
+
+// If Ahead cannot read the branch in BlockOf, it fails closed as blocked
+// rather than assuming zero commits and skipping TrunkBlocked.
+func TestMerge_AheadErrorInBlockOfFailsClosed(t *testing.T) {
+	g := newRig(t)
+	g.feature(1, 0, "app")
+	g.tick()
+	g.doneParts(1)
+	g.git.aheadErr = map[string]error{"/p/app": errors.New("broken ref")}
+	g.tick()
+	got := g.st.task(1)
+	if got.Status != ReadyToMerge || !strings.Contains(got.Note, "broken ref") {
+		t.Fatalf("ahead error = %+v; want ReadyToMerge waiting on broken ref", got)
 	}
 }
 

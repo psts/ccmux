@@ -107,31 +107,59 @@ func Fixable(err error) (int, bool) {
 func (l Lander) Blocked(work []Work) string { return l.BlockOf(work).Why }
 
 // BlockOf is Blocked with what holds the folder, for a person to act on. A
-// repo that cannot be read is a block with no kind.
+// repo that cannot be read is a block with no kind. A part whose branch
+// brings nothing the trunk lacks (read-only check, or already merged by
+// hand) never moves the repo's trunk, so it does not block on its folder.
 func (l Lander) BlockOf(work []Work) FolderBlock {
 	for _, w := range work {
-		trunk, err := l.Git.Trunk(w.RepoPath)
-		if err != nil {
-			return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
-		}
-		b, err := l.MergeGit.TrunkBlocked(w.RepoPath, trunk)
-		if err != nil {
-			return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
-		}
-		if b.Blocked() {
-			b.Why = "waiting to merge: " + b.Why
+		if b := l.workBlock(w); b.Blocked() {
 			return b
 		}
 	}
 	return FolderBlock{}
 }
 
+func (l Lander) workBlock(w Work) FolderBlock {
+	trunk, err := l.Git.Trunk(w.RepoPath)
+	if err != nil {
+		return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
+	}
+	if w.Branch != "" {
+		ahead, err := l.MergeGit.Ahead(w.RepoPath, trunk, w.Branch)
+		if err != nil {
+			return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
+		}
+		if ahead == 0 {
+			return FolderBlock{}
+		}
+	}
+	b, err := l.MergeGit.TrunkBlocked(w.RepoPath, trunk)
+	if err != nil {
+		return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
+	}
+	if b.Blocked() {
+		b.Why = "waiting to merge: " + b.Why
+	}
+	return b
+}
+
 // checked is a piece of work ready to land: its trunk, the commit its
-// checks ran on, and what to say of checks that passed only on a second run
-// ("" for none).
+// checks ran on, how many commits it brings ahead of trunk, and what to say
+// of checks that passed only on a second run ("" for none).
 type checked struct {
 	trunk, rev string
+	ahead      int
 	flaked     string
+}
+
+func movingWork(work []Work, oks []checked) []Work {
+	var out []Work
+	for i, w := range work {
+		if oks[i].ahead > 0 {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // Land rebases and checks every piece of work, then moves every trunk to
@@ -149,8 +177,8 @@ func (l Lander) Land(work []Work) (string, error) {
 		}
 		oks[i], revs[i] = ok, ok.rev
 	}
-	// The checks took a while: a folder may have got changes meanwhile.
-	if why := l.Blocked(work); why != "" {
+	// The checks took a while: a folder that will move may have got changes meanwhile.
+	if why := l.Blocked(movingWork(work, oks)); why != "" {
 		return "", folderBlocked{why: why}
 	}
 	if err := l.unmovedSinceChecks(work, revs); err != nil {
@@ -167,19 +195,26 @@ func (l Lander) Land(work []Work) (string, error) {
 }
 
 // forward moves each repo's trunk to its checked commit and returns what
-// landed. Moving a trunk that is there already changes nothing, so a
-// landing run again after it was cut off here goes through the repos it
-// had done and carries on with the rest.
+// landed. Parts with no commits ahead of trunk skip FastForward so a dirty
+// trunk folder is never touched. Moving a trunk that is there already
+// changes nothing, so a landing run again after it was cut off here goes
+// through the repos it had done and carries on with the rest.
 func (l Lander) forward(work []Work, oks []checked) ([]string, error) {
-	var done []string
+	var done, moved []string
 	for i, w := range work {
 		name := filepath.Base(w.RepoPath)
+		if oks[i].ahead == 0 {
+			done = append(done, name+" (no changes)")
+			continue
+		}
 		l.begin("landing:"+w.RepoPath, name+": moving "+oks[i].trunk+" forward")
 		if err := l.MergeGit.FastForward(w.RepoPath, oks[i].rev, oks[i].trunk); err != nil {
-			return nil, fmt.Errorf("%s did not merge: %v%s", name, err, mergedSoFar(done))
+			return nil, fmt.Errorf("%s did not merge: %v%s", name, err, mergedSoFar(moved))
 		}
-		done = append(done, name+" into "+oks[i].trunk)
-		l.finished(landedKey+w.RepoPath+"@"+oks[i].rev, name+" into "+oks[i].trunk)
+		entry := name + " into " + oks[i].trunk
+		moved = append(moved, entry)
+		done = append(done, entry)
+		l.finished(landedKey+w.RepoPath+"@"+oks[i].rev, entry)
 	}
 	return done, nil
 }
@@ -225,11 +260,11 @@ func (l Lander) prepare(i int, w Work) (checked, error) {
 	if err := l.gateFilesUntouched(w.RepoPath, trunk, rev); err != nil {
 		return checked{}, err
 	}
-	flaked, err := l.checkWork(i, w, trunk, rev)
+	ahead, flaked, err := l.checkWork(i, w, trunk, rev)
 	if err != nil {
 		return checked{}, err
 	}
-	return checked{trunk: trunk, rev: rev, flaked: flaked}, nil
+	return checked{trunk: trunk, rev: rev, ahead: ahead, flaked: flaked}, nil
 }
 
 // checkWork runs the work's checks, unless it brings nothing the trunk
@@ -238,16 +273,17 @@ func (l Lander) prepare(i int, w Work) (checked, error) {
 // files, tell them to do). Its commits are in the trunk, so the rebase
 // ended on it and moving the trunk there changes nothing: no check of it
 // would say anything about the work.
-func (l Lander) checkWork(i int, w Work, trunk, rev string) (string, error) {
+func (l Lander) checkWork(i int, w Work, trunk, rev string) (int, string, error) {
 	ahead, err := l.MergeGit.Ahead(w.RepoPath, trunk, rev)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
 	if ahead == 0 {
 		log.Printf("%s: %s part in %s: its work is in %s already; nothing to check", l.Tag, w.Label, w.RepoPath, trunk)
-		return "", nil
+		return 0, "", nil
 	}
-	return l.checkOnce(i, w, trunk, rev)
+	flaked, err := l.checkOnce(i, w, trunk, rev)
+	return ahead, flaked, err
 }
 
 // checkOnce runs the work's checks unless an earlier run of this landing

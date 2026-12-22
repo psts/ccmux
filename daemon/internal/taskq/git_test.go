@@ -604,3 +604,73 @@ func TestExecGit_Unpushed(t *testing.T) {
 		t.Fatalf("one ahead = %d %q %v", n, up, err)
 	}
 }
+
+// A real-git multi-repo feature where one repo's part made zero commits still
+// lands when that repo's main working tree has uncommitted tracked changes,
+// leaving those changes untouched, while uncommitted edits inside the part's
+// own worktree are still refused as fixable.
+func TestLander_NoOpPartIgnoresDirtyTrunkButCatchesDirtyWorktree(t *testing.T) {
+	app := gitRepo(t)
+	backend := gitRepo(t)
+	g := ExecGit{}
+
+	// Commit a tracked file in app, then leave uncommitted changes on main.
+	commitFile(t, app, "a", "base")
+	appFile := filepath.Join(app, "a")
+	if err := os.WriteFile(appFile, []byte("dirty local edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := g.TrunkBlocked(app, "main"); err != nil || b.Kind != BlockUncommitted {
+		t.Fatalf("rig: app should be uncommitted-blocked: %+v, %v", b, err)
+	}
+
+	appWT := filepath.Join(t.TempDir(), "app-task-371")
+	backWT := filepath.Join(t.TempDir(), "back-task-371")
+	if err := g.AddWorktree(app, appWT, "task/371-x", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.AddWorktree(backend, backWT, "task/371-x", "main"); err != nil {
+		t.Fatal(err)
+	}
+	commitFile(t, backWT, "fix.txt", "done")
+
+	lander := Lander{
+		Git:      g,
+		MergeGit: g,
+		Checks:   &fakeChecks{results: map[string]CheckResult{}},
+		Tag:      "tasks",
+	}
+	work := []Work{
+		{RepoPath: app, Worktree: appWT, Branch: "task/371-x", Label: "#371"},
+		{RepoPath: backend, Worktree: backWT, Branch: "task/371-x", Label: "#371"},
+	}
+	if b := lander.BlockOf(work); b.Blocked() {
+		t.Fatalf("BlockOf blocked on zero-commit part's dirty trunk: %+v", b)
+	}
+	note, err := lander.Land(work)
+	if err != nil {
+		t.Fatalf("Land failed: %v", err)
+	}
+	if want := "merged " + filepath.Base(app) + " (no changes), " + filepath.Base(backend) + " into main"; note != want {
+		t.Fatalf("note = %q; want %q", note, want)
+	}
+	if got, err := os.ReadFile(filepath.Join(backend, "fix.txt")); err != nil || string(got) != "done" {
+		t.Fatalf("backend main missing landed file: %q, %v", got, err)
+	}
+	if got, err := os.ReadFile(appFile); err != nil || string(got) != "dirty local edit" {
+		t.Fatalf("app uncommitted trunk file changed: %q, %v", got, err)
+	}
+
+	// A zero-commit part whose own worktree has forgotten uncommitted edits is still refused as fixable.
+	dirtyWT := filepath.Join(t.TempDir(), "app-task-372")
+	if err := g.AddWorktree(app, dirtyWT, "task/372-y", "main"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dirtyWT, "forgotten.txt"), []byte("oops"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, err = lander.Land([]Work{{RepoPath: app, Worktree: dirtyWT, Branch: "task/372-y", Label: "#372"}})
+	if idx, ok := Fixable(err); !ok || idx != 0 || !strings.Contains(err.Error(), "uncommitted work in its worktree") {
+		t.Fatalf("dirty worktree on zero-commit part = %v (fixable=%v idx=%d); want fixable uncommitted error", err, ok, idx)
+	}
+}
