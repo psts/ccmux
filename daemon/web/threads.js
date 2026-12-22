@@ -339,7 +339,7 @@
     if (sel.kind === "dash" && sel.ws) { Model.saveLastTab(storage(), sel.ws, "dashboard"); return; }
     if (sel.kind === "session") {
       const s = S.sessions.find((x) => x.id === sel.id);
-      if (s && (s.kind === "lead" || s.kind === "coworker")) Model.saveLastTab(storage(), s.workspaceId, s.id);
+      if (s && (s.kind === "lead" || s.kind === "coworker" || s.role === "builder")) Model.saveLastTab(storage(), s.workspaceId, s.id);
     }
   }
   async function openRepoDoc(doc, ws) {
@@ -557,6 +557,23 @@
     Phone.sync(R.threadHref(S.sel));
   }
 
+  // repoTaskInfo summarizes a repo's needing tasks and maps them onto any live
+  // builder sessions in this repo so orange alerts light up and jump to the
+  // builder tab directly (and only light Dashboard when no builder is live).
+  function repoTaskInfo(g, r) {
+    const tasks = g && g.id ? Tasks.sidebar.repoTasks(g, r) : [];
+    const needy = tasks.filter((t) => Tq.repoNeedsPerson(t, r.path));
+    if (!needy.length) return { taskNeeds: false, taskSession: null, dashTaskNeeds: false, needyBuilders: null };
+    const byId = new Map((r.threads || []).map((t) => [t.session.id, t.session]));
+    const builders = Tq.builderTasks(needy, r.path || "", new Set(byId.keys()));
+    const byTask = new Map();
+    for (const [sid, t] of builders.entries()) byTask.set(t.id, byId.get(sid));
+    const needyBuilders = new Set(builders.keys());
+    const firstBuilder = needy.map((t) => byTask.get(t.id)).find(Boolean) || null;
+    const dashTaskNeeds = needy.some((t) => !byTask.has(t.id));
+    return { taskNeeds: true, taskSession: firstBuilder, dashTaskNeeds, needyBuilders };
+  }
+
   function drawRepoTabs(ws) {
     const on = !!ws && !ws.agent && !Tasks.isOpen() && !Todo.isOpen();
     show("repo-tabs", on);
@@ -564,13 +581,13 @@
     const r = repoRowOf(ws);
     if (!r) return;
     if (!Dash.hasLoaded(ws.id)) Dash.loadDocs(ws.id, false);
-    const g = windowObjOf(ws);
-    const taskNeeds = g ? Tasks.sidebar.repoTasks(g, r).some(Tq.needsPerson) : false;
+    const info = repoTaskInfo(windowObjOf(ws), r);
     const tabs = Model.repoTabs(r, {
       activeTab: activeTabOf(),
       activeSession: session(),
       docCount: Dash.docCount(ws.id),
-      taskNeeds,
+      taskNeeds: info.dashTaskNeeds,
+      needyBuilders: info.needyBuilders,
       ws,
     });
     View.tabStrip($("repo-tabs"), tabs, {
@@ -603,8 +620,8 @@
     const groups = Team.decorate(Model.tree(S.windows, S.workspaces, S.sessions), S.sessions, S.workspaces, S.threads);
     for (const g of groups) {
       for (const r of g.repos) {
-        const needs = g.id ? Tasks.sidebar.repoTasks(g, r).some(Tq.needsPerson) : false;
-        Model.rollupRepo(r, needs);
+        const info = repoTaskInfo(g, r);
+        Model.rollupRepo(r, info.taskNeeds, info.taskSession);
       }
     }
     View.sidebar($("tree"), Side.arrange(groups), {
@@ -622,14 +639,16 @@
   }
 
   // pickRepo applies the 1-row sidebar click rule:
-  // flashing -> flashing session; quiet + same repo on session tab -> Dashboard;
+  // flashing -> flashing session (including a needing task's live builder);
+  // quiet + same repo on session tab -> Dashboard;
   // quiet otherwise -> last open tab for this repo (or Dashboard).
   function pickRepo(r, g) {
     const curWs = workspace();
     const sameRepo = !Tasks.isOpen() && !Todo.isOpen() && !!curWs && curWs.id === r.id;
-    const taskNeeds = g && g.id ? Tasks.sidebar.repoTasks(g, r).some(Tq.needsPerson) : !!(r.alert && r.alert.task);
+    const info = g && g.id ? repoTaskInfo(g, r) : { taskNeeds: !!(r.alert && r.alert.task), taskSession: r.alert && r.alert.session };
     const target = Model.repoClickTarget(r, {
-      taskNeeds,
+      taskNeeds: info.taskNeeds,
+      taskSession: info.taskSession,
       sameRepo,
       activeTab: sameRepo ? activeTabOf() : "",
       lastTab: Model.readLastTab(storage(), r.id),

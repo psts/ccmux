@@ -361,7 +361,7 @@
   function repoTaskPill(r, ctx, g) {
     const T = ctx.tasks;
     if (!T || !g || !L) return null;
-    const info = L.activeRepoTask(T.repoTasks(g, r));
+    const info = L.activeRepoTask(T.repoTasks(g, r), r.path);
     if (!info) return null;
     const t = info.task;
     const b = el("button", "side-repo-task" + (info.needsPerson ? " needs" : ""));

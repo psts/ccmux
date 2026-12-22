@@ -1282,14 +1282,25 @@ test("a task whose builder session is listed shows once, as that session", async
     { id: 7, windowId: "w1", title: "Two", status: "running", parts: [part(4, "/p/app", "b7a"), part(5, "/p/blog", "b7b")], moves: [] },
   ];
   const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "ws2"], taskSlots: 2 }];
-  const sessions = [lead, builder("b4", "ws1", 4, 2), builder("b6", "ws1", 6, 3), builder("b7a", "ws1", 7, 4)];
+  const sessions = [{ ...lead, attention: "idle" }, builder("b4", "ws1", 4, 2), builder("b6", "ws1", 6, 3), builder("b7a", "ws1", 7, 4)];
   const p = await boot({ workspaces: [repo, blog], windows, sessions, search: "?s=lead1",
     routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { running: 2, waiting: 1, needs_you: 1 } } })]] });
   const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
   assert.equal(repoBox("app").querySelectorAll(".side-task").length, 0, "sidebar is strictly 1 row per repo: no side-task rows");
   assert.equal(repoBox("app").querySelectorAll(".row.thread").length, 0, "sidebar has no indented builder rows");
   assert.ok(repoBox("app").querySelector(".row").classList.contains("att-waiting"), "a waiting task rolls up orange pulse to its repo row");
-  // Open Dashboard to see compact repo tasks preview (top 2 + "+ 2 more"); clicking a row opens its builder as a temporary tab.
+  // Live builders are already permanent tabs in the top strip, and the needy one flashes orange directly.
+  const tabIds = p.$("repo-tabs").querySelectorAll(".rtab").map((t) => t.dataset.tab);
+  assert.deepEqual(tabIds, ["dashboard", "lead1", "b4", "b6", "b7a"], "all live builders stay open as tabs in the top strip");
+  const b6Tab = p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "b6");
+  assert.ok(b6Tab.classList.contains("att-waiting"), "needing task highlights its builder tab directly");
+  assert.ok(!b6Tab.classList.contains("temp"), "live builder tab is not temporary");
+  assert.ok(!p.$("repo-tabs").querySelectorAll(".rtab")[0].classList.contains("att-waiting"), "Dashboard does not flash when the needing task has a live builder tab");
+  // Clicking the orange-flashing repo row jumps directly to the needing builder tab.
+  repoBox("app").querySelector(".row").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=b6", "clicking orange repo opens the needing builder directly");
+  // Open Dashboard to see compact repo tasks preview (top 2 + "+ 2 more"); clicking a row opens its builder tab.
   p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
   await p.settle();
   const dashTasks = p.$("repo-dash").querySelectorAll(".dash-task-row");
@@ -1299,7 +1310,43 @@ test("a task whose builder session is listed shows once, as that session", async
   dashTasks[0].click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/threads.html?s=b6", "clicking the task row opens the builder's conversation");
-  assert.ok(p.$("repo-tabs").querySelector(".rtab.temp"), "builder appears as a temporary closable tab in the strip");
+  assert.equal(p.$("repo-tabs").querySelector(".rtab.temp"), null, "live builder tab stays a regular tab with no close button");
+});
+
+test("multi-repo needs_you flashes only the stuck repo; switching back to a ready repo reopens its remembered tab", async () => {
+  const other = { id: "ws2", name: "dukascopy", repoPath: "/p/dukascopy", git: { isGitRepo: true, branch: "main" } };
+  const lead1 = { ...lead, attention: "idle" };
+  const lead2 = { ...lead, id: "lead2", workspaceId: "ws2", attention: "idle" };
+  const bApp = { id: "b-app", workspaceId: "ws1", kind: "thread", role: "builder", title: "Task #370: Fix", cwd: "/w1", state: "running", attention: "idle", createdAt: 2 };
+  const bDuk = { id: "b-duk", workspaceId: "ws2", kind: "thread", role: "builder", title: "Task #370: Fix", cwd: "/w2", state: "running", attention: "idle", createdAt: 3 };
+  const tasks = [{
+    id: 370, windowId: "w1", title: "Fix", status: "needs_you",
+    parts: [
+      { id: 1, repo: "app", repoPath: "/p/app", status: "ready", sessionId: "b-app" },
+      { id: 2, repo: "dukascopy", repoPath: "/p/dukascopy", status: "needs_you", sessionId: "b-duk" },
+    ],
+    moves: [],
+  }];
+  const windows = [{ id: "w1", name: "ChartLabs", workspaceIds: ["ws1", "ws2"], taskSlots: 1 }];
+  const store = new Map();
+  const storage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  const p = await boot({
+    workspaces: [repo, other], windows, sessions: [lead1, lead2, bApp, bDuk], search: "?ws=ws1&tab=dashboard", storage,
+    routes: [[/^GET \/v1\/tasks\?user=Pat$/, () => ({ tasks, counts: { w1: { needs_you: 1 } } })]],
+  });
+  const repoBox = (name) => p.$("tree").querySelectorAll(".repo").find((r) => r.querySelector(".row-name").textContent === name);
+  assert.ok(!repoBox("app").querySelector(".row").classList.contains("att-waiting"), "ready repo does not flash orange");
+  assert.ok(repoBox("dukascopy").querySelector(".row").classList.contains("att-waiting"), "stuck repo flashes orange");
+
+  // Click Claude on app, jump to dukascopy (opens Task #370 builder directly), then click app -> returns to Claude.
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead1").click();
+  await p.settle();
+  repoBox("dukascopy").querySelector(".row").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=b-duk", "clicking stuck repo opens its builder tab directly");
+  repoBox("app").querySelector(".row").click();
+  await p.settle();
+  assert.equal(p.book.pushed.pop(), "/threads.html?s=lead1", "returning to quiet repo reopens remembered Claude tab");
 });
 
 // The task queue on the thread page: a Tasks row per group with its counts,

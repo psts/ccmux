@@ -270,3 +270,30 @@ test("a repo's task is matched to its builder's session only by the repo's own p
   assert.strictEqual(L.builderTasks(ts, "/r/blog", new Set(["s3"])).size, 0, "app's builder does not hide blog's row");
   assert.strictEqual(L.builderTasks(null, "/r/app", new Set()).size, 0);
 });
+
+test("repoNeedsPerson scopes multi-repo needs_you and merge blocks to the affected repo", () => {
+  const multi = {
+    id: 370, status: "needs_you",
+    parts: [
+      { repo: "backend", repoPath: "/r/backend", status: "ready" },
+      { repo: "dukascopy", repoPath: "/r/dukascopy", status: "needs_you" },
+    ],
+  };
+  assert.strictEqual(L.repoNeedsPerson(multi, "/r/backend"), false, "ready part does not flash orange");
+  assert.strictEqual(L.repoNeedsPerson(multi, "/r/dukascopy"), true, "stuck part flashes orange");
+  assert.strictEqual(L.activeRepoTask([multi], "/r/backend"), null, "ready repo gets no amber pill");
+  assert.strictEqual(L.activeRepoTask([multi], "/r/dukascopy").needsPerson, true, "stuck repo gets amber pill");
+
+  const untagged = { id: 371, status: "needs_you", parts: [{ repo: "a", repoPath: "/r/a", status: "working" }] };
+  assert.strictEqual(L.repoNeedsPerson(untagged, "/r/a"), true, "task-level needs_you falls back to all parts");
+
+  const blocked = {
+    id: 372, status: "ready_to_merge", block: { kind: "lock", repo: "backend", needsPerson: true },
+    parts: [{ repo: "backend", repoPath: "/r/backend", status: "ready" }, { repo: "app", repoPath: "/r/app", status: "ready" }],
+  };
+  assert.strictEqual(L.repoNeedsPerson(blocked, "/r/backend"), true);
+  assert.strictEqual(L.repoNeedsPerson(blocked, "/r/app"), false);
+
+  const failed = { id: 373, status: "merge_failed", parts: [{ repo: "backend", repoPath: "/r/backend", status: "ready" }] };
+  assert.strictEqual(L.repoNeedsPerson(failed, "/r/backend"), true);
+});

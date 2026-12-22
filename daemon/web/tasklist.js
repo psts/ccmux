@@ -195,19 +195,35 @@
     return t.status === "needs_you" || t.status === "merge_failed" || !!(t.block && t.block.needsPerson);
   }
 
+  // repoNeedsPerson scopes needsPerson to one repo's folder: a multi-repo
+  // needs_you task only flags the repo whose own part needs you (falling back
+  // to all parts if none is marked), and a merge block flags its named repo.
+  function repoNeedsPerson(t, repoPath) {
+    if (!needsPerson(t)) return false;
+    if (!repoPath) return true;
+    const parts = partsOf(t);
+    const mine = parts.find((p) => p.repoPath === repoPath);
+    if (!mine) return false;
+    if (t.status === "merge_failed") return true;
+    if (t.block && t.block.needsPerson) return !t.block.repo || mine.repo === t.block.repo;
+    const stuck = parts.filter((p) => p.status === "needs_you" || p.status === "failed");
+    return stuck.length ? stuck.includes(mine) : true;
+  }
+
   // activeRepoTask picks the compact pill a repo's 1-line sidebar row shows:
   // a spinning green pill when the repo has an actively building or merging
   // task (merging prioritized over running/ready_to_merge), else an amber
   // pill when a task needs a person. Queued/planning-only tasks return null.
   const SPIN_RANK = { merging: 0, running: 1, ready_to_merge: 2 };
-  function activeRepoTask(tasks) {
+  function activeRepoTask(tasks, repoPath) {
     const list = tasks || [];
-    const spinning = list.filter((t) => SPIN_RANK[t.status] !== undefined && !needsPerson(t))
+    const isNeedy = (t) => repoNeedsPerson(t, repoPath);
+    const spinning = list.filter((t) => SPIN_RANK[t.status] !== undefined && !isNeedy(t))
       .sort((a, b) => SPIN_RANK[a.status] - SPIN_RANK[b.status]);
     if (spinning.length) {
       return { task: spinning[0], count: spinning.length, extra: spinning.length - 1, spinning: true, needsPerson: false };
     }
-    const needy = list.filter(needsPerson);
+    const needy = list.filter(isNeedy);
     if (needy.length) {
       return { task: needy[0], count: needy.length, extra: needy.length - 1, spinning: false, needsPerson: true };
     }
@@ -300,7 +316,7 @@
 
   const api = {
     sections, repos, summary, waitsOn, moveLabel, partWord, builtWith, slotChoices, priorityChoices,
-    repoTasks, activeRepoTask, builderTasks, statusWord, needsPerson, blockText, buttons, forYou, preview, reportHtml, SECTIONS,
+    repoTasks, activeRepoTask, builderTasks, statusWord, needsPerson, repoNeedsPerson, blockText, buttons, forYou, preview, reportHtml, SECTIONS,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxTaskList = api;

@@ -230,31 +230,39 @@ test("rolled-up repo state priority: waiting > task waiting > done > running > s
   assert.equal(rowOf([leadIdle, cwRun, cwDone, cwWaitNew, cwWaitOld]).state, "waiting");
   assert.equal(m.repoAlert(rowOf([leadIdle, cwWaitNew, cwWaitOld]), false).session.id, "c4", "oldest waiting session wins");
 
-  // Waiting task beats done/running/idle, but a waiting session beats a waiting task.
+  // Waiting task beats done/running/idle, carries its live builder session when given, and waiting session still beats it.
   const doneRow = rowOf([leadIdle, cwDone]);
   const taskAlert = m.repoAlert(doneRow, true);
   assert.deepEqual([taskAlert.state, taskAlert.session, taskAlert.task], ["waiting", null, true]);
+  const builderSess = { id: "b1", workspaceId: "r1", role: "builder", state: "running", attention: "idle", createdAt: 6 };
+  const taskBuilderAlert = m.repoAlert(doneRow, true, builderSess);
+  assert.deepEqual([taskBuilderAlert.state, taskBuilderAlert.session.id, taskBuilderAlert.task], ["waiting", "b1", true]);
   const waitRow = rowOf([leadIdle, cwWaitNew]);
-  const sessBeatsTask = m.repoAlert(waitRow, true);
+  const sessBeatsTask = m.repoAlert(waitRow, true, builderSess);
   assert.deepEqual([sessBeatsTask.state, sessBeatsTask.session.id, sessBeatsTask.task], ["waiting", "c3", false]);
 });
 
-test("repoClickTarget jumps to flashing session, active repo click opens Dashboard, quiet reopens last tab", () => {
+test("repoClickTarget jumps to flashing session or builder, active repo click opens Dashboard, quiet reopens last tab", () => {
   const ws = { id: "r1", name: "ccmux", repoPath: "/p/ccmux" };
   const lead = { id: "l", workspaceId: "r1", kind: "lead", state: "running", attention: "idle", createdAt: 1 };
   const agy = { id: "a", workspaceId: "r1", kind: "coworker", title: "agy", sdk: "antigravity", state: "running", attention: "idle", createdAt: 2 };
+  const builder = { id: "b1", workspaceId: "r1", role: "builder", title: "Task #42: Fix", state: "running", attention: "idle", createdAt: 3 };
   const rowOf = (sessions) => m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], sessions)[0].repos[0];
 
   // 1. Flashing orange -> flashing session; orange beats green.
   const flashing = rowOf([{ ...lead, attention: "done", attentionSince: 10 }, { ...agy, attention: "needs_input", attentionSince: 20 }]);
   assert.deepEqual(m.repoClickTarget(flashing, { sameRepo: false, lastTab: "dashboard" }), { kind: "session", id: "a" });
+  // Clicking the same repo while already on that flashing session opens Dashboard.
+  assert.deepEqual(m.repoClickTarget(flashing, { sameRepo: true, activeTab: "a" }), { kind: "dash", ws: "r1" });
 
   // 1b. Flashing green -> green session.
   const green = rowOf([{ ...lead, attention: "done", attentionSince: 10 }, agy]);
   assert.deepEqual(m.repoClickTarget(green, { sameRepo: true, activeTab: "a" }), { kind: "session", id: "l" });
 
-  // 1c. Only a task needs a person -> Dashboard.
-  const quiet = rowOf([lead, agy]);
+  // 1c. Task needs a person -> live builder tab directly, else Dashboard.
+  const quiet = rowOf([lead, agy, builder]);
+  assert.deepEqual(m.repoClickTarget(quiet, { taskNeeds: true, taskSession: builder, lastTab: "a" }), { kind: "session", id: "b1" });
+  assert.deepEqual(m.repoClickTarget(quiet, { taskNeeds: true, taskSession: builder, sameRepo: true, activeTab: "b1" }), { kind: "dash", ws: "r1" });
   assert.deepEqual(m.repoClickTarget(quiet, { taskNeeds: true, lastTab: "a" }), { kind: "dash", ws: "r1" });
 
   // 2. Quiet + clicking active repo while on session tab -> Dashboard.
@@ -262,11 +270,12 @@ test("repoClickTarget jumps to flashing session, active repo click opens Dashboa
 
   // 3. Quiet from another repo -> reopens last tab if still live, else Dashboard.
   assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "a" }), { kind: "session", id: "a" });
+  assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "b1" }), { kind: "session", id: "b1" });
   assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "ended-id" }), { kind: "dash", ws: "r1" });
   assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "" }), { kind: "dash", ws: "r1" });
 });
 
-test("repoTabs orders Dashboard, lead (or Claude draft), coworkers oldest first, and temporary tab", () => {
+test("repoTabs orders Dashboard, lead (or Claude draft), coworkers, live builders, and temporary planner tab", () => {
   const ws = { id: "r1", name: "ccmux", repoPath: "/p/ccmux" };
   const lead = { id: "l", workspaceId: "r1", kind: "lead", sdk: "claude", state: "running", attention: "idle", createdAt: 1 };
   const agy = { id: "c1", workspaceId: "r1", kind: "coworker", title: "agy", sdk: "antigravity", state: "running", attention: "running", createdAt: 2 };
@@ -275,19 +284,21 @@ test("repoTabs orders Dashboard, lead (or Claude draft), coworkers oldest first,
   const builder = { id: "b1", workspaceId: "r1", role: "builder", title: "Task #42: Fix", state: "running", attention: "running", createdAt: 5 };
   const r = m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], [rev, lead, agy, planner, builder])[0].repos[0];
 
-  const tabs = m.repoTabs(r, { activeTab: "dashboard", docCount: 3, taskNeeds: true, ws });
-  assert.deepEqual(tabs.map((t) => [t.id, t.label, t.tag || "", t.on]), [
-    ["dashboard", "Dashboard", "", true],
-    ["l", "Claude", "claude", false],
-    ["c1", "agy", "agy", false],
-    ["c2", "reviewer", "claude", false],
+  const tabs = m.repoTabs(r, { activeTab: "dashboard", docCount: 3, taskNeeds: false, needyBuilders: new Set(["b1"]), ws });
+  assert.deepEqual(tabs.map((t) => [t.id, t.label, t.tag || "", t.state || "", t.on, !!t.temp]), [
+    ["dashboard", "Dashboard", "", "", true, false],
+    ["l", "Claude", "claude", "idle", false, false],
+    ["c1", "agy", "agy", "running", false, false],
+    ["c2", "reviewer", "claude", "waiting", false, false],
+    ["b1", "Task #42", "", "waiting", false, false],
   ]);
   assert.equal(tabs[0].count, 3);
-  assert.equal(tabs[0].alert, "waiting");
+  assert.equal(tabs[0].alert, "");
 
-  const withBuilder = m.repoTabs(r, { activeTab: "b1", activeSession: builder, ws });
-  assert.equal(withBuilder[withBuilder.length - 1].label, "Task #42");
-  assert.equal(withBuilder[withBuilder.length - 1].temp, true);
+  const withPlanner = m.repoTabs(r, { activeTab: "p1", activeSession: planner, taskNeeds: true, ws });
+  assert.equal(withPlanner[0].alert, "waiting");
+  assert.equal(withPlanner[withPlanner.length - 1].label, "Planner");
+  assert.equal(withPlanner[withPlanner.length - 1].temp, true);
 
   const noLead = m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], [])[0].repos[0];
   const draftTabs = m.repoTabs(noLead, { activeTab: "lead-draft", ws });
