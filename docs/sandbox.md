@@ -1,0 +1,140 @@
+# Caps and walls: the sandbox (Linux)
+
+Since task #178 every session service and every job service runs under caps,
+and task and thread work can be walled into its worktree
+(`daemon/internal/walls`, wired in `cmd/ccmuxd/sandbox.go`). Settings >
+Sandbox holds both (`GET/PUT /v1/sandbox`, `POST /v1/sandbox/check`), and
+shows what this host allows with the command that fixes what it lacks.
+
+- **Caps are in the two unit templates** (`MemoryMax`, `CPUQuota`,
+  `TasksMax`, `NoNewPrivileges=yes`, and `RuntimeMaxSec` for a job). Defaults:
+  75% of memory, every core but one, 8192 processes, 6 hours. A changed cap
+  rewrites the templates and reloads systemd, which **applies it to the
+  running units at once** (seen live), a deploy included. So keep the
+  defaults loose: they stop a runaway, nothing else.
+- **Walls are a drop-in file per unit**
+  (`~/.config/systemd/user/<unit>.d/50-ccmux-walls.conf`), because the paths
+  differ per worktree and the template is shared. A session's is rewritten at
+  every start from what the setting says then, and removed when the session
+  ends or starts open; a job's is written once and removed when the job has
+  ended. A test that names a unit prefix must remove what is left of these.
+- **Only task and thread work is walled:** sessions with a role (a thread's
+  lead and helpers, a task's builders) and the merge and tidy-up jobs. A
+  repo's own session, a person's plain session and a role agent run under
+  the caps only.
+- **`ProtectSystem=strict` leaves `/home`, `/root` and `/run/user`
+  writable** (seen live on systemd 255): `ProtectHome=read-only` is what
+  closes home, and both are always written together.
+- **What is open** (`walls.WorktreeWalls`, `walls.RepoWalls`, `walls.Caches`,
+  `walls.ClaudeHome`): a session gets its worktree, of the repo's `.git` only
+  `objects`, `refs`, `logs` and its own `worktrees/<name>` entry, and under
+  home `~/.claude/projects` and caches of the walled units' own (next
+  point). A merge or tidy-up job gets each repo's own folder (a fast-forward
+  rewrites it) with `.git/hooks` and `.git/config` sealed read-only, the
+  folder its worktrees are in, and the same under home. A tidy-up has no
+  network; a merge keeps it (checks fetch). More folders: "Extra folders" in
+  Settings.
+- **The caches behind walls are not the person's** (`walls.ApartCaches`,
+  task #183): in the place of `~/.cache`, `~/go/pkg/mod` and `~/.npm` a
+  walled unit sees folders under `~/.local/state/ccmux/walled-caches`,
+  which walled units share with each other and nothing outside the walls
+  reads. The person's own hold what their other sessions run: the Python
+  environment of an MCP server (`~/.cache/uv`, seen on this host), browsers,
+  compiled Go packages. The price is one cold cache: the first walled build
+  compiles and downloads everything. What a repo's checks need from a cache
+  (Playwright's browsers, say) has to be installed once from behind the
+  walls.
+- **Never open more of `.git` to a session, and never `~/go`, `~/.config`,
+  `~/.claude` or `~/.claude.json`.** Hooks, the config (hooksPath,
+  fsmonitor), anything on the PATH and everything Claude Code reads (its
+  settings and their hooks, the hook scripts, plugins, skills, commands,
+  agents, `CLAUDE.md`, the MCP servers in `~/.claude.json`) would run later,
+  outside the walls.
+- **Of `~/.claude` a list is opened, the folder never** (`walls/claude.go`,
+  task #183). A folder Claude Code reads that is not there yet
+  (`~/.claude/agents`) cannot be sealed by name, so the top folder stays
+  read-only and only `projects/` (conversations, memory) is opened. What a
+  session sources before every shell command (`shell-snapshots/`,
+  `session-env/`), and `sessions/` and a few more, are each walled unit's own
+  (`Plan.Private`, a bind of a folder in the unit's own state over the shared
+  one): shared, a walled unit would write another session's and run there.
+  Seen live 2026-11-20 on Claude Code 2.1.329, with a haiku builder on a
+  scratch daemon: a turn, a commit, the SessionStart gate snapshot and
+  `qa-receipt.sh sign` work this way (all four write the worktree's git
+  folder and `/tmp`). The qa commit review ran and wrote its log there too;
+  its reviewers answered only in the earlier trial, where the session
+  folders were still shared (on a scratch daemon they have no account to
+  ask with). Refused and harmless: the plugins' bookkeeping and
+  `~/.claude.json`. The login is not renewed from behind
+  walls (the refresh lock is in `~/.claude` itself, so Claude Code sends no
+  refresh token; read in its code); a walled session reads the login again
+  when a session outside has renewed it, and with an account on the proxy it
+  does not matter.
+- **A unit sees its own part of the folders every unit shares** (`walls.Own`:
+  an empty read-only folder with the unit's own files bound back in). For a
+  session that is the sessions' state (other sessions' specs carry their bus
+  tokens) and the sockets' folder: a walled session's socket is in
+  `<runtime>/s/<id>.d/sock` (`runner.Paths.Socket` says which is current),
+  because a runner takes a prompt from whoever connects. For a job it is the
+  jobs' folder. Each kind's folders are hidden whole from the other kind.
+- **Hidden from every walled unit** (`cmd/ccmuxd/sandbox.go` `secrets`): the
+  folder with the API token ([api-token.md](api-token.md)), the daemon's config folder (registry,
+  `peers-secret`, tailnet key), the clipboard token, the user's bus, and
+  Claude Code's own sockets (`/run/user/<uid>/cc-socks`). Hide a folder, not
+  a file the daemon writes again: a file replaced by a rename is a new file,
+  which a unit that was already running then sees.
+- **The self-check is the guarantee** (`walls.Check`). On a host that does
+  not allow walls systemd starts the unit fully open and says nothing. So a
+  walled unit's spec carries what it must find (`Spec.Walls`: another mount
+  namespace than the daemon's, the paths that must refuse a write as a
+  read-only file system, the folders that must take one), and `job-exec` and
+  `runner-exec` check before any work. A job that fails it ends with a
+  result that says so (the task reads merge failed, for a person). The check
+  also tries what is hidden (a socket takes no connection, a file does not
+  open, a folder does not list), that a shared folder shows only the unit's
+  own, and that the nearest process outside the walls cannot be walked into
+  through `/proc/<pid>/root` (closed by the user namespace systemd builds a
+  user unit's walls in; seen live). A session
+  exits with status 97 (`walls.ExitRefused`), which systemd does not restart
+  (`RestartPreventExitStatus`); the supervisor puts it to sleep with the
+  reason, and a builder's part carries that reason. Before that, the daemon
+  refuses to start a walled unit at all when its probe of the host (a real
+  trial unit, `ccmuxd walls-probe`) says no. Settings that cannot be read
+  start nothing: "off" is never guessed.
+- **A walled session keeps its state file in `<state>/<id>.own/`**, not
+  beside every other session's spec, which it must not be able to rewrite
+  (systemd restarts a crashed session on the spec that is on disk). The file
+  follows the session when it becomes walled or open (`moveState`).
+- **Claude Code's own sandbox for shell commands is a second switch, off by
+  default** (`claudeserve/shellbox.mjs`, `--shell-box-write`). Seen live: a
+  sandboxed command has a network of its own, so it reaches no loopback
+  address (not a builder's dev servers, not this daemon) and only the hosts
+  the person's Claude settings allow. Switched on where bubblewrap or socat
+  is missing, walled sessions do not start, and say why.
+- **The user's bus is hidden** (`InaccessiblePaths`, `sandbox.go` `userBus`),
+  and the self-check tries a real connection to it: through it
+  `systemd-run --user` ran a command outside the walls (seen live).
+- **The two holes of the v0.1.131 review are closed (task #183): Claude
+  Code's config is sealed, and the daemon's API asks a caller on this
+  machine for a token** ([api-token.md](api-token.md)). Seen live on a scratch daemon: a
+  walled haiku builder was refused at every one of them, did its turn,
+  committed, reported over the bus, and its merge and tidy-up landed walled.
+- **What the walls still do not stop.** A walled session can message a
+  session outside the walls over the bus (and start one with
+  `spawn_if_missing`: since task #199 that is the repo's main session on the
+  thread page, not a terminal Claude); it reads as a peer's message, not a
+  person's, and the other Claude decides. It writes `~/.claude/projects` (its repo's memory is
+  shared with the repo's own session, by Claude Code's design, and so are
+  other sessions' conversations there). It keeps its network, and home is
+  readable: what the person can push or log in to with the keys in home, it
+  can too (`git push`, `ssh localhost`, a docker socket), and from another
+  tailnet machine it reaches with them the daemon does not ask for the
+  token. It reaches every loopback port: dev servers, databases, and the
+  chat port of an agent on another harness (opencode and the like), which
+  takes a prompt with no token and is not walled.
+- **Claude Code cannot save `~/.claude.json` from behind walls** (it writes
+  through a lock folder and a temp file in home; traced live). The turn
+  works; what it would have saved there is dropped.
+- A walled path cannot be under `/tmp` (the unit's `/tmp` is its own), and a
+  folder its walls name must exist, or systemd fails the unit with status
+  226 and no path; `Plan.Validate` refuses both first, by name.
