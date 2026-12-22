@@ -92,6 +92,38 @@ func TestALandingCutOffBetweenTwoTrunksFinishesOrSaysWhichHalfIsIn(t *testing.T)
 	}
 }
 
+// A no-op part (0 commits ahead) is neither listed in "(already merged: ...)"
+// nor written to the job journal when a later repo fails FastForward.
+func TestForward_NoOpPartOmittedFromPartialMergeAndJournal(t *testing.T) {
+	p1 := filepath.Join(t.TempDir(), "j1.jsonl")
+	git1 := &fakeGit{inTrunk: map[string]bool{"/p/app": true}, ffErr: map[string]error{"/p/backend": errors.New("lock")}}
+	w1 := []Work{{RepoPath: "/p/app", Worktree: "/wt/app-1/t1"}, {RepoPath: "/p/backend", Worktree: "/wt/backend-1/t1"}}
+	_, err := (Lander{Git: git1, MergeGit: git1, Checks: &countedChecks{runs: map[string]int{}}, Steps: journalAt(t, p1)}).Land(w1)
+	if err == nil || strings.Contains(err.Error(), "already merged") {
+		t.Fatalf("no-op before failure should not claim already merged: %v", err)
+	}
+	j1, _ := jobs.OpenJournal(p1)
+	if landed := landedSoFar(j1); len(landed) != 0 {
+		t.Fatalf("journal recorded no-op repo as landed: %v", landed)
+	}
+
+	p2 := filepath.Join(t.TempDir(), "j2.jsonl")
+	git2 := &fakeGit{inTrunk: map[string]bool{"/p/app": true}, ffErr: map[string]error{"/p/backend": errors.New("lock")}}
+	w2 := []Work{
+		{RepoPath: "/p/app", Worktree: "/wt/app-1/t2"},
+		{RepoPath: "/p/api", Worktree: "/wt/api-1/t2"},
+		{RepoPath: "/p/backend", Worktree: "/wt/backend-1/t2"},
+	}
+	_, err = (Lander{Git: git2, MergeGit: git2, Checks: &countedChecks{runs: map[string]int{}}, Steps: journalAt(t, p2)}).Land(w2)
+	if err == nil || !strings.Contains(err.Error(), "(already merged: api into dev)") || strings.Contains(err.Error(), "app") {
+		t.Fatalf("half merge after no-op = %v; want api only", err)
+	}
+	j2, _ := jobs.OpenJournal(p2)
+	if landed := landedSoFar(j2); strings.Join(landed, "|") != "api into dev" {
+		t.Fatalf("journal = %v; want [api into dev]", landed)
+	}
+}
+
 // A failure crosses from the job to the daemon as text, and is the same
 // kind of failure on the other side.
 func TestALandingsFailureKeepsItsKindAcrossTheResultFile(t *testing.T) {

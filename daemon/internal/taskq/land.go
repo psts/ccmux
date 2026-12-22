@@ -133,9 +133,13 @@ func (l Lander) workBlock(w Work) FolderBlock {
 			return FolderBlock{}
 		}
 	}
-	b, err := l.MergeGit.TrunkBlocked(w.RepoPath, trunk)
+	return l.trunkBlock(w.RepoPath, trunk)
+}
+
+func (l Lander) trunkBlock(repo, trunk string) FolderBlock {
+	b, err := l.MergeGit.TrunkBlocked(repo, trunk)
 	if err != nil {
-		return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
+		return FolderBlock{Repo: repo, Why: "waiting: " + err.Error()}
 	}
 	if b.Blocked() {
 		b.Why = "waiting to merge: " + b.Why
@@ -152,14 +156,16 @@ type checked struct {
 	flaked     string
 }
 
-func movingWork(work []Work, oks []checked) []Work {
-	var out []Work
+func (l Lander) trunksBlocked(work []Work, oks []checked) string {
 	for i, w := range work {
-		if oks[i].ahead > 0 {
-			out = append(out, w)
+		if oks[i].ahead == 0 {
+			continue
+		}
+		if b := l.trunkBlock(w.RepoPath, oks[i].trunk); b.Blocked() {
+			return b.Why
 		}
 	}
-	return out
+	return ""
 }
 
 // Land rebases and checks every piece of work, then moves every trunk to
@@ -178,7 +184,7 @@ func (l Lander) Land(work []Work) (string, error) {
 		oks[i], revs[i] = ok, ok.rev
 	}
 	// The checks took a while: a folder that will move may have got changes meanwhile.
-	if why := l.Blocked(movingWork(work, oks)); why != "" {
+	if why := l.trunksBlocked(work, oks); why != "" {
 		return "", folderBlocked{why: why}
 	}
 	if err := l.unmovedSinceChecks(work, revs); err != nil {
