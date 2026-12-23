@@ -247,3 +247,24 @@ test("ccmuxToAcpMode uses real auto mode when advertised, and ACPTranscript trac
   const titleUpd = t.applyUpdate({ sessionUpdate: "session_info_update", title: "Auto Title" });
   assert.deepEqual(titleUpd.infoPatch, { title: "Auto Title" });
 });
+
+test("ACPTranscript stamps each text part with its own time and preserves it across cache restore", () => {
+  let clock = 1000;
+  const t = new ACPTranscript("s1", () => clock);
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Scheduled the check" } });
+  clock = 2000;
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: " for morning." } });
+  clock = 3000;
+  t.applyUpdate({ sessionUpdate: "tool_call", toolCallId: "c1", name: "schedule", status: "completed" });
+  clock = 36000000;
+  t.applyUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Morning check-in." } });
+
+  const texts = t.messages()[0].parts.filter((p) => p.type === "text");
+  assert.equal(texts.length, 2);
+  assert.equal(texts[0].at, 1000, "delta chunks keep the first chunk's timestamp");
+  assert.equal(texts[1].at, 36000000, "later text part in the same open turn gets its own timestamp");
+
+  const restored = new ACPTranscript("s2", () => 99999999);
+  assert.equal(restored.restore(t.serialize("acp-1"), "acp-1"), true);
+  assert.deepEqual(restored.messages()[0].parts.filter((p) => p.type === "text").map((p) => p.at), [1000, 36000000]);
+});

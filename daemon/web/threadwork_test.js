@@ -184,3 +184,19 @@ test("a Claude session's page never shows a step, whatever its step list holds",
   assert.equal(w.liveLine([user("u1", "hi")], [{ kind: "user" }], step), "Working…");
   assert.equal(w.workOut({ status: "running" }, step), "working…");
 });
+
+test("blocks uses each text part's own timestamp when present, falling back to turn created time", () => {
+  const turn = {
+    info: { id: "m1", role: "assistant", time: { created: 1000 } },
+    parts: [
+      { id: "m1.0", type: "text", text: "Started last night" },
+      tool("m1.1", "schedule", { DurationSeconds: 3600 }),
+      { id: "m1.2", type: "text", text: "Morning check-in", at: 36001000 },
+    ],
+  };
+  const said = w.blocks([turn], "/r").filter((b) => b.kind === "claude");
+  assert.deepEqual(said.map((b) => [b.text, b.at]), [
+    ["Started last night", 1000],
+    ["Morning check-in", 36001000],
+  ]);
+});

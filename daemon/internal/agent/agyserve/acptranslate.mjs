@@ -402,6 +402,7 @@ export class ACPTranscript {
       return [...events, { type: "message.part.delta", properties: { sessionID: this.sessionID, messageID: turn.info.id, partID: last.id, field: "text", delta: text } }];
     }
     const part = { id: turn.info.id + "." + turn.parts.length, messageID: turn.info.id, sessionID: this.sessionID, type: kind, text };
+    if (kind === "text") part.at = this.now();
     turn.parts.push(part);
     return [...events, partEvent(part)];
   }
