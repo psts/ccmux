@@ -31,6 +31,11 @@ SDK's bare prompt and was never told how to save memory.
 - **It runs in the daemon, not as a job**: a deploy cuts it, nothing is
   applied, and the next quarter hour runs it again. On a host that never
   ran one, the first pass waits for the next night.
+- **Its `claude -p` routes through the LLM proxy** (`/llm/pane/memory-tidy`,
+  using the default account pool in `cmd/ccmuxd/memtidy.go`): the env is
+  built on each run, and when the proxy holds auth for that pool it sets
+  `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy` so an expired host
+  login in `~/.claude/.credentials.json` never breaks the nightly pass.
 - **It never writes through a link** (`memtidy/liveroot.go`): a walled
   session can write `~/.claude/projects`, so it could plant one. The live
   memory is written through an `os.Root` (a link out of it is refused),
