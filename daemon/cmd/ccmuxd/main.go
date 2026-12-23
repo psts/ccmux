@@ -39,6 +39,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/hub"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/llmproxy"
+	"ccmux.dev/ccmuxd/internal/llmserve"
 	"ccmux.dev/ccmuxd/internal/logins"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/passkeys"
@@ -226,7 +227,9 @@ func runDaemon() {
 	apiSrv.SetLLMProxy(llmSvc)
 	proxy.wire(ctx, llmSvc, apiSrv)
 	mgr.PaneLLMRoute = llmSvc.SetPaneRoute
-	mgr.ProxyHoldsAuth = func(paneID string) bool { return proxyHoldsAuth(llmSvc, paneID) }
+	mgr.ProxyHoldsAuth = func(paneID, harnessName string) bool {
+		return proxyHoldsAuth(llmSvc, mgr.Harnesses, paneID, harnessName)
+	}
 	stopSidecars := wireSidecars(ctx, proxy, llmSvc, apiSrv, mgr)
 	defer stopSidecars() // waits for the children: the unit's KillMode=process would not reap them
 	agent.DefaultModel = *agentsModel
@@ -260,7 +263,7 @@ func runDaemon() {
 	apiSrv.StartScheduler(ctx, 30*time.Second)
 	startSDKUpdate(ctx, agentStore, *sdkUpdateEvery)
 	startMemoryTidy(ctx, st, apiSrv, *memoryTidyHour, *memoryTidyModel, proxyBaseURL(mgr.LLMProxyURL, mgr.LocalURL), func() bool {
-		return proxyHoldsAuth(llmSvc, memoryTidyPaneID)
+		return proxyHoldsAuth(llmSvc, nil, memoryTidyPaneID, "")
 	})
 	apiSrv.SetClipboardToken(clipToken) // "" (mint failure) keeps the endpoint 503
 	// The token a caller on this machine must show (apitoken.go). Fatal when
@@ -858,46 +861,22 @@ func defaultWorktreesDir() string {
 
 // proxyHoldsAuth reports whether every account in paneID's resolved LLM pool
 // holds its own key, so the proxy always replaces Authorization upstream.
-// Returns false on pass-through pools, mixed pools, or read errors so a
-// placeholder token can never be forwarded to Anthropic directly.
-func proxyHoldsAuth(svc *llmproxy.Service, paneID string) bool {
-	accs, err := svc.Accounts()
+// harnessName is passed directly because new tmux panes stamp their env
+// before the pane row is saved. Returns false on pass-through pools, mixed
+// pools, or read errors so a placeholder token is never handed to a pane
+// that could hit a keyless upstream.
+func proxyHoldsAuth(svc *llmproxy.Service, reg llmserve.Registry, paneID, harnessName string) bool {
+	var kinds, order []string
+	var known bool
+	if harnessName != "" && reg != nil {
+		kinds, order, known = llmserve.HarnessRules(func(string) string { return harnessName }, reg)(paneID)
+	}
+	ok, err := svc.PoolAllKeyed(paneID, kinds, order, known)
 	if err != nil {
-		log.Printf("llm: could not read accounts for pane %s auth check: %v", paneID, err)
+		log.Printf("llm: could not resolve pool for pane %s auth check: %v", paneID, err)
 		return false
 	}
-	route, err := svc.Route()
-	if err != nil {
-		log.Printf("llm: could not read default route for pane %s auth check: %v", paneID, err)
-		return false
-	}
-	explicit, order, err := svc.PaneStatus(paneID)
-	if err != nil {
-		log.Printf("llm: could not resolve route for pane %s auth check: %v", paneID, err)
-		return false
-	}
-	if explicit == "" && route == "" && len(order) == 1 && order[0] == "anthropic" {
-		return false
-	}
-	return allAccountsKeyed(accs, order)
-}
-
-func allAccountsKeyed(accs []llmproxy.Account, order []string) bool {
-	if len(order) == 0 {
-		return false
-	}
-	keyed := make(map[string]bool, len(accs))
-	for _, a := range accs {
-		if a.APIKey != "" {
-			keyed[a.Name] = true
-		}
-	}
-	for _, name := range order {
-		if !keyed[name] {
-			return false
-		}
-	}
-	return true
+	return ok
 }
 
 func configDir() string {

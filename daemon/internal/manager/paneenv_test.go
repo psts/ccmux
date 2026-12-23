@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/buscontext"
+	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/shellint"
 )
 
@@ -18,13 +19,13 @@ func TestManager_PaneEnv_InjectsHooksSocket(t *testing.T) {
 
 	// Not configured → omitted.
 	m := &Manager{}
-	if _, ok := m.paneEnv(nil, paneID)["CCMUX_HOOKS_SOCK"]; ok {
+	if _, ok := m.paneEnv(nil, paneID, "")["CCMUX_HOOKS_SOCK"]; ok {
 		t.Fatal("CCMUX_HOOKS_SOCK should be omitted when HooksSocket is empty")
 	}
 
 	// Configured → injected verbatim.
 	m.HooksSocket = "/tmp/ccmuxd-hooks.sock"
-	env := m.paneEnv(nil, paneID)
+	env := m.paneEnv(nil, paneID, "")
 	if env["CCMUX_HOOKS_SOCK"] != "/tmp/ccmuxd-hooks.sock" {
 		t.Fatalf("CCMUX_HOOKS_SOCK = %q, want /tmp/ccmuxd-hooks.sock", env["CCMUX_HOOKS_SOCK"])
 	}
@@ -43,7 +44,7 @@ func TestManager_PaneEnv_PointsAtTheProxyService(t *testing.T) {
 	t.Cleanup(func() { shellint.Cleanup(paneID) })
 	m := &Manager{LocalURL: "http://127.0.0.1:7900", LLMProxyURL: "http://127.0.0.1:7901"}
 	want := "http://127.0.0.1:7901/llm/pane/" + paneID
-	for name, env := range map[string]map[string]string{"tmux pane": m.paneEnv(nil, paneID), "runner session": m.RunnerEnv(paneID)} {
+	for name, env := range map[string]map[string]string{"tmux pane": m.paneEnv(nil, paneID, ""), "runner session": m.RunnerEnv(paneID)} {
 		if env["ANTHROPIC_BASE_URL"] != want {
 			t.Errorf("%s: ANTHROPIC_BASE_URL = %q, want %q", name, env["ANTHROPIC_BASE_URL"], want)
 		}
@@ -55,7 +56,7 @@ func TestManager_PaneEnv_PointsAtTheProxyService(t *testing.T) {
 		}
 	}
 	// opencode reads its provider from config, built on the same address.
-	if cfg := m.paneEnv(nil, paneID)["OPENCODE_CONFIG_CONTENT"]; !strings.Contains(cfg, want) {
+	if cfg := m.paneEnv(nil, paneID, "")["OPENCODE_CONFIG_CONTENT"]; !strings.Contains(cfg, want) {
 		t.Errorf("opencode's config does not point at the proxy service: %s", cfg)
 	}
 }
@@ -74,7 +75,7 @@ func TestManager_PaneEnv_AssumesFirstPartyWithTheProxy(t *testing.T) {
 	t.Cleanup(func() { shellint.Cleanup(paneID) })
 
 	// No daemon URL → neither var.
-	env := (&Manager{}).paneEnv(nil, paneID)
+	env := (&Manager{}).paneEnv(nil, paneID, "")
 	for _, k := range []string{"ANTHROPIC_BASE_URL", "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("%s should be omitted when LocalURL is empty, got %q", k, env[k])
@@ -82,7 +83,7 @@ func TestManager_PaneEnv_AssumesFirstPartyWithTheProxy(t *testing.T) {
 	}
 
 	// Proxy configured → base URL points at it AND the flag rides along.
-	env = (&Manager{LocalURL: "http://127.0.0.1:7900"}).paneEnv(nil, paneID)
+	env = (&Manager{LocalURL: "http://127.0.0.1:7900"}).paneEnv(nil, paneID, "")
 	if want := "http://127.0.0.1:7900/llm/pane/" + paneID; env["ANTHROPIC_BASE_URL"] != want {
 		t.Fatalf("ANTHROPIC_BASE_URL = %q, want %q", env["ANTHROPIC_BASE_URL"], want)
 	}
@@ -103,7 +104,7 @@ func TestManager_PaneEnv_RaisesClaudeCodesInstructionsCap(t *testing.T) {
 	t.Cleanup(func() { shellint.Cleanup(paneID) })
 
 	for _, m := range []*Manager{{}, {LocalURL: "http://127.0.0.1:7900"}} {
-		env := m.paneEnv(nil, paneID)
+		env := m.paneEnv(nil, paneID, "")
 		if got := buscontext.Cap(env[buscontext.CapEnv]); got != buscontext.RaisedCap {
 			t.Fatalf("%s = %q, which reads back as a cap of %d, want %d (daemon URL %q)",
 				buscontext.CapEnv, env[buscontext.CapEnv], got, buscontext.RaisedCap, m.LocalURL)
@@ -118,29 +119,37 @@ func TestManager_PaneEnv_OAuthPlaceholderOnlyWhenProxyHoldsAuth(t *testing.T) {
 	// Nil hook or false -> omitted so pass-through panes keep using their own login.
 	for _, m := range []*Manager{
 		{LocalURL: "http://127.0.0.1:7900"},
-		{LocalURL: "http://127.0.0.1:7900", ProxyHoldsAuth: func(string) bool { return false }},
-		{ProxyHoldsAuth: func(string) bool { return true }}, // no LocalURL, no proxy
+		{LocalURL: "http://127.0.0.1:7900", ProxyHoldsAuth: func(string, string) bool { return false }},
+		{ProxyHoldsAuth: func(string, string) bool { return true }}, // no LocalURL, no proxy
 	} {
-		for _, env := range []map[string]string{m.paneEnv(nil, paneID), m.RunnerEnv(paneID)} {
+		for _, env := range []map[string]string{m.paneEnv(nil, paneID, harness.Builtin), m.RunnerEnv(paneID)} {
 			if got, ok := env["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
 				t.Fatalf("CLAUDE_CODE_OAUTH_TOKEN = %q; want omitted", got)
 			}
 		}
 	}
 
-	// Proxy holds auth -> placeholder stamped on both tmux panes and runner sessions.
-	var gotPane string
+	// Proxy holds auth -> placeholder stamped and harness name passed through
+	// (so newly spawned tmux panes resolve tier-2 before being saved).
+	var gotPane, gotHarness string
 	m := &Manager{
-		LocalURL:       "http://127.0.0.1:7900",
-		LLMProxyURL:    "http://127.0.0.1:7901",
-		ProxyHoldsAuth: func(id string) bool { gotPane = id; return true },
+		LocalURL:    "http://127.0.0.1:7900",
+		LLMProxyURL: "http://127.0.0.1:7901",
+		ProxyHoldsAuth: func(id, h string) bool {
+			gotPane, gotHarness = id, h
+			return true
+		},
 	}
-	for name, env := range map[string]map[string]string{"tmux pane": m.paneEnv(nil, paneID), "runner session": m.RunnerEnv(paneID)} {
-		if env["CLAUDE_CODE_OAUTH_TOKEN"] != ProxyOAuthPlaceholder {
-			t.Errorf("%s: CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", name, env["CLAUDE_CODE_OAUTH_TOKEN"], ProxyOAuthPlaceholder)
-		}
+	if env := m.paneEnv(nil, paneID, "custom-harness"); env["CLAUDE_CODE_OAUTH_TOKEN"] != ProxyOAuthPlaceholder {
+		t.Errorf("tmux pane: CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", env["CLAUDE_CODE_OAUTH_TOKEN"], ProxyOAuthPlaceholder)
 	}
-	if gotPane != paneID {
-		t.Errorf("ProxyHoldsAuth saw pane %q, want %q", gotPane, paneID)
+	if gotPane != paneID || gotHarness != "custom-harness" {
+		t.Errorf("tmux pane: ProxyHoldsAuth saw (%q, %q), want (%q, %q)", gotPane, gotHarness, paneID, "custom-harness")
+	}
+	if env := m.RunnerEnv(paneID); env["CLAUDE_CODE_OAUTH_TOKEN"] != ProxyOAuthPlaceholder {
+		t.Errorf("runner session: CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", env["CLAUDE_CODE_OAUTH_TOKEN"], ProxyOAuthPlaceholder)
+	}
+	if gotPane != paneID || gotHarness != harness.Builtin {
+		t.Errorf("runner session: ProxyHoldsAuth saw (%q, %q), want (%q, %q)", gotPane, gotHarness, paneID, harness.Builtin)
 	}
 }

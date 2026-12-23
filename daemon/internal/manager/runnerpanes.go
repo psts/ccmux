@@ -25,6 +25,7 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/buscontext"
 	"ccmux.dev/ccmuxd/internal/harness"
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/store"
 )
@@ -373,7 +374,7 @@ func betterHome(e, than *entry) bool {
 // the model of an SDK session (its messages arrive as prompts instead).
 func (m *Manager) RunnerEnv(paneID string) map[string]string {
 	env := map[string]string{"CCMUX_PANE_ID": paneID, "CCMUX_PEERS_CHANNEL": "0"}
-	m.claudeEnv(env, paneID)
+	m.claudeEnv(env, paneID, harness.Builtin)
 	return env
 }
 
@@ -395,14 +396,14 @@ func (m *Manager) llmProxyBase() string {
 // aborts if the host login expired, even though ccmux-llm-proxy replaces the
 // Authorization header on every upstream request. Keeping a first-party OAuth
 // placeholder avoids that local gate without losing subscription features.
-const ProxyOAuthPlaceholder = "sk-ant-oat01-ccmux-proxy"
+const ProxyOAuthPlaceholder = llmproxy.ProxyOAuthPlaceholder
 
 // claudeEnv adds what Claude Code and its hooks need to know about the pane
 // they run in: the daemon, the pane's LLM route through it, the hooks
 // socket, the raised cap on MCP instructions, and the extras (the bus
 // token). Shared by tmux panes (paneEnv) and runner sessions (RunnerEnv),
 // so the two can never drift apart.
-func (m *Manager) claudeEnv(env map[string]string, paneID string) {
+func (m *Manager) claudeEnv(env map[string]string, paneID, harnessName string) {
 	// Claude Code is told to keep more of an MCP server's instructions than its
 	// default, which cut the bus's window lists short (see buscontext.CapEnv).
 	env[buscontext.CapEnv] = buscontext.RaisedCapValue
@@ -438,7 +439,7 @@ func (m *Manager) claudeEnv(env map[string]string, paneID string) {
 		// catalog falls back to the static list) rather than break, which is
 		// the better trade than downgrading every pane all the time.
 		env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"] = "1"
-		if m.ProxyHoldsAuth != nil && m.ProxyHoldsAuth(paneID) {
+		if m.ProxyHoldsAuth != nil && m.ProxyHoldsAuth(paneID, harnessName) {
 			env["CLAUDE_CODE_OAUTH_TOKEN"] = ProxyOAuthPlaceholder
 		}
 	}

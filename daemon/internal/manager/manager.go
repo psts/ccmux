@@ -136,11 +136,12 @@ type Manager struct {
 	PaneLLMRoute func(paneID, account string) error
 
 	// ProxyHoldsAuth, when set, reports whether every account in paneID's
-	// resolved LLM proxy pool holds its own credential (no pass-through).
+	// resolved LLM proxy pool holds its own credential (no pass-through),
+	// given the pane's harness name (which may not be persisted yet).
 	// When true, claudeEnv stamps ProxyOAuthPlaceholder into
 	// CLAUDE_CODE_OAUTH_TOKEN so Claude Code never blocks on an expired
 	// ~/.claude/.credentials.json before reaching the proxy.
-	ProxyHoldsAuth func(paneID string) bool
+	ProxyHoldsAuth func(paneID, harnessName string) bool
 
 	// OnMembershipChange hears every workspace entering or leaving a shared
 	// window (membership.go), in the order they happen; nil hears nothing.
@@ -302,7 +303,7 @@ func (m *Manager) CreateWorkspace(name, repoPath, cwd, startupCmd, createdBy, gr
 // openSession creates a new workspace's tmux session with pane0 adopted as
 // its first window, sized like every other pane start.
 func (m *Manager) openSession(wsID, sessionName, cwd string, pane0 *model.Pane) (*session.Controller, error) {
-	if err := m.server.NewSession(sessionName, cwd, defaultCols, defaultRows, m.paneEnv(nil, pane0.ID)); err != nil {
+	if err := m.server.NewSession(sessionName, cwd, defaultCols, defaultRows, m.paneEnv(nil, pane0.ID, pane0.Harness)); err != nil {
 		return nil, err
 	}
 	ctrl, err := session.Open(m.ctx, m.server, sessionName, wsID)
@@ -518,7 +519,7 @@ func (m *Manager) spawnPane(wsID, cwd, persistCmd, deliverCmd, createdBy, harnes
 	if err := m.routeLLM(p.ID, routeAccount); err != nil {
 		return nil, err
 	}
-	if err := e.ctrl.SpawnWindow(p.ID, cwd, m.paneEnv(e.ws, p.ID)); err != nil {
+	if err := e.ctrl.SpawnWindow(p.ID, cwd, m.paneEnv(e.ws, p.ID, p.Harness)); err != nil {
 		return nil, err
 	}
 	_ = e.ctrl.Resize(p.ID, defaultCols, defaultRows)
@@ -579,7 +580,7 @@ func (m *Manager) reviveIfClosed(wsID string, deliver map[string]string) (*model
 	pane0 := ws.Panes[0]
 	want := m.wantedSizes(ws)
 	first := sizeFor(want, pane0.ID)
-	if err := m.server.NewSession(ws.TmuxSession, pane0.CWD, first.cols, first.rows, m.paneEnv(ws, pane0.ID)); err != nil {
+	if err := m.server.NewSession(ws.TmuxSession, pane0.CWD, first.cols, first.rows, m.paneEnv(ws, pane0.ID, pane0.Harness)); err != nil {
 		return nil, false, err
 	}
 	ctrl, err := session.Open(m.ctx, m.server, ws.TmuxSession, wsID)
@@ -678,7 +679,7 @@ func (m *Manager) revivePanes(ctrl *session.Controller, ws *model.Workspace, wan
 		applied[pane0.ID] = d
 	}
 	for _, p := range ws.Panes[1:] {
-		if err := ctrl.SpawnWindow(p.ID, p.CWD, m.paneEnv(ws, p.ID)); err != nil {
+		if err := ctrl.SpawnWindow(p.ID, p.CWD, m.paneEnv(ws, p.ID, p.Harness)); err != nil {
 			return nil, err
 		}
 		if d := sizeFor(want, p.ID); m.sizeAndStart(ctrl, p, d, startupFor(p, deliver)) {
@@ -1289,14 +1290,14 @@ func (m *Manager) BroadcastClipboard(tmuxPane string, text []byte) error {
 // hostnames actually route to. Env freezes at pane creation (tmux semantics,
 // same trade as ANTHROPIC_BASE_URL below): panes opened before a hostname was
 // mapped don't carry it until a respawn or revive.
-func (m *Manager) paneEnv(ws *model.Workspace, paneID string) map[string]string {
+func (m *Manager) paneEnv(ws *model.Workspace, paneID, harnessName string) map[string]string {
 	if err := shellint.WriteZdotdir(shellint.ZdotdirPath(paneID)); err != nil {
 		// Costs this pane its command capture, so it is worth a line; the error
 		// used to be dropped entirely.
 		log.Printf("pane %s: shell integration not installed (%v) — command capture is off for it", paneID, err)
 	}
 	env := shellint.EnvForPane(paneID)
-	m.claudeEnv(env, paneID) // the daemon, the proxy route, the hooks socket, the bus token (runnerpanes.go)
+	m.claudeEnv(env, paneID, harnessName) // the daemon, the proxy route, the hooks socket, the bus token (runnerpanes.go)
 	if m.LocalURL != "" {
 		// opencode reads its provider setup from config, not from
 		// ANTHROPIC_BASE_URL alone; this inline layer points its anthropic

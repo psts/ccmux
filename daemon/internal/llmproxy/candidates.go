@@ -157,9 +157,36 @@ func accountNames(pool []Account) []string {
 	return names
 }
 
+// PoolAllKeyed reports whether every account in paneID's resolved LLM pool
+// holds its own key (no pass-through account). Callers creating a pane before
+// it is persisted pass the pane's resolved harness rules (kinds, order, known)
+// directly so tier-2 routing is evaluated accurately without waiting for the
+// pane row to exist.
+func (s *Service) PoolAllKeyed(paneID string, kinds, order []string, known bool) (bool, error) {
+	st, err := s.readRouteState()
+	if err != nil {
+		return false, err
+	}
+	pool, passthrough, err := s.candidatesInWith(st, paneID, kinds, order, known)
+	if err != nil || passthrough || len(pool) == 0 {
+		return false, err
+	}
+	for _, a := range pool {
+		if forwardsPaneLogin(a) {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 func (s *Service) candidatesIn(st routeState, paneID string) ([]Account, bool, error) {
+	kinds, order, known := s.harnessOf(paneID)
+	return s.candidatesInWith(st, paneID, kinds, order, known)
+}
+
+func (s *Service) candidatesInWith(st routeState, paneID string, kinds, order []string, known bool) ([]Account, bool, error) {
 	passthrough := false
-	pool := s.harnessPool(paneID, st.accounts)
+	pool := harnessPoolOf(kinds, order, known, st.accounts)
 	if len(pool) == 0 {
 		// Either no harness declaration to work from, or nothing configured
 		// that it can use. Both mean the same thing to a pane: fall back to
@@ -179,11 +206,10 @@ func (s *Service) candidatesIn(st routeState, paneID string) ([]Account, bool, e
 	return s.health.order(sameDialect(pool)), passthrough, nil
 }
 
-// harnessPool is tier 2: the accounts the pane's harness declared it can
+// harnessPoolOf is tier 2: the accounts the pane's harness declared it can
 // talk to, in its own order when it set one. nil when the pane has no
 // recorded harness.
-func (s *Service) harnessPool(paneID string, accs []Account) []Account {
-	kinds, order, known := s.harnessOf(paneID)
+func harnessPoolOf(kinds, order []string, known bool, accs []Account) []Account {
 	if !known {
 		return nil
 	}

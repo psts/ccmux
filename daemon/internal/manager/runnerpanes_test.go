@@ -303,7 +303,7 @@ func TestRunnerEnvIsThePaneEnvThatAppliesToClaude(t *testing.T) {
 		ExtraPaneEnv: func(paneID string) map[string]string { return map[string]string{"CCMUX_PANE_TOKEN": "tok-" + paneID} }}
 	const paneID = "8f5e1f6e-3d0f-4d1e-9d3b-0a6a3f6f0160"
 	t.Cleanup(func() { shellint.Cleanup(paneID) })
-	env, pane := m.RunnerEnv(paneID), m.paneEnv(nil, paneID)
+	env, pane := m.RunnerEnv(paneID), m.paneEnv(nil, paneID, "")
 	for _, name := range []string{"CCMUX_PANE_ID", "CCMUX_PANE_TOKEN", "CCMUX_DAEMON_URL", "CCMUX_HOOKS_SOCK", "ANTHROPIC_BASE_URL",
 		"_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH"} {
 		if env[name] == "" || env[name] != pane[name] {

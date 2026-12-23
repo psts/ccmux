@@ -118,10 +118,10 @@ func TestProxyBaseURL(t *testing.T) {
 
 func TestMemoryTidyProxyHoldsAuth(t *testing.T) {
 	keyed := []llmproxy.Account{{Name: "sub1", Kind: "claude", APIKey: "sk-ant-oat01-real"}}
-	if !proxyHoldsAuth(newTestLLMSvc(t, keyed, "sub1"), memoryTidyPaneID) {
+	if !proxyHoldsAuth(newTestLLMSvc(t, keyed, "sub1"), nil, memoryTidyPaneID, "") {
 		t.Fatal("keyed default account should hold auth for memory-tidy")
 	}
-	if proxyHoldsAuth(newTestLLMSvc(t, nil, ""), memoryTidyPaneID) {
+	if proxyHoldsAuth(newTestLLMSvc(t, nil, ""), nil, memoryTidyPaneID, "") {
 		t.Fatal("pass-through route must not hold auth for memory-tidy")
 	}
 }

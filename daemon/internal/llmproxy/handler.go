@@ -32,6 +32,12 @@ type reqInfo struct {
 
 type infoKey struct{}
 
+// ProxyOAuthPlaceholder is stamped into CLAUDE_CODE_OAUTH_TOKEN for Claude
+// panes and headless jobs whose resolved LLM pool is 100% keyed. It keeps
+// Claude Code in first-party OAuth mode when ~/.claude/.credentials.json on
+// the host expires, while the proxy swaps Authorization upstream.
+const ProxyOAuthPlaceholder = "sk-ant-oat01-ccmux-proxy"
+
 // Handler serves the pane-scoped LLM routes. It expects to be mounted on
 // patterns of the form `/llm/pane/{pane}/{rest...}` (the api server owns the
 // mux and the loopback guard); {rest} is the upstream path, e.g. v1/messages.
@@ -53,6 +59,12 @@ func (s *Service) Handler() http.Handler {
 		pool, passthrough, err := s.candidatesFor(r.PathValue("pane"))
 		if err != nil {
 			http.Error(w, "ccmux llm proxy: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		pool, blockMsg := guardPlaceholder(pool, passthrough, r.Header)
+		if blockMsg != "" {
+			log.Printf("llm: pane %s: refused /%s: %s", r.PathValue("pane"), r.PathValue("rest"), blockMsg)
+			http.Error(w, "ccmux llm proxy: "+blockMsg, http.StatusBadGateway)
 			return
 		}
 		account := pool[0]
@@ -88,6 +100,29 @@ func (s *Service) Handler() http.Handler {
 		rewriteRequest(r, account)
 		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), infoKey{}, info)))
 	})
+}
+
+// guardPlaceholder ensures ccmux's OAuth placeholder token is never forwarded
+// to a keyless or pass-through upstream if a live pane's route changes after
+// startup. Mixed pools drop keyless accounts so failover stays keyed; all-
+// keyless pools fail closed with restart advice instead of leaking a 401.
+func guardPlaceholder(pool []Account, passthrough bool, h http.Header) ([]Account, string) {
+	if h.Get("Authorization") != "Bearer "+ProxyOAuthPlaceholder {
+		return pool, ""
+	}
+	out := make([]Account, 0, len(pool))
+	for _, a := range pool {
+		if !forwardsPaneLogin(a) {
+			out = append(out, a)
+		}
+	}
+	if len(out) > 0 {
+		return out, ""
+	}
+	if passthrough {
+		return nil, "this pane carries ccmux's OAuth placeholder token from a previously keyed route, which cannot be sent on the built-in pass-through — restart the pane to use your local Claude login, or set a keyed Default account under Settings > Accounts."
+	}
+	return nil, "this pane carries ccmux's OAuth placeholder token from a previously keyed route, which cannot be sent to a keyless pass-through account — restart the pane to use your local Claude login, or route it to a keyed account."
 }
 
 // refuse returns why this account may not serve this request, "" to allow.

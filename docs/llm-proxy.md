@@ -26,13 +26,15 @@ it, so restarting ccmuxd no longer cuts a reply a session is streaming.
   service, and they get the benefit at their next start.
 - **Proxied Claude panes do not depend on `~/.claude/.credentials.json`.**
   When every account in a pane's resolved LLM pool holds its own key
-  (`cmd/ccmuxd/main.go` `proxyHoldsAuth`), `manager.claudeEnv` stamps
-  `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy` into the pane's
-  environment (stripped for Antigravity in `runner/spec.go` `agyEnv`). That
-  keeps Claude Code in first-party OAuth mode even if the host's local login
-  expires, while `llmproxy` replaces the header with the active account's
-  token upstream. Pass-through and mixed pools leave `CLAUDE_CODE_OAUTH_TOKEN`
-  unset so the placeholder never reaches Anthropic directly.
+  (`cmd/ccmuxd/main.go` `proxyHoldsAuth` via `llmproxy.PoolAllKeyed`),
+  `manager.claudeEnv` stamps `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy`
+  into the pane's environment (stripped for Antigravity in `runner/spec.go`
+  `agyEnv`). That keeps Claude Code in first-party OAuth mode even if the
+  host's local login expires, while `llmproxy` replaces the header with the
+  active account's token upstream. Pass-through and mixed pools leave
+  `CLAUDE_CODE_OAUTH_TOKEN` unset, and `llmproxy`'s handler (`guardPlaceholder`)
+  drops keyless accounts or refuses with 502 if a live pane's route later
+  switches to pass-through so the placeholder never leaves the host.
 - Its log is its own: `journalctl --user -u ccmux-llm-proxy` (the `llm: pane …`
   lines and the `meridian[<account>]` ones used to be in ccmuxd's). `GET
   /v1/health` on the daemon carries `llmProxy` (mode, url, serving, what the
