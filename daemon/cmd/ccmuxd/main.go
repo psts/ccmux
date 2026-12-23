@@ -226,6 +226,7 @@ func runDaemon() {
 	apiSrv.SetLLMProxy(llmSvc)
 	proxy.wire(ctx, llmSvc, apiSrv)
 	mgr.PaneLLMRoute = llmSvc.SetPaneRoute
+	mgr.ProxyHoldsAuth = func(paneID string) bool { return proxyHoldsAuth(llmSvc, paneID) }
 	stopSidecars := wireSidecars(ctx, proxy, llmSvc, apiSrv, mgr)
 	defer stopSidecars() // waits for the children: the unit's KillMode=process would not reap them
 	agent.DefaultModel = *agentsModel
@@ -851,6 +852,50 @@ func defaultWorktreesDir() string {
 		return filepath.Join(os.TempDir(), "ccmux-worktrees")
 	}
 	return filepath.Join(home, ".ccmux", "worktrees")
+}
+
+// proxyHoldsAuth reports whether every account in paneID's resolved LLM pool
+// holds its own key, so the proxy always replaces Authorization upstream.
+// Returns false on pass-through pools, mixed pools, or read errors so a
+// placeholder token can never be forwarded to Anthropic directly.
+func proxyHoldsAuth(svc *llmproxy.Service, paneID string) bool {
+	accs, err := svc.Accounts()
+	if err != nil {
+		log.Printf("llm: could not read accounts for pane %s auth check: %v", paneID, err)
+		return false
+	}
+	route, err := svc.Route()
+	if err != nil {
+		log.Printf("llm: could not read default route for pane %s auth check: %v", paneID, err)
+		return false
+	}
+	explicit, order, err := svc.PaneStatus(paneID)
+	if err != nil {
+		log.Printf("llm: could not resolve route for pane %s auth check: %v", paneID, err)
+		return false
+	}
+	if explicit == "" && route == "" && len(order) == 1 && order[0] == "anthropic" {
+		return false
+	}
+	return allAccountsKeyed(accs, order)
+}
+
+func allAccountsKeyed(accs []llmproxy.Account, order []string) bool {
+	if len(order) == 0 {
+		return false
+	}
+	keyed := make(map[string]bool, len(accs))
+	for _, a := range accs {
+		if a.APIKey != "" {
+			keyed[a.Name] = true
+		}
+	}
+	for _, name := range order {
+		if !keyed[name] {
+			return false
+		}
+	}
+	return true
 }
 
 func configDir() string {

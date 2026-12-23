@@ -110,3 +110,37 @@ func TestManager_PaneEnv_RaisesClaudeCodesInstructionsCap(t *testing.T) {
 		}
 	}
 }
+
+func TestManager_PaneEnv_OAuthPlaceholderOnlyWhenProxyHoldsAuth(t *testing.T) {
+	const paneID = "pane-oauth-placeholder-test"
+	t.Cleanup(func() { shellint.Cleanup(paneID) })
+
+	// Nil hook or false -> omitted so pass-through panes keep using their own login.
+	for _, m := range []*Manager{
+		{LocalURL: "http://127.0.0.1:7900"},
+		{LocalURL: "http://127.0.0.1:7900", ProxyHoldsAuth: func(string) bool { return false }},
+		{ProxyHoldsAuth: func(string) bool { return true }}, // no LocalURL, no proxy
+	} {
+		for _, env := range []map[string]string{m.paneEnv(nil, paneID), m.RunnerEnv(paneID)} {
+			if got, ok := env["CLAUDE_CODE_OAUTH_TOKEN"]; ok {
+				t.Fatalf("CLAUDE_CODE_OAUTH_TOKEN = %q; want omitted", got)
+			}
+		}
+	}
+
+	// Proxy holds auth -> placeholder stamped on both tmux panes and runner sessions.
+	var gotPane string
+	m := &Manager{
+		LocalURL:       "http://127.0.0.1:7900",
+		LLMProxyURL:    "http://127.0.0.1:7901",
+		ProxyHoldsAuth: func(id string) bool { gotPane = id; return true },
+	}
+	for name, env := range map[string]map[string]string{"tmux pane": m.paneEnv(nil, paneID), "runner session": m.RunnerEnv(paneID)} {
+		if env["CLAUDE_CODE_OAUTH_TOKEN"] != ProxyOAuthPlaceholder {
+			t.Errorf("%s: CLAUDE_CODE_OAUTH_TOKEN = %q, want %q", name, env["CLAUDE_CODE_OAUTH_TOKEN"], ProxyOAuthPlaceholder)
+		}
+	}
+	if gotPane != paneID {
+		t.Errorf("ProxyHoldsAuth saw pane %q, want %q", gotPane, paneID)
+	}
+}

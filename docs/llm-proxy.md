@@ -24,6 +24,15 @@ it, so restarting ccmuxd no longer cuts a reply a session is streaming.
 - A pane keeps the address it started with. Panes from before the move still
   call `http://127.0.0.1:7900/llm/pane/<id>`; the daemon passes those on to the
   service, and they get the benefit at their next start.
+- **Proxied Claude panes do not depend on `~/.claude/.credentials.json`.**
+  When every account in a pane's resolved LLM pool holds its own key
+  (`cmd/ccmuxd/main.go` `proxyHoldsAuth`), `manager.claudeEnv` stamps
+  `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy` into the pane's
+  environment (stripped for Antigravity in `runner/spec.go` `agyEnv`). That
+  keeps Claude Code in first-party OAuth mode even if the host's local login
+  expires, while `llmproxy` replaces the header with the active account's
+  token upstream. Pass-through and mixed pools leave `CLAUDE_CODE_OAUTH_TOKEN`
+  unset so the placeholder never reaches Anthropic directly.
 - Its log is its own: `journalctl --user -u ccmux-llm-proxy` (the `llm: pane …`
   lines and the `meridian[<account>]` ones used to be in ccmuxd's). `GET
   /v1/health` on the daemon carries `llmProxy` (mode, url, serving, what the

@@ -389,6 +389,14 @@ func (m *Manager) llmProxyBase() string {
 	return m.LocalURL
 }
 
+// ProxyOAuthPlaceholder is stamped into CLAUDE_CODE_OAUTH_TOKEN for Claude
+// panes whose LLM proxy pool consists solely of keyed accounts. Claude Code
+// checks ~/.claude/.credentials.json before sending any HTTP request and
+// aborts if the host login expired, even though ccmux-llm-proxy replaces the
+// Authorization header on every upstream request. Keeping a first-party OAuth
+// placeholder avoids that local gate without losing subscription features.
+const ProxyOAuthPlaceholder = "sk-ant-oat01-ccmux-proxy"
+
 // claudeEnv adds what Claude Code and its hooks need to know about the pane
 // they run in: the daemon, the pane's LLM route through it, the hooks
 // socket, the raised cap on MCP instructions, and the extras (the bus
@@ -430,6 +438,9 @@ func (m *Manager) claudeEnv(env map[string]string, paneID string) {
 		// catalog falls back to the static list) rather than break, which is
 		// the better trade than downgrading every pane all the time.
 		env["_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL"] = "1"
+		if m.ProxyHoldsAuth != nil && m.ProxyHoldsAuth(paneID) {
+			env["CLAUDE_CODE_OAUTH_TOKEN"] = ProxyOAuthPlaceholder
+		}
 	}
 	if m.HooksSocket != "" {
 		env["CCMUX_HOOKS_SOCK"] = m.HooksSocket

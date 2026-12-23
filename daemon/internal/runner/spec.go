@@ -321,12 +321,15 @@ func (c Config) agyStartArgs(sess store.RunnerSession, paths Paths) []string {
 }
 
 // agyEnv returns the session environment for Antigravity without Claude's
-// ANTHROPIC_BASE_URL proxy override (Antigravity uses its own account auth).
+// ANTHROPIC_BASE_URL proxy override or OAuth placeholder (Antigravity uses
+// its own account auth).
 func (c Config) agyEnv(sess store.RunnerSession) []string {
 	full := c.env(sess)
 	out := make([]string, 0, len(full))
 	for _, kv := range full {
-		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=") {
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") ||
+			strings.HasPrefix(kv, "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=") ||
+			strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") {
 			continue
 		}
 		out = append(out, kv)
@@ -451,6 +454,7 @@ var dropEnv = []string{
 	"CCMUX_PANE_ID=", "CCMUX_PANE_TOKEN=", "CCMUX_CMD_FILE=", "CCMUX_DAEMON_URL=", "CCMUX_HOOKS_SOCK=",
 	"CCMUX_PEERS_URL=", "CCMUX_PEERS_CHANNEL=", "CCMUX_BUS_OWNER=", "CLAUDE_PEERS_NAME=",
 	"ANTHROPIC_BASE_URL=", "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=",
+	"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy",
 	"CLAUDE_CODE_ARTIFACT=", "OPENCODE_CONFIG_CONTENT=", "ZDOTDIR=",
 }
 

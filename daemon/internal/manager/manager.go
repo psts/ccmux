@@ -135,6 +135,13 @@ type Manager struct {
 	// races the routing decision.
 	PaneLLMRoute func(paneID, account string) error
 
+	// ProxyHoldsAuth, when set, reports whether every account in paneID's
+	// resolved LLM proxy pool holds its own credential (no pass-through).
+	// When true, claudeEnv stamps ProxyOAuthPlaceholder into
+	// CLAUDE_CODE_OAUTH_TOKEN so Claude Code never blocks on an expired
+	// ~/.claude/.credentials.json before reaching the proxy.
+	ProxyHoldsAuth func(paneID string) bool
+
 	// OnMembershipChange hears every workspace entering or leaving a shared
 	// window (membership.go), in the order they happen; nil hears nothing.
 	// Called inline with no lock held: it must not block.

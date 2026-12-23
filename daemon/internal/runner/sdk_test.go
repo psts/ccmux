@@ -22,8 +22,9 @@ func TestBuildSpecAntigravity(t *testing.T) {
 		Env:           func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
 		SessionEnv: func(store.RunnerSession) map[string]string {
 			return map[string]string{
-				"CCMUX_PANE_ID":      "p1",
-				"ANTHROPIC_BASE_URL": "http://127.0.0.1:7901/llm/pane/p1",
+				"CCMUX_PANE_ID":           "p1",
+				"ANTHROPIC_BASE_URL":      "http://127.0.0.1:7901/llm/pane/p1",
+				"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-ccmux-proxy",
 			}
 		},
 	}
@@ -47,8 +48,8 @@ func TestBuildSpecAntigravity(t *testing.T) {
 		}
 	}
 	for _, kv := range sp.Env {
-		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") {
-			t.Errorf("Antigravity spec must not carry ANTHROPIC_BASE_URL: %q", kv)
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") {
+			t.Errorf("Antigravity spec must not carry Claude proxy env: %q", kv)
 		}
 	}
 	if !slices.Contains(sp.Env, "CCMUX_PANE_ID=p1") {
@@ -67,6 +68,29 @@ func TestBuildSpecAntigravity(t *testing.T) {
 	}
 	if !slices.Contains(bsp.Args, "--auto-approve") {
 		t.Errorf("builder session must get --auto-approve: %v", bsp.Args)
+	}
+}
+
+func TestBuildSpecEnvDropsPlaceholderOAuthButKeepsUserToken(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	sess := store.RunnerSession{ID: "s1", Cwd: t.TempDir(), PaneID: "p1"}
+	build := func(base []string) []string {
+		t.Helper()
+		cfg := Config{
+			Sidecar: func() (string, string, error) { return "/bin/claude-serve.mjs", "/usr/bin/node", nil },
+			Env:     func() []string { return base },
+		}
+		sp, err := cfg.BuildSpec(sess, paths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sp.Env
+	}
+	if env := build([]string{"HOME=/tmp/h", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy"}); slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy") {
+		t.Errorf("inherited placeholder token should be stripped from daemon env: %v", env)
+	}
+	if env := build([]string{"HOME=/tmp/h", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-real-user"}); !slices.Contains(env, "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-real-user") {
+		t.Errorf("user-supplied OAuth token should be preserved: %v", env)
 	}
 }
 
