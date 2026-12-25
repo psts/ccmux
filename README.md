@@ -1,133 +1,176 @@
 # ccmux
 
-One view of every Claude Code session you run, from any browser or your phone.
+One workspace for your coding agents (Claude Code and Antigravity, plus optional terminal
+harnesses), served from your server to any browser or phone on your Tailscale network.
 
-ccmux keeps your Claude Code sessions alive in `tmux` on whatever machine they run on,
-and gives you a single interface to attach to them from anywhere on your tailnet. Sessions
-survive app restarts, network drops, and daemon bounces. Put a repo on your laptop and a
-repo on a server, and they show up side by side under one window, with no notion of "which
-host" in the day-to-day interface.
+ccmux runs your sessions as persistent background services on Linux and presents them in a
+single web app: a Repo Dashboard, side-by-side co-worker chats, a queued task runner, role
+agents, and a messaging bus between repos. Sessions survive browser closes, network drops,
+and daemon deploys.
 
 ## How it works
 
-ccmux is split into a **daemon** and one or more **lenses**.
+ccmux is built around a Go daemon (`ccmuxd`), a separate LLM proxy service, per-session
+systemd runners, and an embedded web app (the lens).
 
-- **`ccmuxd`** (the daemon, Go) owns a dedicated `tmux` server that holds your persistent
-  Claude Code sessions, and serves a REST + WebSocket API. With `-tsnet` it comes up as its
-  own [Tailscale](https://tailscale.com) node, so it identifies every caller by their real
-  tailnet identity (`tailscale whois`) with no passwords to manage. The tailnet is the auth
-  boundary.
-- **The lens** is the web app (a PWA) the daemon serves. Open it in a browser, or install
-  it as an app on your computer or phone. It renders your sessions and streams the
-  terminal; the work itself runs in the daemon's tmux, not in the lens.
+- **`ccmuxd`** (the daemon, Go) coordinates sessions, background jobs, the task queue,
+  role agents, the peers bus, secrets, site logins, and dev hostnames, and serves the
+  REST + WebSocket API. With `-tsnet` it joins [Tailscale](https://tailscale.com) as its
+  own node and identifies browser callers via `tailscale whois`, with no passwords to
+  manage. Local `/v1` calls are gated by a host API token (`docs/api-token.md`).
+- **Session runners (`ccmux-session@<id>`)** run each Claude Code (Agent SDK,
+  `claudeserve`) and Antigravity (ACP, `agyserve`) session in its own `systemd --user`
+  unit on Linux. Conversations stay live across daemon restarts and refresh automatically
+  nightly or after SDK/plugin updates (`docs/sessions.md`).
+- **The LLM proxy (`ccmux-llm-proxy`)** runs as its own systemd service
+  (`internal/llmserve`, `internal/llmproxy`) with multi-account routing, failover, and
+  Meridian sidecars, so restarting `ccmuxd` does not interrupt streaming replies
+  (`docs/llm-proxy.md`).
+- **Background jobs (`ccmux-job@<id>`)** handle long-running work such as rebasing,
+  running repo checks, merging tasks, cleaning up worktrees, and weekly sweeps in isolated
+  systemd units (`docs/jobs.md`, `docs/worktree-sweep.md`).
+- **The web lens (`daemon/web/`)** is a plain-JS PWA embedded directly into `ccmuxd`
+  (no build step). Open it in any browser or install it as an app on desktop or phone.
+- **Optional `tmux` panes** remain supported for non-SDK terminal harnesses (such as
+  OpenCode or Codex) and hosts without systemd (macOS). Primary Claude/Antigravity
+  sessions, task builders, and Claude role agents do not use `tmux` on Linux.
 
-Multiple hosts federate through a designated **hub**: one `ccmuxd` aggregates every host's
-sessions into one list, owns the peer-messaging bus, and fronts push — while the terminal
-byte stream still connects straight to the owning host. See
-[`daemon/docs/multihost-plan.md`](daemon/docs/multihost-plan.md).
+## Key features
+
+Detailed design notes live in [`docs/`](docs/).
+
+- **Co-workers and Repo Dashboard:** Group repos into shared windows. Each repo has a
+  Dashboard (git status, to-dos, queued tasks, `.ccmux/docs`) and supports multiple
+  co-worker sessions (Claude and Antigravity) working side by side, plus a built-in
+  markdown document reader ([`docs/document-reader.md`](docs/document-reader.md)).
+- **Peers bus (`ccmux-peers`):** Per-session MCP client letting sessions message each
+  other across repos, delegate tracked work, summon read-only helpers in sibling repos,
+  file to-dos, and queue tasks ([`docs/side-helpers.md`](docs/side-helpers.md)).
+- **Task queue and builders:** Plan multi-repo features in a repo session, queue them,
+  and let isolated worktree builders implement, verify, and land changes through gated
+  merge jobs ([`docs/task-builders.md`](docs/task-builders.md),
+  [`docs/planner.md`](docs/planner.md)).
+- **Role agents and schedules:** Run persistent specialist agents with their own bases,
+  loadouts, shared window folders, and cron schedules
+  ([`docs/role-agents.md`](docs/role-agents.md)).
+- **API keys and saved site logins:** Store scoped secrets (repo, window, or global) and
+  inject them on demand via `ccmuxd with-keys` with passkey reveal and "Ask me first"
+  approval cards ([`docs/keys.md`](docs/keys.md)), plus managed signed-in browser sessions
+  via `chrome-pool` ([`docs/site-logins.md`](docs/site-logins.md)).
+- **Dev hostnames:** Expose a repo's local dev servers on stable HTTPS tailnet URLs
+  (`internal/devhost`).
+- **Sandbox (caps and walls):** Systemd memory, CPU, process, and time caps on all runner
+  sessions and jobs, with optional per-worktree filesystem walls and shell sandboxing on
+  Linux ([`docs/sandbox.md`](docs/sandbox.md)).
+- **Nightly maintenance:** Automated nightly repo memory tidy-up
+  ([`docs/memory-tidy.md`](docs/memory-tidy.md)), daily Claude SDK updates
+  ([`docs/sessions.md`](docs/sessions.md)), and weekly worktree cleanup
+  ([`docs/worktree-sweep.md`](docs/worktree-sweep.md)).
 
 ## Install a host
 
-**Releases stopped at v0.1.88 (2026-11-02).** The installer below still works but
-installs that version. For anything newer, build from a checkout: `./build-daemon.sh`
-builds both binaries into `~/.local/bin` and restarts an existing install's service;
-on a new host, run `~/.local/bin/ccmuxd install` once after it.
+**GitHub releases stopped at v0.1.88 (2026-11-02).** Current installs build from a local
+checkout:
 
-Each host runs `ccmuxd` as a user service. The installer downloads the binaries, writes the
-service (launchd on macOS, systemd `--user` on Linux), joins the tailnet, and registers the
-per-host peers MCP:
+```sh
+./build-daemon.sh
+```
+
+`./build-daemon.sh` builds `ccmuxd` and `ccmux-peers`, installs them into `~/.local/bin`,
+restarts the service if already installed, and verifies both `ccmuxd` and
+`ccmux-llm-proxy` health. On a brand-new host, run `~/.local/bin/ccmuxd install` once
+after building to write the user service, join the tailnet, and register the peers MCP.
+
+For older release installs (v0.1.88), `install.sh` still downloads the published tarball:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/psts/ccmux/main/install.sh | sh -s -- \
   --hostname <host-label> --authkey "$TS_AUTHKEY"
 ```
 
-Run it with no `--` args to be prompted instead. To make one node the hub, add `--hub`.
-Then tag the node `tag:ccmux` (and `tag:ccmux-hub` for the hub) in the Tailscale admin
-console — that's the one step that can't be scripted. Full deployment steps, including the
-lens configuration and verification, are in
+Tag the Tailscale node `tag:ccmux` (and `tag:ccmux-hub` for a multi-host hub) in the
+Tailscale admin console. Multi-host federation notes are in
 [`daemon/docs/multihost-runbook.md`](daemon/docs/multihost-runbook.md).
 
-Requirements on a host: `tmux` ≥ 3.3 and `git` on `PATH`, and HTTPS certificates enabled
-for your tailnet (Admin → DNS → HTTPS Certificates).
+Host requirements:
+
+- Linux with `systemd --user` (for session runners, background jobs, and the standalone
+  LLM proxy; macOS runs the daemon in-process with `launchd`).
+- `git`, `node` (for the `claudeserve` / `agyserve` sidecars), and Go (when building from
+  source).
+- Tailscale with HTTPS certificates enabled (Admin -> DNS -> HTTPS Certificates).
+- `tmux` >= 3.3 only if you use terminal-pane harnesses.
 
 ## Update a host
 
-To update from source, pull and run `./build-daemon.sh`. Do not run `ccmuxd upgrade`
-on a source build newer than v0.1.88: it installs the latest published release, which
-is older. For hosts that stay on releases, on any host running v0.1.3 or later:
+Pull the latest `main` and run `./build-daemon.sh`. Do not run `ccmuxd upgrade` on a
+source build newer than v0.1.88, as it fetches the older GitHub release.
+
+Running sessions pick up updated runner code, Claude Code, skills, and `ccmux-peers` on
+their next restart (automatically at their first idle window or manually via Restart).
+
+Verify the running daemon:
 
 ```sh
-ccmuxd upgrade            # to the latest release; `ccmuxd upgrade v0.1.4` pins one
+ccmuxd version
+curl -s http://127.0.0.1:7900/v1/health
 ```
-
-It resolves the release, verifies the checksum, swaps both binaries in place, and
-hands off to the new version's installer in update mode: your previous answers
-(node name, hub role, projects root) are reused, nothing is asked, and the daemon
-is restarted on both platforms. Pass install flags by re-running the curl installer
-instead when you want to *change* a setting (`--hostname`, `--hub`, …).
-
-Re-running the curl installer from the Install section is the equivalent update
-path for hosts on older versions (or when `ccmuxd` isn't on PATH) — same update
-mode, same kept answers; pre-v0.1.2 installs recover their answers from the
-service file. It also honors `CCMUX_VERSION=vX.Y.Z` to pin a release.
-
-One thing remains yours either way: restart your Claude Code sessions afterwards.
-`ccmux-peers` runs per session, not under the service, so every session keeps its
-old shim until it restarts.
-
-Verify: `ccmuxd version`, or `curl -s http://127.0.0.1:7900/v1/health` for the
-version of the *running* daemon.
 
 ## Open the lens
 
-The daemon serves the lens itself. Open the daemon's address in a browser: on a tailnet
-host that is `https://<host-label>.<tailnet>.ts.net` (the hub shows every host), locally
-the installed service's `http://127.0.0.1:7900`.
-To use it like an app, install it from the browser (Chrome: Install app; Safari: Add to
-Dock; phone: Add to Home Screen).
+Open the daemon's address in a browser: `https://<host-label>.<tailnet>.ts.net` on your
+tailnet, or `http://127.0.0.1:7900` locally. Install it as a PWA from the browser
+(Chrome: Install app; Safari: Add to Dock; phone: Add to Home Screen).
 
-The native macOS app was retired on 2026-11-04. Its code is kept on the
-[`mac-app`](https://github.com/psts/ccmux/tree/mac-app) branch, frozen as it was then.
+The native macOS app was retired on 2026-11-04 and is kept frozen on the
+[`mac-app`](https://github.com/psts/ccmux/tree/mac-app) branch.
 
 ## Repository layout
 
 ```
+docs/               current feature architecture and operational docs
 daemon/             the ccmuxd daemon (Go)
-  cmd/ccmuxd/         daemon entrypoint + `install`/`uninstall` subcommands
+  cmd/ccmuxd/         daemon entrypoint, `install`/`uninstall`, `llm-proxy`, `runner-exec`, `job-exec`, `with-keys`
   cmd/ccmux-peers/    per-session peers MCP thin-client
-  internal/           tmux control, REST/WS API, hub federation, peers, devhost, push
-  web/                the web/PWA lens the daemon serves (no build step)
-  docs/               design + runbooks (multi-host, dev hostnames, peers)
+  internal/           session runners, Agent SDK / ACP sidecars, LLM proxy, task queue,
+                      jobs, peers bus, keys, logins, devhost, walls, memtidy, REST/WS API
+  web/                the web/PWA lens embedded into ccmuxd (plain JS, no build step)
+  docs/               older design plans and multi-host runbooks
 hooks/              Claude Code hook scripts (attention fan-out, co-author)
-install.sh          the curl|sh installer (downloads a release, runs `ccmuxd install`)
-.goreleaser.yaml    release build config (ccmuxd + ccmux-peers, 3 targets)
+build-daemon.sh     build, install into ~/.local/bin, restart, and verify health
+install.sh          curl|sh installer for published release tarballs (up to v0.1.88)
+.goreleaser.yaml    manual release build config (ccmuxd + ccmux-peers)
 ```
 
 ## Development
 
-The daemon is pure Go (no cgo), so it cross-compiles cleanly to any target:
+The daemon is pure Go (no cgo):
 
 ```sh
 cd daemon
 go build ./cmd/ccmuxd            # build the daemon
 go build ./cmd/ccmux-peers       # build the peers MCP client
-go test ./...                    # run the daemon test suite
+go test ./...                    # run the Go test suite
 go vet ./...
 ```
 
-Run a daemon in the foreground, on a host with no installed one (it serves the web lens
-on the same address):
+Full repo quality gates (Go formatting, complexity ratchet, Go vet/tests, sidecar unit
+tests, and web lens checks) are listed in [`.claude/qa-gates`](.claude/qa-gates).
+
+Run a scratch daemon in the foreground without touching a live install (set `CCMUXD_ROOT`
+and isolated unit prefixes; see [`CLAUDE.md`](CLAUDE.md)):
 
 ```sh
-go run ./cmd/ccmuxd -addr 127.0.0.1:7900
+CCMUXD_ROOT=/tmp/ccmux-scratch go run ./cmd/ccmuxd \
+  -addr 127.0.0.1:7990 \
+  -runner-unit-prefix ccmux-test-session \
+  -job-unit-prefix ccmux-test-job \
+  -llm-proxy-unit none
 ```
 
-The web lens is plain JS in `daemon/web/`, embedded into `ccmuxd` at build time, so
-rebuild the daemon to see a change.
+The web lens in `daemon/web/` is embedded into `ccmuxd` at build time, so rebuild the
+daemon to see changes.
 
-Cutting a GitHub release is by hand only since 2026-11-02 (`gh workflow run release
---ref vX.Y.Z`; a pushed tag builds nothing). The workflow cross-compiles `ccmuxd` + `ccmux-peers` for darwin-arm64,
-linux-amd64, and linux-arm64 and publishes the tarballs `install.sh` downloads. Validate
-the release config locally first with `goreleaser check` (and dry-run with
-`goreleaser release --snapshot --clean`).
+Cutting a GitHub release is manual only since 2026-11-02 (`gh workflow run release --ref
+vX.Y.Z`). Validate `.goreleaser.yaml` locally with `goreleaser check` or
+`goreleaser release --snapshot --clean`.
