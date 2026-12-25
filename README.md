@@ -50,8 +50,8 @@ Detailed design notes live in [`docs/`](docs/).
   and let isolated worktree builders implement, verify, and land changes through gated
   merge jobs ([`docs/task-builders.md`](docs/task-builders.md),
   [`docs/planner.md`](docs/planner.md)).
-- **Role agents and schedules:** Run persistent specialist agents with their own bases,
-  loadouts, shared window folders, and cron schedules
+- **Role agents and schedules:** Run persistent specialist agents with their own base
+  definitions, plugins/MCP servers, shared window folders, and cron schedules
   ([`docs/role-agents.md`](docs/role-agents.md)).
 - **API keys and saved site logins:** Store scoped secrets (repo, window, or global) and
   inject them on demand via `ccmuxd with-keys` with passkey reveal and "Ask me first"
@@ -59,9 +59,9 @@ Detailed design notes live in [`docs/`](docs/).
   via `chrome-pool` ([`docs/site-logins.md`](docs/site-logins.md)).
 - **Dev hostnames:** Expose a repo's local dev servers on stable HTTPS tailnet URLs
   (`internal/devhost`).
-- **Sandbox (caps and walls):** Systemd memory, CPU, process, and time caps on all runner
-  sessions and jobs, with optional per-worktree filesystem walls and shell sandboxing on
-  Linux ([`docs/sandbox.md`](docs/sandbox.md)).
+- **Sandbox (caps and walls):** Systemd memory, CPU, and process caps on all runner
+  sessions and jobs (plus runtime caps on jobs), with optional per-worktree filesystem
+  walls and shell sandboxing on Linux ([`docs/sandbox.md`](docs/sandbox.md)).
 - **Nightly maintenance:** Automated nightly repo memory tidy-up
   ([`docs/memory-tidy.md`](docs/memory-tidy.md)), daily Claude SDK updates
   ([`docs/sessions.md`](docs/sessions.md)), and weekly worktree cleanup
@@ -70,16 +70,20 @@ Detailed design notes live in [`docs/`](docs/).
 ## Install a host
 
 **GitHub releases stopped at v0.1.88 (2026-11-02).** Current installs build from a local
-checkout:
+checkout. On a brand-new host, build both binaries into `~/.local/bin` and run the
+installer once:
 
 ```sh
-./build-daemon.sh
+cd daemon
+go build -o ~/.local/bin/ccmuxd ./cmd/ccmuxd
+go build -o ~/.local/bin/ccmux-peers ./cmd/ccmux-peers
+~/.local/bin/ccmuxd install
 ```
 
-`./build-daemon.sh` builds `ccmuxd` and `ccmux-peers`, installs them into `~/.local/bin`,
-restarts the service if already installed, and verifies both `ccmuxd` and
-`ccmux-llm-proxy` health. On a brand-new host, run `~/.local/bin/ccmuxd install` once
-after building to write the user service, join the tailnet, and register the peers MCP.
+`ccmuxd install` writes the user service, joins the tailnet, and registers the peers MCP.
+Once the service is installed, use `./build-daemon.sh` for all subsequent builds and
+updates (it rebuilds both binaries, restarts `ccmuxd`, and verifies `ccmuxd` and
+`ccmux-llm-proxy` health).
 
 For older release installs (v0.1.88), `install.sh` still downloads the published tarball:
 
@@ -95,11 +99,13 @@ Tailscale admin console. Multi-host federation notes are in
 Host requirements:
 
 - Linux with `systemd --user` (for session runners, background jobs, and the standalone
-  LLM proxy; macOS runs the daemon in-process with `launchd`).
+  LLM proxy; on macOS, `launchd` runs `ccmuxd` with the LLM proxy in-process and `tmux`
+  panes).
+- `tmux` >= 3.3 (required by `ccmuxd install` and daemon startup even when primary
+  sessions run in systemd units).
 - `git`, `node` (for the `claudeserve` / `agyserve` sidecars), and Go (when building from
   source).
 - Tailscale with HTTPS certificates enabled (Admin -> DNS -> HTTPS Certificates).
-- `tmux` >= 3.3 only if you use terminal-pane harnesses.
 
 ## Update a host
 
@@ -118,9 +124,12 @@ curl -s http://127.0.0.1:7900/v1/health
 
 ## Open the lens
 
-Open the daemon's address in a browser: `https://<host-label>.<tailnet>.ts.net` on your
-tailnet, or `http://127.0.0.1:7900` locally. Install it as a PWA from the browser
-(Chrome: Install app; Safari: Add to Dock; phone: Add to Home Screen).
+From another device on your tailnet, open `https://<host-label>.<tailnet>.ts.net`. From
+the daemon's own host, run `ccmuxd lens-url` and open the one-time
+`http://ccmux.localhost:7900/?key=...` link it prints (plain `http://127.0.0.1:7900` is
+rejected by the local API token gate; see [`docs/api-token.md`](docs/api-token.md)).
+Install it as a PWA from the browser (Chrome: Install app; Safari: Add to Dock; phone:
+Add to Home Screen).
 
 The native macOS app was retired on 2026-11-04 and is kept frozen on the
 [`mac-app`](https://github.com/psts/ccmux/tree/mac-app) branch.
@@ -157,14 +166,16 @@ go vet ./...
 Full repo quality gates (Go formatting, complexity ratchet, Go vet/tests, sidecar unit
 tests, and web lens checks) are listed in [`.claude/qa-gates`](.claude/qa-gates).
 
-Run a scratch daemon in the foreground without touching a live install (set `CCMUXD_ROOT`
-and isolated unit prefixes; see [`CLAUDE.md`](CLAUDE.md)):
+Run a scratch daemon in the foreground without touching a live install (isolated
+`CCMUXD_ROOT`, tmux `-socket`, and in-process proxy; runners and jobs stay off unless you
+build a persistent binary, pass isolated `-runner-unit-prefix` / `-job-unit-prefix`, and
+remove those unit files and drop-ins from `~/.config/systemd/user/` afterward; see
+[`CLAUDE.md`](CLAUDE.md)):
 
 ```sh
 CCMUXD_ROOT=/tmp/ccmux-scratch go run ./cmd/ccmuxd \
   -addr 127.0.0.1:7990 \
-  -runner-unit-prefix ccmux-test-session \
-  -job-unit-prefix ccmux-test-job \
+  -socket ccmux-scratch \
   -llm-proxy-unit none
 ```
 
