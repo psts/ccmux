@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import {
+  buildRuntimeConfig,
+  createAskCallback,
+  DEFAULT_DENIED_RESOLVED_ADDRESSES,
+  isBlockedDirectHost,
+  loadSpec,
+  validateSpec,
+} from "./config.mjs";
+
+test("buildRuntimeConfig populates deniedResolvedAddresses, loopback ports, and fs lists", () => {
+  const spec = validateSpec({
+    allowedLoopbackPorts: [7900, 7901, 7900],
+    allowedDomains: ["api.github.com", "127.0.0.1:7900"],
+    deniedDomains: ["evil.example"],
+    allowUnixSockets: ["/tmp/some.sock"],
+    allowWrite: ["/tmp/work", "/tmp/work"],
+    denyRead: ["/home/user/.ssh"],
+    denyWrite: ["/tmp/work/.git/hooks"],
+    ignoreViolations: { "*": ["/.claude.json"] },
+  });
+  const cfg = buildRuntimeConfig(spec);
+
+  assert.deepEqual(cfg.network.deniedResolvedAddresses, [...DEFAULT_DENIED_RESOLVED_ADDRESSES]);
+  assert.deepEqual(cfg.network.allowedDomains, ["127.0.0.1:7900", "127.0.0.1:7901", "api.github.com"]);
+  assert.deepEqual(cfg.network.deniedDomains, ["evil.example"]);
+  assert.deepEqual(cfg.network.allowUnixSockets, ["/tmp/some.sock"]);
+  assert.deepEqual(cfg.filesystem.allowWrite, ["/tmp/work"]);
+  assert.deepEqual(cfg.filesystem.denyRead, ["/home/user/.ssh"]);
+  assert.deepEqual(cfg.filesystem.denyWrite, ["/tmp/work/.git/hooks"]);
+  assert.deepEqual(cfg.ignoreViolations, { "*": ["/.claude.json"] });
+
+  const withRoCheck = buildRuntimeConfig(
+    validateSpec({
+      checkReadOnlyDir: "/home/user",
+      ignoreViolations: { "*": ["/.claude.json"] },
+    }),
+  );
+  assert.deepEqual(withRoCheck.ignoreViolations, { "*": ["/.claude.json", ".srtwrap-probe-"] });
+});
+
+test("validateSpec rejects relative paths, invalid ports, and controlSocket inside allowUnixSockets", () => {
+  assert.throws(() => validateSpec({ allowWrite: ["relative/dir"] }), /absolute path/);
+  assert.throws(() => validateSpec({ denyRead: ["~/.ssh"] }), /absolute path/);
+  assert.throws(() => validateSpec({ allowedLoopbackPorts: [0] }), /1\.\.65535/);
+  assert.throws(() => validateSpec({ allowedLoopbackPorts: [70000] }), /1\.\.65535/);
+  assert.throws(() => validateSpec({ allowPublicInternet: "yes" }), /boolean/);
+  assert.throws(
+    () =>
+      validateSpec({
+        controlSocket: "/run/user/1000/ctl.sock",
+        allowUnixSockets: ["/run/user/1000/ctl.sock"],
+      }),
+    /controlSocket/,
+  );
+});
+
+test("loadSpec reads and validates a JSON file from disk", () => {
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-cfg-"));
+  try {
+    const p = join(dir, "spec.json");
+    writeFileSync(p, JSON.stringify({ allowWrite: [dir], allowedLoopbackPorts: [7900] }));
+    const spec = loadSpec(p);
+    assert.equal(spec.allowPublicInternet, true);
+    assert.deepEqual(spec.allowWrite, [dir]);
+    assert.deepEqual(spec.allowedLoopbackPorts, [7900]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("isBlockedDirectHost blocks loopback, RFC1918, Tailscale, link-local, IPv6 private, shorthand, and local IPs", () => {
+  const localAddrs = ["203.0.113.10"];
+  const blocked = [
+    "localhost",
+    "sub.localhost",
+    "localhost.",
+    "127.0.0.1",
+    "127.1",
+    "2130706433",
+    "0177.0.0.1",
+    "10.0.0.1",
+    "172.16.0.1",
+    "192.168.1.5",
+    "100.64.0.1",
+    "100.127.255.254",
+    "169.254.169.254",
+    "0.0.0.0",
+    "::1",
+    "[::1]",
+    "::ffff:127.0.0.1",
+    "[::ffff:7f00:1]",
+    "fc00::1",
+    "fd12:3456::1",
+    "fe80::1%eth0",
+    "203.0.113.10",
+  ];
+  for (const h of blocked) {
+    assert.equal(isBlockedDirectHost(h, localAddrs), true, `expected ${h} to be blocked`);
+  }
+  const allowed = ["example.com", "api.anthropic.com", "1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"];
+  for (const h of allowed) {
+    assert.equal(isBlockedDirectHost(h, localAddrs), false, `expected ${h} to be allowed`);
+  }
+});
+
+test("createAskCallback honors allowPublicInternet and blocks private direct hosts", async () => {
+  const openAsk = createAskCallback(validateSpec({ allowPublicInternet: true }), {
+    localAddresses: () => [],
+  });
+  assert.equal(await openAsk({ host: "api.github.com", port: 443 }), true);
+  assert.equal(await openAsk({ host: "1.1.1.1", port: 443 }), true);
+
+  const deniedLocal = await openAsk({ host: "127.0.0.1", port: 5432 });
+  assert.equal(deniedLocal.allow, false);
+  const deniedTailscale = await openAsk({ host: "100.64.10.2", port: 80 });
+  assert.equal(deniedTailscale.allow, false);
+
+  const closedAsk = createAskCallback(validateSpec({ allowPublicInternet: false }), {
+    localAddresses: () => [],
+  });
+  const deniedPublic = await closedAsk({ host: "api.github.com", port: 443 });
+  assert.equal(deniedPublic.allow, false);
+});

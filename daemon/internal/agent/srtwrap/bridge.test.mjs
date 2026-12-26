@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  buildSandboxPrelude,
+  buildSelfCheckCommand,
+  formatCommand,
+  shellQuote,
+} from "./bridge.mjs";
+
+test("shellQuote escapes single quotes and preserves arbitrary arguments", () => {
+  assert.equal(shellQuote("plain"), "'plain'");
+  assert.equal(shellQuote("a'b"), "'a'\\''b'");
+  assert.equal(shellQuote("$(rm -rf /)"), "'$(rm -rf /)'");
+  assert.equal(formatCommand(["sh", "-c", "echo 'hi'"]), "'sh' '-c' 'echo '\\''hi'\\'''");
+});
+
+test("buildSandboxPrelude with no loopback ports execs target directly (with optional selfcheck)", () => {
+  const bare = buildSandboxPrelude({ ports: [], targetArgv: ["echo", "hello"] });
+  assert.equal(bare, "exec 'echo' 'hello'");
+
+  const withCheck = buildSandboxPrelude({
+    ports: [],
+    targetArgv: ["echo", "hello"],
+    selfCheckCmd: "'/usr/bin/node' '/app/selfcheck.mjs' '--write-dir' '/tmp/w'",
+  });
+  assert.equal(
+    withCheck,
+    "'/usr/bin/node' '/app/selfcheck.mjs' '--write-dir' '/tmp/w' || exit $?\nexec 'echo' 'hello'",
+  );
+});
+
+test("buildSandboxPrelude emits socat bridges, readiness wait, trap cleanup, and signal handling", () => {
+  const script = buildSandboxPrelude({
+    ports: [7900, 7901, 7900],
+    targetArgv: ["node", "serve.mjs", "--flag", "a b"],
+    selfCheckCmd: "'/usr/bin/node' '/app/selfcheck.mjs' '--ro-dir' '/home/u'",
+    socatPath: "/usr/bin/socat",
+  });
+
+  assert.match(
+    script,
+    /'\/usr\/bin\/socat' TCP-LISTEN:7900,bind=127\.0\.0\.1,reuseaddr,fork "PROXY:127\.0\.0\.1:127\.0\.0\.1:7900,proxyport=3128\$\{_srt_auth\}"/,
+  );
+  assert.match(
+    script,
+    /'\/usr\/bin\/socat' TCP-LISTEN:7901,bind=127\.0\.0\.1,reuseaddr,fork "PROXY:127\.0\.0\.1:127\.0\.0\.1:7901,proxyport=3128\$\{_srt_auth\}"/,
+  );
+  // Deduplicated: port 7900 appears only once in TCP-LISTEN.
+  assert.equal(script.match(/TCP-LISTEN:7900/g).length, 1);
+  // Proxy auth uses CLOUDSDK_PROXY_USERNAME / CLOUDSDK_PROXY_PASSWORD when set.
+  assert.match(script, /CLOUDSDK_PROXY_USERNAME/);
+  assert.match(script, /CLOUDSDK_PROXY_PASSWORD/);
+  // Waits for hex ports 7900 (1EDC) and 7901 (1EDD) on /proc/net/tcp.
+  assert.match(script, /_srt_port_up 1EDC && _srt_port_up 1EDD/);
+  // Cleans up background socat PIDs on exit.
+  assert.match(script, /trap '_srt_rc=\$\?; _srt_cleanup; exit \$_srt_rc' EXIT/);
+  // Runs selfcheck before target command.
+  assert.ok(script.indexOf("selfcheck.mjs") < script.indexOf("'node' 'serve.mjs'"));
+});
+
+test("buildSelfCheckCommand builds flags or returns null when no checks configured", () => {
+  assert.equal(buildSelfCheckCommand({}, { nodePath: "/usr/bin/node", selfCheckPath: "/s.mjs" }), null);
+
+  const cmd = buildSelfCheckCommand(
+    {
+      checkWriteDir: "/tmp/w",
+      checkReadOnlyDir: "/home/u",
+      checkHiddenPaths: ["/home/u/.ssh", "/home/u/.config/ccmuxd"],
+    },
+    { nodePath: "/usr/bin/node", selfCheckPath: "/opt/selfcheck.mjs" },
+  );
+  assert.equal(
+    cmd,
+    "'/usr/bin/node' '/opt/selfcheck.mjs' '--write-dir' '/tmp/w' '--ro-dir' '/home/u' '--hidden' '/home/u/.ssh' '--hidden' '/home/u/.config/ccmuxd'",
+  );
+});
