@@ -18,10 +18,12 @@ func TestSrtSpecJSONMatchesConfigMjs(t *testing.T) {
 		AllowRead:            []string{"/state/s1.brief.md"},
 		AllowPublicInternet:  true,
 		AllowedLoopbackPorts: []int{7901, 7900, 7900},
+		LoopbackPortMaps:     []LoopbackPortMap{{LocalPort: 8008, HostPort: 41234}, {LocalPort: 8008, HostPort: 41234}},
 		AllowedDomains:       []string{"example.com"},
 		AllowUnixSockets:     []string{"/run/s1.d/sock"},
 		IgnoreViolations:     map[string][]string{"*": {"/home/u/.claude.json"}},
 		ControlSocket:        "/run/s1.d/srt-ctl.sock",
+		DevMuxSocket:         "/run/s1.d/dev-mux.sock",
 		ViolationLog:         "/state/s1.own/violations.jsonl",
 		CheckWriteDir:        "/wt",
 		CheckReadOnlyDir:     "/home/u",
@@ -44,8 +46,8 @@ func TestSrtSpecJSONMatchesConfigMjs(t *testing.T) {
 	}
 	for _, key := range []string{
 		"allowWrite", "denyRead", "denyWrite", "allowRead",
-		"allowPublicInternet", "allowedLoopbackPorts", "allowedDomains",
-		"allowUnixSockets", "ignoreViolations", "controlSocket",
+		"allowPublicInternet", "allowedLoopbackPorts", "loopbackPortMaps", "allowedDomains",
+		"allowUnixSockets", "ignoreViolations", "controlSocket", "devMuxSocket",
 		"violationLog", "checkWriteDir", "checkReadOnlyDir", "checkHiddenPaths",
 	} {
 		if _, ok := m[key]; !ok {
@@ -71,6 +73,18 @@ func TestSrtSpecValidateRejectsControlSocketInAllowUnixSockets(t *testing.T) {
 		if err := s.Validate(); err == nil {
 			t.Fatalf("Normalize()+Validate() must reject out-of-range port %d", badPort)
 		}
+	}
+	if err := (SrtSpec{ControlSocket: "/run/a.sock", DevMuxSocket: "/run/a.sock"}).Validate(); err == nil {
+		t.Fatal("devMuxSocket equal to controlSocket must fail")
+	}
+	if err := (SrtSpec{DevMuxSocket: "relative/dev-mux.sock"}).Validate(); err == nil {
+		t.Fatal("relative devMuxSocket must fail")
+	}
+	if err := (SrtSpec{AllowedLoopbackPorts: []int{8008}, LoopbackPortMaps: []LoopbackPortMap{{LocalPort: 8008, HostPort: 41234}}}).Validate(); err == nil {
+		t.Fatal("colliding loopbackPortMaps localPort must fail")
+	}
+	if err := (SrtSpec{LoopbackPortMaps: []LoopbackPortMap{{LocalPort: 8008, HostPort: 0}}}).Validate(); err == nil {
+		t.Fatal("out-of-range loopbackPortMaps hostPort must fail")
 	}
 }
 

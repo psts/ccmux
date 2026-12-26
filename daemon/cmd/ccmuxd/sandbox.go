@@ -11,11 +11,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sort"
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/api"
+	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/manager"
+	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/runner"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
@@ -59,6 +62,9 @@ type sandbox struct {
 	caches string
 	// Addresses bridged into srt-walled runner sessions.
 	localURL, llmProxyURL, hooksSock, chromePoolURL string
+	// siblingBridge forwards ephemeral host loopback ports to same-window
+	// sibling workspaces (whether unsandboxed or behind their own dev-mux.sock).
+	siblingBridge *devhost.Forwarder
 }
 
 func newSandbox(mgr *manager.Manager) *sandbox {
@@ -321,6 +327,17 @@ func (s *sandbox) resolveSessionPolicy(sess store.RunnerSession) (resolvedSessio
 	}, nil
 }
 
+type siblingPort struct {
+	wsID string
+	port int
+}
+
+type siblingSig struct {
+	WsID     string `json:"wsId"`
+	Port     int    `json:"port"`
+	HostPort int    `json:"hostPort,omitempty"`
+}
+
 func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) string {
 	type sigInput struct {
 		GlobalOn       bool             `json:"globalOn"`
@@ -330,6 +347,7 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 		Policy         walls.RepoPolicy `json:"policy,omitempty"`
 		SharedRepo     string           `json:"sharedRepo,omitempty"`
 		ChromePoolPort int              `json:"chromePoolPort,omitempty"`
+		SiblingPorts   []siblingSig     `json:"siblingPorts,omitempty"`
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
@@ -341,12 +359,30 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 				if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
 					in.ChromePoolPort = p
 				}
+				in.SiblingPorts = s.siblingSignature(sess, res)
 			}
 		}
 	}
 	b, _ := json.Marshal(in)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8])
+}
+
+func (s *sandbox) siblingSignature(sess store.RunnerSession, res resolvedSessionSandbox) []siblingSig {
+	basePorts := s.srtSessionBaseLoopbackPorts(res)
+	siblings := s.siblingHostnamePorts(sess, basePorts)
+	if len(siblings) == 0 {
+		return nil
+	}
+	out := make([]siblingSig, 0, len(siblings))
+	for _, sp := range siblings {
+		sig := siblingSig{WsID: sp.wsID, Port: sp.port}
+		if s.siblingBridge != nil {
+			sig.HostPort, _ = s.siblingBridge.Lookup(sp.wsID, sp.port)
+		}
+		out = append(out, sig)
+	}
+	return out
 }
 
 // SessionSandboxMeta implements api.sandboxSessionMeta: returns the effective
@@ -389,12 +425,14 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		return nil, err
 	}
 	ctlSock := paths.ControlSocket(sess.ID)
+	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
 		DenyRead:             s.srtSessionDenyRead(sess, paths, ctlSock, res),
 		AllowPublicInternet:  true,
-		AllowedLoopbackPorts: s.srtSessionLoopbackPorts(res),
+		AllowedLoopbackPorts: allowedPorts,
+		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),
 		AllowUnixSockets:     s.srtUnixSockets(sess, paths),
 		// On Linux, srt's apply-seccomp blocks all socket(AF_UNIX, ...) calls
@@ -405,6 +443,7 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		AllowAllUnixSockets: runtime.GOOS == "linux",
 		IgnoreViolations:    walls.SrtIgnoreViolations(s.home),
 		ControlSocket:       ctlSock,
+		DevMuxSocket:        paths.DevMuxSocket(sess.ID),
 		ViolationLog:        paths.ViolationsFile(sess.ID),
 		CheckWriteDir:       checkWriteDir,
 		CheckReadOnlyDir:    s.home,
@@ -457,7 +496,7 @@ func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Path
 	return deny
 }
 
-func (s *sandbox) srtSessionLoopbackPorts(res resolvedSessionSandbox) []int {
+func (s *sandbox) srtSessionBaseLoopbackPorts(res resolvedSessionSandbox) []int {
 	ports := s.srtLoopbackPorts()
 	if res.mode != walls.RepoModeStandard {
 		return ports
@@ -466,6 +505,118 @@ func (s *sandbox) srtSessionLoopbackPorts(res resolvedSessionSandbox) []int {
 		ports = append(ports, p)
 	}
 	return append(ports, res.policy.AllowedPorts...)
+}
+
+func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessionSandbox) ([]int, []walls.LoopbackPortMap) {
+	ports := s.srtSessionBaseLoopbackPorts(res)
+	if res.mode != walls.RepoModeStandard || sess.Role != "" {
+		return ports, nil
+	}
+	siblings := s.siblingHostnamePorts(sess, ports)
+	if len(siblings) == 0 {
+		return ports, nil
+	}
+	if s.siblingBridge == nil {
+		for _, sp := range siblings {
+			ports = append(ports, sp.port)
+		}
+		return ports, nil
+	}
+	portMaps := make([]walls.LoopbackPortMap, 0, len(siblings))
+	for _, sp := range siblings {
+		hostPort, err := s.siblingBridge.Ensure(sp.wsID, sp.port)
+		if err != nil {
+			log.Printf("sandbox: sibling bridge for %s:%d failed: %v", sp.wsID, sp.port, err)
+			continue
+		}
+		portMaps = append(portMaps, walls.LoopbackPortMap{LocalPort: sp.port, HostPort: hostPort})
+	}
+	return ports, portMaps
+}
+
+func (s *sandbox) siblingHostnamePorts(sess store.RunnerSession, alreadyBridged []int) []siblingPort {
+	if s.mgr == nil || sess.WorkspaceID == "" {
+		return nil
+	}
+	skip := s.ownReservedPorts(sess.WorkspaceID, alreadyBridged)
+	otherIDs := s.sameWindowSiblingIDs(sess.WorkspaceID)
+	var out []siblingPort
+	for _, id := range otherIDs {
+		ws := s.mgr.Workspace(id)
+		if ws == nil || ws.Agent != "" {
+			continue
+		}
+		for _, p := range sortedHostnamePorts(ws.Hostnames) {
+			if skip[p] {
+				continue
+			}
+			skip[p] = true
+			out = append(out, siblingPort{wsID: id, port: p})
+		}
+	}
+	return out
+}
+
+func (s *sandbox) ownReservedPorts(wsID string, alreadyBridged []int) map[int]bool {
+	skip := make(map[int]bool, len(alreadyBridged))
+	for _, p := range alreadyBridged {
+		skip[p] = true
+	}
+	if ws := s.mgr.Workspace(wsID); ws != nil {
+		for _, h := range ws.Hostnames {
+			skip[h.Port] = true
+		}
+	}
+	return skip
+}
+
+func (s *sandbox) sameWindowSiblingIDs(wsID string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, win := range s.mgr.Windows() {
+		if !slices.Contains(win.WorkspaceIDs, wsID) {
+			continue
+		}
+		for _, id := range win.WorkspaceIDs {
+			if id == wsID || seen[id] {
+				continue
+			}
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedHostnamePorts(hostnames []model.Hostname) []int {
+	if len(hostnames) == 0 {
+		return nil
+	}
+	ports := make([]int, 0, len(hostnames))
+	for _, h := range hostnames {
+		if h.Port >= 1 && h.Port <= 65535 {
+			ports = append(ports, h.Port)
+		}
+	}
+	sort.Ints(ports)
+	return ports
+}
+
+func (s *sandbox) pruneSiblingBridges() {
+	if s.siblingBridge == nil || s.mgr == nil {
+		return
+	}
+	keep := map[devhost.ForwardKey]bool{}
+	for _, ws := range s.mgr.List() {
+		if ws.Agent != "" {
+			continue
+		}
+		for _, h := range ws.Hostnames {
+			keep[devhost.ForwardKey{WorkspaceID: ws.ID, Port: h.Port}] = true
+		}
+	}
+	s.siblingBridge.Prune(keep)
 }
 
 func (s *sandbox) srtSessionAllowedHosts(res resolvedSessionSandbox) []string {
@@ -517,7 +668,7 @@ func (s *sandbox) srtLoopbackPorts() []int {
 }
 
 func (s *sandbox) srtUnixSockets(sess store.RunnerSession, paths runner.Paths) []string {
-	out := []string{paths.WalledSocket(sess.ID)}
+	out := []string{paths.WalledSocket(sess.ID), paths.DevMuxSocket(sess.ID)}
 	if s.hooksSock != "" {
 		out = append(out, s.hooksSock)
 	}

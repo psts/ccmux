@@ -122,6 +122,11 @@ func (p Paths) SocketDir(id string) string { return filepath.Join(p.Runtime, id+
 // WalledSocket is a walled session's socket.
 func (p Paths) WalledSocket(id string) string { return filepath.Join(p.SocketDir(id), "sock") }
 
+// DevMuxSocket is an srt-walled session's dynamic devhost reverse-bridge Unix
+// socket inside its own SocketDir (writable by this session, hidden from all
+// other walled sessions via SrtStrictDenyRead's SocketsDir).
+func (p Paths) DevMuxSocket(id string) string { return filepath.Join(p.SocketDir(id), "dev-mux.sock") }
+
 // OwnDir is the one folder of State a walled session may write: its state
 // file is kept there (WalledStateFile), not beside every other session's
 // spec, which a walled session must not be able to rewrite.

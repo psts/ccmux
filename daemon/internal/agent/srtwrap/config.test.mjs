@@ -16,10 +16,12 @@ import {
 test("buildRuntimeConfig populates deniedResolvedAddresses, loopback ports, and fs lists", () => {
   const spec = validateSpec({
     allowedLoopbackPorts: [7900, 7901, 7900],
+    loopbackPortMaps: [{ localPort: 8008, hostPort: 41234 }],
     allowedDomains: ["api.github.com", "127.0.0.1:7900"],
     allowedHosts: ["db.internal:5432", "api.github.com"],
     deniedDomains: ["evil.example"],
     allowUnixSockets: ["/tmp/some.sock"],
+    devMuxSocket: "/run/user/1000/ccmuxd/s/s1.d/dev-mux.sock",
     allowWrite: ["/tmp/work", "/tmp/work"],
     denyRead: ["/home/user/.ssh"],
     denyWrite: ["/tmp/work/.git/hooks"],
@@ -30,7 +32,9 @@ test("buildRuntimeConfig populates deniedResolvedAddresses, loopback ports, and 
   for (const cidr of [...DEFAULT_DENIED_RESOLVED_ADDRESSES, "0.0.0.0/8", "::/128", "168.63.129.16/32", "192.0.0.192/32"]) {
     assert.ok(cfg.network.deniedResolvedAddresses.includes(cidr), `missing ${cidr}`);
   }
-  assert.deepEqual(cfg.network.allowedDomains, ["127.0.0.1:7900", "127.0.0.1:7901", "api.github.com", "db.internal:5432"]);
+  assert.deepEqual(cfg.network.allowedDomains, ["127.0.0.1:7900", "127.0.0.1:7901", "127.0.0.1:41234", "api.github.com", "db.internal:5432"]);
+  assert.equal(spec.devMuxSocket, "/run/user/1000/ccmuxd/s/s1.d/dev-mux.sock");
+  assert.deepEqual(spec.loopbackPortMaps, [{ localPort: 8008, hostPort: 41234 }]);
   assert.deepEqual(cfg.network.deniedDomains, ["evil.example"]);
   assert.deepEqual(cfg.network.allowUnixSockets, ["/tmp/some.sock"]);
   assert.deepEqual(cfg.filesystem.allowWrite, ["/tmp/work"]);
@@ -60,6 +64,33 @@ test("validateSpec rejects relative paths, invalid ports, and controlSocket insi
         allowUnixSockets: ["/run/user/1000/ctl.sock"],
       }),
     /controlSocket/,
+  );
+  assert.throws(() => validateSpec({ devMuxSocket: "relative/dev-mux.sock" }), /absolute path/);
+  assert.throws(
+    () =>
+      validateSpec({
+        controlSocket: "/run/user/1000/same.sock",
+        devMuxSocket: "/run/user/1000/same.sock",
+      }),
+    /devMuxSocket/,
+  );
+  assert.throws(
+    () =>
+      validateSpec({
+        allowedLoopbackPorts: [8008],
+        loopbackPortMaps: [{ localPort: 8008, hostPort: 41234 }],
+      }),
+    /collides/,
+  );
+  assert.throws(
+    () =>
+      validateSpec({
+        loopbackPortMaps: [
+          { localPort: 8008, hostPort: 41234 },
+          { localPort: 8008, hostPort: 41235 },
+        ],
+      }),
+    /duplicate/,
   );
 });
 

@@ -25,13 +25,35 @@ export function buildSelfCheckCommand(spec, { nodePath, selfCheckPath }) {
   return formatCommand([nodePath, selfCheckPath, ...args]);
 }
 
-function normalizePorts(ports) {
+export function buildDevMuxCommand(spec, { nodePath, devMuxPath }) {
+  if (!spec.devMuxSocket) return null;
+  return formatCommand([nodePath, devMuxPath, "--socket", spec.devMuxSocket]);
+}
+
+function normalizeBridges(ports, portMaps) {
   const out = [];
+  const seenLocal = new Set();
   for (const p of ports ?? []) {
     if (!Number.isInteger(p) || p < 1 || p > 65535) {
       throw new Error(`invalid loopback port: ${p}`);
     }
-    if (!out.includes(p)) out.push(p);
+    if (!seenLocal.has(p)) {
+      seenLocal.add(p);
+      out.push({ localPort: p, hostPort: p });
+    }
+  }
+  for (const pm of portMaps ?? []) {
+    if (!pm || !Number.isInteger(pm.localPort) || pm.localPort < 1 || pm.localPort > 65535) {
+      throw new Error(`invalid loopback localPort: ${pm?.localPort}`);
+    }
+    if (!Number.isInteger(pm.hostPort) || pm.hostPort < 1 || pm.hostPort > 65535) {
+      throw new Error(`invalid loopback hostPort: ${pm?.hostPort}`);
+    }
+    if (seenLocal.has(pm.localPort)) {
+      throw new Error(`duplicate loopback localPort: ${pm.localPort}`);
+    }
+    seenLocal.add(pm.localPort);
+    out.push({ localPort: pm.localPort, hostPort: pm.hostPort });
   }
   return out;
 }
@@ -61,36 +83,73 @@ function waitPortsLines(ports) {
   ];
 }
 
-export function buildSandboxPrelude({ ports = [], targetArgv, selfCheckCmd = null, socatPath = "socat" }) {
-  const cleanPorts = normalizePorts(ports);
+function waitDevMuxLines(devMuxSocket) {
+  const sock = shellQuote(devMuxSocket);
+  return [
+    "_srt_since=",
+    `while [ ! -S ${sock} ] && kill -0 "$_srt_dmux_pid" 2>/dev/null; do`,
+    "  read -r _srt_now _srt_skip 2>/dev/null < /proc/uptime || break",
+    '  _srt_now=1${_srt_now%.*}${_srt_now#*.}',
+    '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 50 ] || break',
+    "done",
+    `if [ ! -S ${sock} ]; then`,
+    `  printf 'srtwrap: dev-mux relay failed to listen on %s\\n' ${sock} >&2`,
+    "  exit 1",
+    "fi",
+    "unset _srt_since _srt_now _srt_skip",
+  ];
+}
+
+export function buildSandboxPrelude({
+  ports = [],
+  portMaps = [],
+  targetArgv,
+  selfCheckCmd = null,
+  devMuxCmd = null,
+  devMuxSocket = null,
+  socatPath = "socat",
+}) {
+  const bridges = normalizeBridges(ports, portMaps);
   const target = formatCommand(targetArgv);
-  if (cleanPorts.length === 0) {
+  if (bridges.length === 0 && !devMuxCmd) {
     return selfCheckCmd ? `${selfCheckCmd} || exit $?\nexec ${target}` : `exec ${target}`;
   }
-  const socat = shellQuote(socatPath);
   const lines = [
     "_srt_bpids=''",
     "_srt_child=''",
-    "_srt_auth=''",
-    'if [ -n "${CLOUDSDK_PROXY_PASSWORD:-}" ]; then',
-    '  _srt_auth=",proxyauth=${CLOUDSDK_PROXY_USERNAME}:${CLOUDSDK_PROXY_PASSWORD}"',
-    "fi",
-  ];
-  for (const port of cleanPorts) {
-    lines.push(
-      `${socat} TCP-LISTEN:${port},bind=127.0.0.1,reuseaddr,fork "PROXY:127.0.0.1:127.0.0.1:${port},proxyport=3128\${_srt_auth}" >/dev/null &`,
-      '_srt_bpids="$_srt_bpids $!"',
-    );
-  }
-  lines.push(
     "_srt_cleanup() { [ -n \"$_srt_bpids\" ] && kill $_srt_bpids 2>/dev/null || true; }",
     "trap '_srt_rc=$?; _srt_cleanup; exit $_srt_rc' EXIT",
     'trap \'[ -n "$_srt_child" ] && kill -TERM "$_srt_child" 2>/dev/null || true\' TERM',
     'trap \'[ -n "$_srt_child" ] && kill -INT "$_srt_child" 2>/dev/null || true\' INT',
-    ...waitPortsLines(cleanPorts),
-  );
+  ];
+  if (bridges.length > 0) {
+    const socat = shellQuote(socatPath);
+    lines.push(
+      "_srt_auth=''",
+      'if [ -n "${CLOUDSDK_PROXY_PASSWORD:-}" ]; then',
+      '  _srt_auth=",proxyauth=${CLOUDSDK_PROXY_USERNAME}:${CLOUDSDK_PROXY_PASSWORD}"',
+      "fi",
+    );
+    for (const { localPort, hostPort } of bridges) {
+      lines.push(
+        `${socat} TCP-LISTEN:${localPort},bind=127.0.0.1,reuseaddr,fork "PROXY:127.0.0.1:127.0.0.1:${hostPort},proxyport=3128\${_srt_auth}" >/dev/null &`,
+        '_srt_bpids="$_srt_bpids $!"',
+      );
+    }
+    lines.push(...waitPortsLines(bridges.map((b) => b.localPort)));
+  }
   if (selfCheckCmd) {
     lines.push(`${selfCheckCmd} || exit $?`);
+  }
+  if (devMuxCmd) {
+    lines.push(
+      `${devMuxCmd} &`,
+      "_srt_dmux_pid=$!",
+      '_srt_bpids="$_srt_bpids $_srt_dmux_pid"',
+    );
+    if (devMuxSocket) {
+      lines.push(...waitDevMuxLines(devMuxSocket));
+    }
   }
   lines.push(
     "exec 3<&0",

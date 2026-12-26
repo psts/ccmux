@@ -2,25 +2,123 @@ package devhost
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
-type portKey struct{}
+type targetKey struct{}
+
+// DialDevMux opens a connection through an in-sandbox dev-mux.sock Unix relay
+// to 127.0.0.1:<targetPort> inside the sandbox's network namespace.
+func DialDevMux(ctx context.Context, socketPath string, targetPort int) (net.Conn, error) {
+	if targetPort < 1 || targetPort > 65535 {
+		return nil, fmt.Errorf("devmux: target port out of range: %d", targetPort)
+	}
+	var d net.Dialer
+	conn, err := d.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, err
+	}
+	deadline, hasDeadline := ctx.Deadline()
+	if !hasDeadline {
+		deadline = time.Now().Add(5 * time.Second)
+	}
+	_ = conn.SetWriteDeadline(deadline)
+	_, err = fmt.Fprintf(conn, "%d\n", targetPort)
+	_ = conn.SetWriteDeadline(time.Time{})
+	if err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// DialTarget connects to target: either directly to 127.0.0.1:Port or via
+// target.UnixSocket (dev-mux.sock) to target.TargetPort inside a sandbox.
+func DialTarget(ctx context.Context, target Target) (net.Conn, error) {
+	if target.IsHeld() {
+		return nil, errors.New("devhost: target port is held by another workspace")
+	}
+	if target.UnixSocket != "" {
+		return DialDevMux(ctx, target.UnixSocket, target.TargetPort)
+	}
+	var d net.Dialer
+	return d.DialContext(ctx, "tcp", "127.0.0.1:"+strconv.Itoa(target.Port))
+}
+
+// ProbeTarget reports whether target currently accepts connections.
+func ProbeTarget(target Target) bool {
+	if target.IsHeld() {
+		return false
+	}
+	if target.UnixSocket == "" {
+		return probe(target.Port)
+	}
+	return probeDevMux(target.UnixSocket, target.TargetPort)
+}
+
+func probeDevMux(socketPath string, port int) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	conn, err := DialDevMux(ctx, socketPath, port)
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+	// If nothing listens on 127.0.0.1:<port> inside the sandbox, devmux.mjs
+	// gets loopback ECONNREFUSED within ~1ms and closes the Unix socket.
+	// If a server accepted the connection, it either sends bytes immediately
+	// or waits for a client request until our short read deadline fires.
+	_ = conn.SetReadDeadline(time.Now().Add(80 * time.Millisecond))
+	var b [1]byte
+	n, err := conn.Read(b[:])
+	if n > 0 {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func targetUpstreamHost(t Target) string {
+	if t.UnixSocket == "" {
+		return "127.0.0.1:" + strconv.Itoa(t.Port)
+	}
+	sum := sha256.Sum256([]byte(t.UnixSocket))
+	return fmt.Sprintf("devmux-%s:%d", hex.EncodeToString(sum[:6]), t.TargetPort)
+}
+
+func newTargetTransport() *http.Transport {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if target, ok := ctx.Value(targetKey{}).(Target); ok {
+			return DialTarget(ctx, target)
+		}
+		var d net.Dialer
+		return d.DialContext(ctx, network, addr)
+	}
+	return tr
+}
 
 // Handler wraps next with dev-hostname dispatch: a Host in the routing table
-// reverse-proxies to its local port; an unrouted host under the dev domain
-// gets a friendly 404 (so a typo doesn't land on the ccmux web lens); anything
-// else falls through to next (the daemon API + web lens).
+// reverse-proxies to its Target (local loopback port or sandbox dev-mux.sock);
+// an unrouted host under the dev domain gets a friendly 404 (so a typo doesn't
+// land on the ccmux web lens); anything else falls through to next (the daemon
+// API + web lens).
 func (s *Server) Handler(next http.Handler) http.Handler {
 	proxy := &httputil.ReverseProxy{
+		Transport: newTargetTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			port := pr.In.Context().Value(portKey{}).(int)
-			pr.SetURL(&url.URL{Scheme: "http", Host: "127.0.0.1:" + strconv.Itoa(port)})
+			target := pr.In.Context().Value(targetKey{}).(Target)
+			pr.SetURL(&url.URL{Scheme: "http", Host: targetUpstreamHost(target)})
 			pr.SetXForwarded()
 			pr.Out.Host = pr.In.Host // dev servers vhost on the public name
 		},
@@ -36,14 +134,14 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if port, ok := s.table.Load().Route(r.Host); ok {
-			// Port 0 = mapped, but another workspace's pane holds the port.
-			// Refuse rather than serve that workspace's app under this name.
-			if port == 0 {
+		if target, ok := s.table.Load().RouteTarget(r.Host); ok {
+			// Port 0 (with no UnixSocket) = mapped, but another workspace's pane
+			// holds the port. Refuse rather than serve that workspace's app.
+			if target.IsHeld() {
 				http.Error(w, fmt.Sprintf("ccmux devhost: %s is mapped, but its port is held by another workspace's dev server — see the hostname's context menu", r.Host), http.StatusServiceUnavailable)
 				return
 			}
-			proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), portKey{}, port)))
+			proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetKey{}, target)))
 			return
 		}
 		if s.underDevDomain(r.Host) {

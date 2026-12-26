@@ -30,7 +30,7 @@ type fallbackNode struct {
 // unsticks one that sat at a login URL because no key was set. Ports are
 // resolved per request through the shared table, so a port-only change needs
 // no node restart.
-func (s *Server) reconcileNodesLocked(names map[string]int) {
+func (s *Server) reconcileNodesLocked(names map[string]Target) {
 	authKey := s.state.TailscaleAuthKey()
 	for name, node := range s.nodes {
 		_, want := names[name]

@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
+import { rmSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
-import { buildSandboxPrelude, buildSelfCheckCommand } from "./bridge.mjs";
+import { buildDevMuxCommand, buildSandboxPrelude, buildSelfCheckCommand } from "./bridge.mjs";
 import { buildRuntimeConfig, createAskCallback, loadSpec } from "./config.mjs";
 import { startControlServer } from "./control.mjs";
 import { createViolationLogger } from "./violations.mjs";
@@ -70,10 +71,18 @@ function buildTargetPrelude(spec, targetArgv) {
     nodePath: process.execPath,
     selfCheckPath,
   });
+  const devMuxPath = fileURLToPath(new URL("./devmux.mjs", import.meta.url));
+  const devMuxCmd = buildDevMuxCommand(spec, {
+    nodePath: process.execPath,
+    devMuxPath,
+  });
   return buildSandboxPrelude({
     ports: spec.allowedLoopbackPorts,
+    portMaps: spec.loopbackPortMaps,
     targetArgv,
     selfCheckCmd,
+    devMuxCmd,
+    devMuxSocket: spec.devMuxSocket,
     socatPath: spec.socatPath,
   });
 }
@@ -127,6 +136,13 @@ async function main() {
       await controlServer.close().catch((err) => {
         console.error(`srtwrap: control server close failed: ${err.message}`);
       });
+    }
+    if (spec.devMuxSocket) {
+      try {
+        rmSync(spec.devMuxSocket, { force: true });
+      } catch (err) {
+        console.error(`srtwrap: dev-mux socket cleanup failed: ${err.message}`);
+      }
     }
     if (initialized) {
       try {

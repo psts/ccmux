@@ -26,6 +26,14 @@ type State interface {
 	StampHostnameRuntime(urlFor func(name string) string, listeningFor func(port int) bool)
 }
 
+// TargetState is an optional extension of State for backends that resolve
+// hostnames to rich Targets (including in-sandbox dev-mux.sock relays) and
+// probe each hostname through its resolved Target.
+type TargetState interface {
+	AllHostnameTargets() map[string]Target
+	StampHostnameTargetRuntime(urlFor func(name string) string, listeningFor func(name string, target Target) bool)
+}
+
 // Server owns dev-hostname serving: it rebuilds the routing table from manager
 // state on every Refresh and reconciles the active serving mode — a certmagic
 // wildcard cert dispatched by SNI on the daemon's tsnet listener when a dev
@@ -87,16 +95,46 @@ func NewServer(ctx context.Context, state State, dataDir, tsSuffix string, selfI
 // certs, fallback nodes, and the runtime URL/Listening stamps. Safe to call
 // from any goroutine; mutations arrive here via manager.OnDevhostChange.
 func (s *Server) Refresh() {
+	targets := s.readTargets()
 	s.mu.Lock()
 	domain := strings.ToLower(strings.TrimSpace(s.state.DevDomain()))
+	lens, table := s.buildTable(targets, domain)
+	s.table.Store(table)
+	s.domain.Store(&domain)
+	s.lensHost.Store(&lens)
+	if domain != "" {
+		token := s.state.CloudflareToken()
+		s.ensureCertLocked(domain, token)
+		s.ensureDNSLocked(domain, token)
+		s.stopNodesLocked()
+	} else {
+		s.teardownMagicLocked()
+		s.reconcileNodesLocked(targets)
+	}
+	s.mu.Unlock()
+	s.stampRuntime()
+}
+
+func (s *Server) readTargets() map[string]Target {
+	if ts, ok := s.state.(TargetState); ok {
+		return ts.AllHostnameTargets()
+	}
 	names := s.state.AllHostnames()
+	out := make(map[string]Target, len(names))
+	for name, port := range names {
+		out[name] = Target{Port: port}
+	}
+	return out
+}
+
+func (s *Server) buildTable(targets map[string]Target, domain string) (string, *Table) {
 	suffix := domain
-	if domain == "" {
+	if suffix == "" {
 		suffix = s.tsSuffix
 	}
-	byHost := make(map[string]int, len(names))
-	for name, port := range names {
-		byHost[name+"."+suffix] = port
+	byHost := make(map[string]Target, len(targets))
+	for name, target := range targets {
+		byHost[name+"."+suffix] = target
 	}
 	// The reserved lens alias only exists in custom-domain mode — the ts.net
 	// fallback already serves the lens at the daemon node's own name.
@@ -107,20 +145,7 @@ func (s *Server) Refresh() {
 	if domain != "" {
 		addTaskRoutes(byHost, s.state.TaskRoutes(), domain, lens)
 	}
-	s.table.Store(NewTable(byHost))
-	s.domain.Store(&domain)
-	s.lensHost.Store(&lens)
-	if domain != "" {
-		token := s.state.CloudflareToken()
-		s.ensureCertLocked(domain, token)
-		s.ensureDNSLocked(domain, token)
-		s.stopNodesLocked()
-	} else {
-		s.teardownMagicLocked()
-		s.reconcileNodesLocked(names)
-	}
-	s.mu.Unlock()
-	s.stampRuntime()
+	return lens, NewTargetTable(byHost)
 }
 
 // addTaskRoutes adds the task workers' own servers to the routing table.
@@ -128,13 +153,13 @@ func (s *Server) Refresh() {
 // name there, while in the ts.net fallback every name is a tailnet node of its
 // own, too much to register and remove for each task. A session's name, or
 // the lens, keeps a name a task route also claims.
-func addTaskRoutes(byHost, routes map[string]int, domain, lens string) {
+func addTaskRoutes(byHost map[string]Target, routes map[string]int, domain, lens string) {
 	for name, port := range routes {
 		host := name + "." + domain
 		if _, taken := byHost[host]; taken || host == lens {
 			continue
 		}
-		byHost[host] = port
+		byHost[host] = Target{Port: port}
 	}
 }
 
@@ -166,7 +191,28 @@ func probe(port int) bool {
 	return true
 }
 
-func (s *Server) stampRuntime() { s.state.StampHostnameRuntime(s.urlFor, probe) }
+func (s *Server) stampRuntime() {
+	if ts, ok := s.state.(TargetState); ok {
+		s.refreshTableOnly(ts)
+		ts.StampHostnameTargetRuntime(s.urlFor, func(_ string, target Target) bool {
+			return ProbeTarget(target)
+		})
+		return
+	}
+	s.state.StampHostnameRuntime(s.urlFor, probe)
+}
+
+// refreshTableOnly updates the lock-free routing table if any hostname's
+// resolved Target changed (e.g. a co-worker started a server on a mapped port
+// or a host fallback listener came up) without re-running cert/DNS reconcile.
+func (s *Server) refreshTableOnly(ts TargetState) {
+	targets := ts.AllHostnameTargets()
+	domain := *s.domain.Load()
+	_, next := s.buildTable(targets, domain)
+	if !next.Equal(s.table.Load()) {
+		s.table.Store(next)
+	}
+}
 
 // StartProbe re-stamps the Listening bits on an interval (the stamp only
 // broadcasts when something changed, so quiet ticks are free). Mirrors the

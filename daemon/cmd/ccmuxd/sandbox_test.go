@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/agent"
+	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
@@ -919,5 +920,142 @@ console.log("E2E_ALL_OK");
 	logOut, err := exec.Command("git", "-C", worktree, "log", "-1", "--pretty=%s").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(logOut)) != "sandbox commit" {
 		t.Fatalf("expected sandbox commit in git log: %v %q", err, logOut)
+	}
+}
+
+func TestSameWindowSiblingPortBridging(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "ccmux.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	// Create 3 workspaces: frontend + backend in window "ChartLabs", other in "OtherWin".
+	frontRepo, frontWT := gitRepo(t, filepath.Join(root, "front"))
+	backRepo, _ := gitRepo(t, filepath.Join(root, "back"))
+	otherRepo, _ := gitRepo(t, filepath.Join(root, "other"))
+	for _, ws := range []*model.Workspace{
+		{ID: "ws-front", Name: "frontend", RepoPath: frontRepo, Hostnames: []model.Hostname{{Name: "front", Port: 3000}}},
+		{ID: "ws-back", Name: "backend", RepoPath: backRepo, Hostnames: []model.Hostname{{Name: "back", Port: 8008}, {Name: "back-dup", Port: 3000}}},
+		{ID: "ws-other", Name: "other", RepoPath: otherRepo, Hostnames: []model.Hostname{{Name: "other", Port: 9090}}},
+	} {
+		if err := st.SaveWorkspace(ws); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.SetWorkspaceHostnames(ws.ID, model.MarshalHostnames(ws.Hostnames)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mgr := manager.New(context.Background(), &tmux.Server{Socket: "unused"}, st)
+	if err := mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AssignWorkspace("ws-front", "ChartLabs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AssignWorkspace("ws-back", "ChartLabs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.AssignWorkspace("ws-other", "OtherWin"); err != nil {
+		t.Fatal(err)
+	}
+
+	set, srtOK := on(), true
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+	sb.mgr = mgr
+	sb.repoSandbox = st.RepoSandbox
+	sb.localURL = "http://127.0.0.1:7900"
+	sb.llmProxyURL = "http://127.0.0.1:7901"
+	sb.chromePoolURL = "http://127.0.0.1:8930"
+	paths := runner.Paths{State: filepath.Join(root, "st"), Runtime: filepath.Join(root, "s")}
+
+	frontSess := store.RunnerSession{ID: "s-front", WorkspaceID: "ws-front", Kind: store.SessionLead, Cwd: frontRepo}
+
+	// 1. Without siblingBridge, Standard session adds same-window sibling port
+	// 8008 to AllowedLoopbackPorts, skips own port 3000 and other-window 9090.
+	specNoBridge, err := sb.sessionSrtSpec(frontSess, paths)
+	if err != nil || specNoBridge == nil {
+		t.Fatalf("sessionSrtSpec without bridge: %+v %v", specNoBridge, err)
+	}
+	if specNoBridge.DevMuxSocket != paths.DevMuxSocket("s-front") {
+		t.Fatalf("DevMuxSocket = %q, want %q", specNoBridge.DevMuxSocket, paths.DevMuxSocket("s-front"))
+	}
+	if !slices.Contains(specNoBridge.AllowedLoopbackPorts, 8008) {
+		t.Errorf("Standard session must bridge same-window sibling port 8008: %v", specNoBridge.AllowedLoopbackPorts)
+	}
+	for _, excluded := range []int{3000, 9090} {
+		if slices.Contains(specNoBridge.AllowedLoopbackPorts, excluded) {
+			t.Errorf("port %d must not be bridged into frontend: %v", excluded, specNoBridge.AllowedLoopbackPorts)
+		}
+	}
+
+	// 2. With siblingBridge, Standard session maps sandbox 8008 -> ephemeral
+	// host forwarder port via LoopbackPortMaps, and forwards live HTTP traffic
+	// through ResolveWorkspaceTarget.
+	backendSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("hello-from-backend"))
+	}))
+	defer backendSrv.Close()
+	var backSrvPort int
+	fmt.Sscanf(strings.TrimPrefix(backendSrv.URL, "http://127.0.0.1:"), "%d", &backSrvPort)
+
+	sb.siblingBridge = devhost.NewForwarder(func(wsID string, port int) devhost.Target {
+		if wsID == "ws-back" && port == 8008 {
+			return devhost.Target{Port: backSrvPort}
+		}
+		return devhost.Target{}
+	})
+	defer sb.siblingBridge.Close()
+
+	specBridged, err := sb.sessionSrtSpec(frontSess, paths)
+	if err != nil || specBridged == nil {
+		t.Fatalf("sessionSrtSpec with bridge: %+v %v", specBridged, err)
+	}
+	if slices.Contains(specBridged.AllowedLoopbackPorts, 8008) {
+		t.Errorf("when siblingBridge is active, 8008 should use LoopbackPortMaps not AllowedLoopbackPorts: %v", specBridged.AllowedLoopbackPorts)
+	}
+	if len(specBridged.LoopbackPortMaps) != 1 || specBridged.LoopbackPortMaps[0].LocalPort != 8008 {
+		t.Fatalf("LoopbackPortMaps = %+v, want 1 map for localPort 8008", specBridged.LoopbackPortMaps)
+	}
+	hostPort := specBridged.LoopbackPortMaps[0].HostPort
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/", hostPort))
+	if err != nil {
+		t.Fatalf("GET through siblingBridge failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("siblingBridge status = %d, want 200", resp.StatusCode)
+	}
+
+	// Signature reflects sibling ports and changes when backend adds a new hostname port.
+	_, sig1, _, err := sb.SessionSandboxMeta(frontSess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mgr.SetHostnames("ws-back", []model.Hostname{{Name: "back", Port: 8008}, {Name: "back-admin", Port: 8009}}); err != nil {
+		t.Fatal(err)
+	}
+	_, sig2, _, err := sb.SessionSandboxMeta(frontSess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sig1 == sig2 {
+		t.Fatalf("adding sibling hostname port must change sandbox signature: %q", sig1)
+	}
+
+	// 3. Strict task builders/helpers MUST stay isolated from sibling ports (only 7900 + 7901).
+	builder := store.RunnerSession{ID: "b-strict", WorkspaceID: "ws-front", Role: store.RoleBuilder, Repo: frontRepo, Worktree: frontWT, Cwd: frontWT}
+	builderSpec, err := sb.sessionSrtSpec(builder, paths)
+	if err != nil || builderSpec == nil {
+		t.Fatalf("builder spec: %+v %v", builderSpec, err)
+	}
+	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) || len(builderSpec.LoopbackPortMaps) != 0 {
+		t.Fatalf("Strict builder must not bridge sibling ports: ports=%v maps=%v", builderSpec.AllowedLoopbackPorts, builderSpec.LoopbackPortMaps)
 	}
 }

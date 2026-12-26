@@ -17,6 +17,7 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/autoconfirm"
+	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/session"
@@ -168,6 +169,13 @@ type Manager struct {
 	// dev-hostname or dev-setting mutation so the devhost server reconciles.
 	// Set once at startup. Nil = no dev serving.
 	OnDevhostChange func()
+	// WorkspaceDevMux, when set, returns the dev-mux.sock paths of active
+	// srt-walled interactive sessions belonging to wsID (lead first). Wired at
+	// startup when session runners are on.
+	WorkspaceDevMux func(wsID string) []string
+
+	targetCacheMu sync.Mutex
+	targetCache   map[devhost.ForwardKey]cachedDevTarget
 
 	// paneTitleDefaults holds the #{pane_title} values that mean "no program set
 	// a title" (the tmux host's name) — see panetitle.go.

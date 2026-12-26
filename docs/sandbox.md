@@ -38,6 +38,38 @@ shows what this host allows with the command that fixes what it lacks.
     bus, `with-keys`, and mediated site logins, and `LLMProxyURL` on `7901` for
     `ccmux-llm-proxy`; direct unauthenticated `chrome-pool` is not bridged in
     Strict mode). Unbridged host loopback ports stay blocked.
+  - **Dynamic `devhost` reverse bridge (`dev-mux.sock`, task #380):** Each
+    `srt`-walled runner session starts an in-sandbox TCP relay
+    (`srtwrap/devmux.mjs`) listening on `<runtime>/s/<id>.d/dev-mux.sock`
+    (`runner.Paths.DevMuxSocket(id)`, mode `0600`, inside the session's own
+    writable `SocketDir` and hidden from all other sandboxed sessions via
+    `SrtStrictDenyRead`'s `SocketsDir`). Because `devmux.mjs` runs inside the
+    sandbox's network namespace while the Unix socket inode lives in the
+    bind-mounted `SocketDir`, the host dials `dev-mux.sock`, writes
+    `"<port>\n"` (validated `1..65535`, max 16-byte header, zero error leak on
+    failure), and streams raw TCP/HTTP/WebSocket (Vite HMR) traffic directly to
+    `127.0.0.1:<port>` inside the sandbox. `devhost.Table` routes to
+    `devhost.Target{Port, UnixSocket, TargetPort}`: when a workspace has an
+    active interactive `srt` session (and no host pane of that workspace holds
+    the port), `manager.AllHostnameTargets` routes its hostnames through the
+    session's `dev-mux.sock` (falling back to host `127.0.0.1:<port>` when
+    unsandboxed or when a non-held host listener such as Docker answers) and
+    `StampHostnameTargetRuntime` probes listening status through `dev-mux.sock`
+    so newly added hostnames work mid-session with zero session restart.
+  - **Same-window sibling Hostname port bridging (task #380):** For
+    Standard-mode repo sessions and co-workers (`sess.Role == ""`,
+    `mode == "standard"`), `cmd/ccmuxd/sandbox.go` collects Hostname ports from
+    other repo workspaces in the same ccmux window (excluding own hostname
+    ports, already-bridged ports, and other windows) and maps each into the
+    consumer sandbox via `SrtSpec.LoopbackPortMaps` (`localPort -> hostPort`)
+    backed by a daemon-managed ephemeral `127.0.0.1:0` `devhost.Forwarder`. On
+    each connection, the forwarder resolves the sibling's current
+    `devhost.Target` dynamically — forwarding either to host
+    `127.0.0.1:<port>` (when unsandboxed) or to the sibling's `dev-mux.sock`
+    (when sandboxed) — so multi-repo stacks work across sibling restarts and
+    sandbox mode changes without restarting consumers. Strict task builders and
+    helpers stay isolated from sibling Hostname ports (bridging only `7900` and
+    `7901`).
   - **Host-side control socket:** `srtwrap` listens on
     `<runtime>/<id>.srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
     `0600`) on the host side only (in `Runtime`, outside writable `SocketDir`,

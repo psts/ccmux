@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  buildDevMuxCommand,
   buildSandboxPrelude,
   buildSelfCheckCommand,
   formatCommand,
@@ -109,6 +110,50 @@ test("buildSandboxPrelude fails fast and preserves stderr when socat child exits
     assert.ok(!res.stdout.includes("TARGET_RAN"), `target must not run when bridge fails: ${res.stdout}`);
     assert.match(res.stderr, /socat: bind failed: permission denied/);
     assert.match(res.stderr, new RegExp(`loopback bridge failed to listen on port\\(s\\): ${port}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildSandboxPrelude supports loopbackPortMaps and in-sandbox devMuxCmd", async () => {
+  assert.equal(buildDevMuxCommand({}, { nodePath: "/usr/bin/node", devMuxPath: "/app/devmux.mjs" }), null);
+  const dmCmd = buildDevMuxCommand(
+    { devMuxSocket: "/run/s/1.d/dev-mux.sock" },
+    { nodePath: "/usr/bin/node", devMuxPath: "/app/devmux.mjs" },
+  );
+  assert.equal(dmCmd, "'/usr/bin/node' '/app/devmux.mjs' '--socket' '/run/s/1.d/dev-mux.sock'");
+
+  const script = buildSandboxPrelude({
+    ports: [7900],
+    portMaps: [{ localPort: 8008, hostPort: 41234 }],
+    targetArgv: ["node", "serve.mjs"],
+    devMuxCmd: dmCmd,
+    devMuxSocket: "/run/s/1.d/dev-mux.sock",
+    socatPath: "/usr/bin/socat",
+  });
+  assert.match(
+    script,
+    /'\/usr\/bin\/socat' TCP-LISTEN:8008,bind=127\.0\.0\.1,reuseaddr,fork "PROXY:127\.0\.0\.1:127\.0\.0\.1:41234,proxyport=3128\$\{_srt_auth\}"/,
+  );
+  assert.match(script, /_srt_port_up 1EDC && _srt_port_up 1F48/);
+  assert.match(script, /devmux\.mjs/);
+  assert.match(script, /\[ ! -S '\/run\/s\/1\.d\/dev-mux\.sock' \]/);
+
+  // Live prelude test with devmux.mjs running in background (no socat ports).
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-prelude-dmux-"));
+  try {
+    const sock = join(dir, "dev-mux.sock");
+    const devMuxPath = new URL("./devmux.mjs", import.meta.url).pathname;
+    const liveCmd = buildDevMuxCommand({ devMuxSocket: sock }, { nodePath: process.execPath, devMuxPath });
+    const liveScript = buildSandboxPrelude({
+      ports: [],
+      targetArgv: ["/bin/sh", "-c", `test -S '${sock}' && echo SOCKET_READY`],
+      devMuxCmd: liveCmd,
+      devMuxSocket: sock,
+    });
+    const res = spawnSync("/bin/sh", ["-c", liveScript], { encoding: "utf8", timeout: 5000 });
+    assert.equal(res.status, 0, `stderr: ${res.stderr}`);
+    assert.match(res.stdout, /SOCKET_READY/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

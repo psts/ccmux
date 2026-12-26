@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -667,5 +668,94 @@ func TestSupervisorSandboxAppliedTracksModeAndSig(t *testing.T) {
 	gotMode, gotSig, ok = w.sup.SandboxApplied(sess.ID)
 	if !ok || gotMode != "off" || gotSig != "sig-2" {
 		t.Fatalf("after mode=off, SandboxApplied = (%q, %q, %v), want (off, sig-2, true)", gotMode, gotSig, ok)
+	}
+}
+
+func TestSupervisorDevMuxSocketLifecycleAndOrdering(t *testing.T) {
+	w := newWalledRig(t)
+	useSrt := true
+	w.plan = func(store.RunnerSession) (*walls.Plan, error) { return nil, nil }
+	w.sup.cfg.SrtWrap = func() (string, string, error) { return "/wrap.mjs", "/usr/bin/node", nil }
+	w.sup.cfg.SrtSpec = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		if !useSrt {
+			return nil, nil
+		}
+		return &walls.SrtSpec{AllowWrite: []string{w.worktree}, AllowPublicInternet: true}, nil
+	}
+	changed := make(chan string, 10)
+	w.sup.SandboxChanged = func(id string) { changed <- id }
+
+	// Create coworker first, then lead, plus a Strict builder and an agent in the same workspace.
+	cw, err := w.sup.Create(NewSession{Cwd: w.worktree, WorkspaceID: "ws-1", Kind: store.SessionCoworker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lead, err := w.sup.Create(NewSession{Cwd: w.worktree, WorkspaceID: "ws-1", Kind: store.SessionLead})
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder, err := w.sup.Create(NewSession{Cwd: w.worktree, WorkspaceID: "ws-1", Role: store.RoleBuilder})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify sandbox spec populated DevMuxSocket inside SocketDir.
+	raw, err := os.ReadFile(w.paths.SandboxFile(lead.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec walls.SrtSpec
+	if err := json.Unmarshal(raw, &spec); err != nil {
+		t.Fatal(err)
+	}
+	if spec.DevMuxSocket != w.paths.DevMuxSocket(lead.ID) {
+		t.Fatalf("DevMuxSocket = %q, want %q", spec.DevMuxSocket, w.paths.DevMuxSocket(lead.ID))
+	}
+	if !slices.Contains(spec.AllowUnixSockets, spec.DevMuxSocket) {
+		t.Fatalf("AllowUnixSockets missing DevMuxSocket: %v", spec.AllowUnixSockets)
+	}
+
+	// WorkspaceDevMuxSockets returns lead before coworker, excluding Strict builder.
+	socks := w.sup.WorkspaceDevMuxSockets("ws-1")
+	want := []string{w.paths.DevMuxSocket(lead.ID), w.paths.DevMuxSocket(cw.ID)}
+	if !slices.Equal(socks, want) {
+		t.Fatalf("WorkspaceDevMuxSockets = %v, want %v (builder %s must be excluded)", socks, want, builder.ID)
+	}
+
+	// Create a fake dev-mux.sock file and verify open transition cleans it up.
+	dmSock := w.paths.DevMuxSocket(lead.ID)
+	if err := os.WriteFile(dmSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useSrt = false
+	w.units.set(w.paths.Unit(lead.ID), false)
+	w.reconcile()
+	if _, err := os.Stat(dmSock); !os.IsNotExist(err) {
+		t.Fatalf("srt->open transition must remove DevMuxSocket: %v", err)
+	}
+	// Now only coworker remains srt-walled.
+	if got := w.sup.WorkspaceDevMuxSockets("ws-1"); !slices.Equal(got, []string{w.paths.DevMuxSocket(cw.ID)}) {
+		t.Fatalf("after lead opened, WorkspaceDevMuxSockets = %v", got)
+	}
+
+	// Ending coworker unwalls it and removes its dev-mux.sock.
+	cwSock := w.paths.DevMuxSocket(cw.ID)
+	if err := os.WriteFile(cwSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.sup.SetWanted(cw.ID, store.SessionDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cwSock); !os.IsNotExist(err) {
+		t.Fatalf("unwall must remove DevMuxSocket: %v", err)
+	}
+	if got := w.sup.WorkspaceDevMuxSockets("ws-1"); len(got) != 0 {
+		t.Fatalf("after coworker done, WorkspaceDevMuxSockets = %v, want empty", got)
+	}
+	// Verify SandboxChanged fired.
+	select {
+	case <-changed:
+	case <-time.After(time.Second):
+		t.Fatal("expected SandboxChanged to fire on start/stop/unwall")
 	}
 }

@@ -166,7 +166,7 @@ func TestEnsureSrtWrapWritesFilesAndSkipsAnInstalledPackage(t *testing.T) {
 	if got, _ := os.ReadFile(notes); string(got) != "{}" {
 		t.Error("node_modules files must not be touched")
 	}
-	for _, name := range []string{"config.test.mjs", "bridge.test.mjs", "violations.test.mjs", "control.test.mjs", "selfcheck.test.mjs"} {
+	for _, name := range []string{"config.test.mjs", "bridge.test.mjs", "devmux.test.mjs", "violations.test.mjs", "control.test.mjs", "selfcheck.test.mjs"} {
 		if _, err := os.Stat(filepath.Join(st.Root, SrtWrapDir, name)); err == nil {
 			t.Errorf("%s is a test and must not ship", name)
 		}

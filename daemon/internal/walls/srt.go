@@ -12,6 +12,14 @@ import (
 	"strings"
 )
 
+// LoopbackPortMap forwards sandbox 127.0.0.1:LocalPort to host
+// 127.0.0.1:HostPort via srtwrap's socat loopback proxy (used for dynamic
+// host-side forwarders such as same-window sibling dev-mux bridges).
+type LoopbackPortMap struct {
+	LocalPort int `json:"localPort"`
+	HostPort  int `json:"hostPort"`
+}
+
 // SrtSpec is the JSON sandbox specification consumed by the bundled srtwrap
 // Node wrapper (daemon/internal/agent/srtwrap/config.mjs).
 type SrtSpec struct {
@@ -21,6 +29,7 @@ type SrtSpec struct {
 	AllowRead                 []string            `json:"allowRead,omitempty"`
 	AllowPublicInternet       bool                `json:"allowPublicInternet"`
 	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
+	LoopbackPortMaps          []LoopbackPortMap   `json:"loopbackPortMaps,omitempty"`
 	AllowedHosts              []string            `json:"allowedHosts,omitempty"`
 	AllowedDomains            []string            `json:"allowedDomains,omitempty"`
 	DeniedDomains             []string            `json:"deniedDomains,omitempty"`
@@ -30,6 +39,7 @@ type SrtSpec struct {
 	AllowNestedUserNamespaces bool                `json:"allowNestedUserNamespaces,omitempty"`
 	IgnoreViolations          map[string][]string `json:"ignoreViolations,omitempty"`
 	ControlSocket             string              `json:"controlSocket,omitempty"`
+	DevMuxSocket              string              `json:"devMuxSocket,omitempty"`
 	ViolationLog              string              `json:"violationLog,omitempty"`
 	CheckWriteDir             string              `json:"checkWriteDir,omitempty"`
 	CheckReadOnlyDir          string              `json:"checkReadOnlyDir,omitempty"`
@@ -63,11 +73,15 @@ func (s *SrtSpec) Normalize() {
 	s.AllowUnixSockets = clean(s.AllowUnixSockets)
 	s.CheckHiddenPaths = clean(s.CheckHiddenPaths)
 	s.AllowedLoopbackPorts = uniquePorts(s.AllowedLoopbackPorts)
+	s.LoopbackPortMaps = uniquePortMaps(s.LoopbackPortMaps)
 	s.AllowedHosts = uniqueStrings(s.AllowedHosts)
 	s.AllowedDomains = uniqueStrings(s.AllowedDomains)
 	s.DeniedDomains = uniqueStrings(s.DeniedDomains)
 	if s.ControlSocket != "" {
 		s.ControlSocket = filepath.Clean(s.ControlSocket)
+	}
+	if s.DevMuxSocket != "" {
+		s.DevMuxSocket = filepath.Clean(s.DevMuxSocket)
 	}
 	if s.ViolationLog != "" {
 		s.ViolationLog = filepath.Clean(s.ViolationLog)
@@ -94,6 +108,7 @@ func (s SrtSpec) Validate() error {
 	}
 	if err := validateOptionalPaths(map[string]string{
 		"controlSocket":    s.ControlSocket,
+		"devMuxSocket":     s.DevMuxSocket,
 		"violationLog":     s.ViolationLog,
 		"checkWriteDir":    s.CheckWriteDir,
 		"checkReadOnlyDir": s.CheckReadOnlyDir,
@@ -103,8 +118,14 @@ func (s SrtSpec) Validate() error {
 	if err := validateLoopbackPorts(s.AllowedLoopbackPorts); err != nil {
 		return err
 	}
+	if err := validateLoopbackPortMaps(s.AllowedLoopbackPorts, s.LoopbackPortMaps); err != nil {
+		return err
+	}
 	if s.ControlSocket != "" && slices.Contains(clean(s.AllowUnixSockets), filepath.Clean(s.ControlSocket)) {
 		return errors.New("controlSocket must stay host-side and must not appear in allowUnixSockets")
+	}
+	if s.ControlSocket != "" && s.DevMuxSocket != "" && filepath.Clean(s.ControlSocket) == filepath.Clean(s.DevMuxSocket) {
+		return errors.New("devMuxSocket must not equal controlSocket")
 	}
 	return nil
 }
@@ -138,6 +159,44 @@ func validateLoopbackPorts(ports []int) error {
 		}
 	}
 	return nil
+}
+
+func validateLoopbackPortMaps(direct []int, maps []LoopbackPortMap) error {
+	seen := make(map[int]bool, len(direct)+len(maps))
+	for _, p := range direct {
+		seen[p] = true
+	}
+	for _, m := range maps {
+		if m.LocalPort < 1 || m.LocalPort > 65535 || m.HostPort < 1 || m.HostPort > 65535 {
+			return fmt.Errorf("loopbackPortMaps entry out of range: %+v", m)
+		}
+		if seen[m.LocalPort] {
+			return fmt.Errorf("loopbackPortMaps localPort collides or duplicates: %d", m.LocalPort)
+		}
+		seen[m.LocalPort] = true
+	}
+	return nil
+}
+
+func uniquePortMaps(maps []LoopbackPortMap) []LoopbackPortMap {
+	if len(maps) == 0 {
+		return nil
+	}
+	seen := make(map[LoopbackPortMap]bool, len(maps))
+	out := make([]LoopbackPortMap, 0, len(maps))
+	for _, m := range maps {
+		if !seen[m] {
+			seen[m] = true
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].LocalPort != out[j].LocalPort {
+			return out[i].LocalPort < out[j].LocalPort
+		}
+		return out[i].HostPort < out[j].HostPort
+	})
+	return out
 }
 
 func validateAbsNoNul(field, p string) error {

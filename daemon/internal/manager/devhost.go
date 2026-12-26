@@ -106,10 +106,15 @@ func (m *Manager) setDevSetting(key, value string) error {
 // notifyDevhost pokes the devhost server (async — reconciling may dial the
 // Tailscale control plane or an ACME endpoint; mutations must not wait on it).
 func (m *Manager) notifyDevhost() {
+	m.InvalidateTargetCache()
 	if m.OnDevhostChange != nil {
 		go m.OnDevhostChange()
 	}
 }
+
+// NotifyDevhost invalidates cached workspace targets and triggers an async
+// devhost reconcile (called when sandboxed sessions start or stop).
+func (m *Manager) NotifyDevhost() { m.notifyDevhost() }
 
 // SetHostnames replaces a workspace's dev-hostname mappings. Names are
 // normalized to lowercase labels and validated; a name in use by another

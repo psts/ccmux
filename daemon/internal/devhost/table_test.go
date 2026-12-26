@@ -68,3 +68,26 @@ func TestEmptyTable(t *testing.T) {
 		t.Fatalf("empty table Hosts() = %v, want empty", hosts)
 	}
 }
+
+func TestTargetTableAndHelpers(t *testing.T) {
+	tbl := NewTargetTable(map[string]Target{
+		"App.Dev.Test.": {UnixSocket: "/run/s/1.d/dev-mux.sock", TargetPort: 3000},
+		"api.dev.test":  {Port: 8008},
+		"held.dev.test": {Port: 0},
+	})
+	got, ok := tbl.RouteTarget("app.dev.test:443")
+	if !ok || got.UnixSocket != "/run/s/1.d/dev-mux.sock" || got.TargetPort != 3000 || got.IsHeld() || got.EffectivePort() != 3000 {
+		t.Fatalf("RouteTarget(app) = (%+v, %v)", got, ok)
+	}
+	if p, ok := tbl.Route("app.dev.test"); !ok || p != 3000 {
+		t.Fatalf("Route(app) = (%d, %v), want (3000, true)", p, ok)
+	}
+	held, ok := tbl.RouteTarget("held.dev.test")
+	if !ok || !held.IsHeld() || held.EffectivePort() != 0 {
+		t.Fatalf("RouteTarget(held) = (%+v, %v)", held, ok)
+	}
+	api, ok := tbl.RouteTarget("api.dev.test")
+	if !ok || api.IsHeld() || api.Port != 8008 || api.EffectivePort() != 8008 {
+		t.Fatalf("RouteTarget(api) = (%+v, %v)", api, ok)
+	}
+}

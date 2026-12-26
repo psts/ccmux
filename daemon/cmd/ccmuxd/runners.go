@@ -15,6 +15,7 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/api"
+	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/manager"
@@ -96,6 +97,11 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	sb.agents = w.agents
 	sb.repoSandbox = w.st.RepoSandbox
 	sb.chromePoolURL = w.chromePoolURL
+	sb.siblingBridge = devhost.NewForwarder(w.mgr.ResolveWorkspaceTarget)
+	go func() {
+		<-ctx.Done()
+		_ = sb.siblingBridge.Close()
+	}()
 	sb.host.SrtScript = w.agents.EnsureSrtWrap
 	sb.sessions, sb.sockets = paths.State, paths.Runtime
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {
@@ -123,6 +129,11 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 		return team.SessionBrief(sess)
 	}
 	sup := runner.New(w.st, units, paths, cfg)
+	w.mgr.WorkspaceDevMux = sup.WorkspaceDevMuxSockets
+	sup.SandboxChanged = func(string) {
+		w.mgr.NotifyDevhost()
+		sb.pruneSiblingBridges()
+	}
 	jobMgr, jobPaths, jobsOff := newJobs(w.st, w.jobPrefix, sb)
 	if jobPaths != nil {
 		sb.jobs = jobPaths.State
@@ -330,6 +341,9 @@ func sessionChanged(mgr *manager.Manager, bus *peers.Service, team *threads.Serv
 	return func(sess store.RunnerSession) {
 		mgr.SyncRunnerPane(sess)
 		mgr.SessionsChanged(sess.WorkspaceID)
+		if sess.WorkspaceID != "" {
+			mgr.NotifyDevhost()
+		}
 		if team != nil {
 			go teamHears(team, sess)
 		}

@@ -90,6 +90,10 @@ type Supervisor struct {
 	// message arrives. Only a start that happened is heard: a refused one,
 	// or a message sent again under its key, is not.
 	CleanStarted func(store.RunnerSession)
+	// SandboxChanged hears that a session's unit started, restarted, stopped,
+	// or unwalled, so devhost routing and sibling bridges reconcile active
+	// dev-mux.sock endpoints. Invoked asynchronously off the session lock.
+	SandboxChanged func(sessionID string)
 }
 
 // New makes a supervisor. Run starts its loop.
@@ -573,6 +577,17 @@ func (s *Supervisor) ControlSocket(sessionID string) string {
 	return s.paths.ControlSocket(sessionID)
 }
 
+// DevMuxSocket is an srt-walled session's reverse-bridge Unix socket (Paths.DevMuxSocket).
+func (s *Supervisor) DevMuxSocket(sessionID string) string {
+	return s.paths.DevMuxSocket(sessionID)
+}
+
+func (s *Supervisor) notifySandboxChanged(sessionID string) {
+	if s.SandboxChanged != nil {
+		go s.SandboxChanged(sessionID)
+	}
+}
+
 // ErrSessionDone is a prompt for a session that has ended: nothing would
 // ever deliver it.
 var ErrSessionDone = errors.New("this session has ended; start a new one")
@@ -628,7 +643,10 @@ func (s *Supervisor) reconcileOne(ctx context.Context, sess store.RunnerSession)
 	if sess.Wanted != store.SessionRunning {
 		s.due.Delete(sess.ID) // its next start reads everything anew
 		if active {
-			return s.units.Stop(s.paths.Unit(sess.ID))
+			if err := s.units.Stop(s.paths.Unit(sess.ID)); err != nil {
+				return err
+			}
+			s.notifySandboxChanged(sess.ID)
 		}
 		return nil
 	}
@@ -733,7 +751,11 @@ func (s *Supervisor) start(sess store.RunnerSession) error {
 	if err := s.writeSpecForSDK(sess); err != nil {
 		return err
 	}
-	return s.units.Start(s.paths.Unit(sess.ID))
+	if err := s.units.Start(s.paths.Unit(sess.ID)); err != nil {
+		return err
+	}
+	s.notifySandboxChanged(sess.ID)
+	return nil
 }
 
 // restart writes the spec and restarts the session's unit, in that order:
@@ -743,7 +765,11 @@ func (s *Supervisor) restart(sess store.RunnerSession) error {
 	if err := s.writeSpecForSDK(sess); err != nil {
 		return err
 	}
-	return s.units.Restart(s.paths.Unit(sess.ID))
+	if err := s.units.Restart(s.paths.Unit(sess.ID)); err != nil {
+		return err
+	}
+	s.notifySandboxChanged(sess.ID)
+	return nil
 }
 
 // restartPrepared writes the spec without SDK rotation (used by cleanStart,
@@ -752,7 +778,11 @@ func (s *Supervisor) restartPrepared(sess store.RunnerSession) error {
 	if err := s.writeSpec(sess); err != nil {
 		return err
 	}
-	return s.units.Restart(s.paths.Unit(sess.ID))
+	if err := s.units.Restart(s.paths.Unit(sess.ID)); err != nil {
+		return err
+	}
+	s.notifySandboxChanged(sess.ID)
+	return nil
 }
 
 // writeSpecForSDK builds and writes the spec for sess, rotating to a fresh

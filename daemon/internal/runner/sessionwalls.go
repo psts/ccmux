@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -106,9 +107,13 @@ func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.
 	if spec.ControlSocket == "" {
 		spec.ControlSocket = paths.ControlSocket(id)
 	}
+	if spec.DevMuxSocket == "" {
+		spec.DevMuxSocket = paths.DevMuxSocket(id)
+	}
 	if spec.ViolationLog == "" {
 		spec.ViolationLog = paths.ViolationsFile(id)
 	}
+	spec.AllowUnixSockets = append(spec.AllowUnixSockets, spec.DevMuxSocket)
 	// Host-side control socket must never be reachable inside the sandbox.
 	spec.DenyRead = append(spec.DenyRead, spec.ControlSocket)
 	spec.Normalize()
@@ -197,8 +202,10 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 	if err := writeSandboxFile(s.paths.SandboxFile(sess.ID), nil); err != nil {
 		return fmt.Errorf("session runner: old sandbox spec was not removed: %w", err)
 	}
-	if err := os.Remove(s.paths.ControlSocket(sess.ID)); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("session runner: old sandbox control socket was not removed: %w", err)
+	for _, path := range []string{s.paths.ControlSocket(sess.ID), s.paths.DevMuxSocket(sess.ID)} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("session runner: old sandbox socket was not removed: %w", err)
+		}
 	}
 	text, err := s.wallText(sess, sp)
 	if err != nil {
@@ -363,22 +370,78 @@ func (s *Supervisor) dropSocketDir(sessionID string) {
 }
 
 // unwall removes an ended session's sandbox spec, violation log, control
-// socket, drop-in file, and socket folder.
+// socket, dev-mux socket, drop-in file, and socket folder.
 func (s *Supervisor) unwall(sessionID string) {
 	if err := writeSandboxFile(s.paths.SandboxFile(sessionID), nil); err != nil {
 		s.note(sessionID, "its sandbox spec was not removed: "+err.Error())
 	}
-	for _, path := range []string{s.paths.ViolationsFile(sessionID), s.paths.ControlSocket(sessionID)} {
+	for _, path := range []string{s.paths.ViolationsFile(sessionID), s.paths.ControlSocket(sessionID), s.paths.DevMuxSocket(sessionID)} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			s.note(sessionID, "its sandbox file was not removed: "+err.Error())
 		}
 	}
 	s.dropSocketDir(sessionID)
+	s.notifySandboxChanged(sessionID)
 	if s.paths.UnitDir == "" {
 		return
 	}
 	if _, err := walls.SetDropIn(s.paths.UnitDir, s.paths.Unit(sessionID), ""); err != nil {
 		s.note(sessionID, "its walls file was not removed: "+err.Error())
+	}
+}
+
+// WorkspaceDevMuxSockets returns the dev-mux.sock paths of active srt-walled
+// interactive sessions belonging to wsID, ordered with the workspace's lead
+// session first, then co-workers, then other threads. Strict role sessions
+// (task builders/helpers) and role agents are excluded.
+func (s *Supervisor) WorkspaceDevMuxSockets(wsID string) []string {
+	if wsID == "" {
+		return nil
+	}
+	rows, err := s.st.RunnerSessions()
+	if err != nil {
+		return nil
+	}
+	var matched []store.RunnerSession
+	for _, sess := range rows {
+		if !isWorkspaceDevMuxSession(sess, wsID, s.paths) {
+			continue
+		}
+		matched = append(matched, sess)
+	}
+	sort.Slice(matched, func(i, j int) bool {
+		ri, rj := devMuxSessionRank(matched[i].Kind), devMuxSessionRank(matched[j].Kind)
+		if ri != rj {
+			return ri < rj
+		}
+		return matched[i].CreatedAt < matched[j].CreatedAt
+	})
+	out := make([]string, 0, len(matched))
+	for _, sess := range matched {
+		out = append(out, s.paths.DevMuxSocket(sess.ID))
+	}
+	return out
+}
+
+func isWorkspaceDevMuxSession(sess store.RunnerSession, wsID string, paths Paths) bool {
+	if sess.WorkspaceID != wsID || sess.Wanted != store.SessionRunning {
+		return false
+	}
+	if sess.Role != "" || sess.Kind == store.SessionAgent {
+		return false
+	}
+	_, err := os.Stat(paths.SandboxFile(sess.ID))
+	return err == nil
+}
+
+func devMuxSessionRank(kind string) int {
+	switch kind {
+	case store.SessionLead:
+		return 0
+	case store.SessionCoworker:
+		return 1
+	default:
+		return 2
 	}
 }
 

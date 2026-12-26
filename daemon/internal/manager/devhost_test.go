@@ -1,13 +1,23 @@
 package manager
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
+	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/tmux"
@@ -463,5 +473,113 @@ func TestStampHostnameRuntime(t *testing.T) {
 	m.StampHostnameRuntime(func(name string) string { return "x" }, func(int) bool { return false })
 	if !m.Workspace("w1").Hostnames[0].Listening {
 		t.Fatal("a pane-held port must stamp Listening without the probe")
+	}
+}
+
+func startFakeDevMux(t *testing.T, sockPath string) {
+	t.Helper()
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		ln.Close()
+		os.Remove(sockPath)
+	})
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				br := bufio.NewReader(c)
+				line, err := br.ReadString('\n')
+				if err != nil {
+					return
+				}
+				port, err := strconv.Atoi(strings.TrimSuffix(line, "\n"))
+				if err != nil || port < 1 || port > 65535 {
+					return
+				}
+				up, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(port), time.Second)
+				if err != nil {
+					return
+				}
+				defer up.Close()
+				done := make(chan struct{}, 2)
+				go func() { _, _ = io.Copy(up, br); done <- struct{}{} }()
+				go func() { _, _ = io.Copy(c, up); done <- struct{}{} }()
+				<-done
+			}(c)
+		}
+	}()
+}
+
+func TestTargetStateResolvesDevMuxAndHostFallback(t *testing.T) {
+	m, _ := devhostManager(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "ok")
+	}))
+	defer srv.Close()
+	_, portStr, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "http://"))
+	livePort, _ := strconv.Atoi(portStr)
+
+	if _, err := m.SetHostnames("w1", []model.Hostname{{Name: "app", Port: livePort}}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Unsandboxed (no dev-mux sockets): resolves to plain host loopback.
+	targets := m.AllHostnameTargets()
+	if got := targets["app"]; got != (devhost.Target{Port: livePort}) {
+		t.Fatalf("unsandboxed target = %+v, want {Port:%d}", got, livePort)
+	}
+
+	// 2. Active srt session with dev-mux.sock: resolves through dev-mux.sock
+	// even if another workspace holds the same port on the host (HeldBy set).
+	sockDir, err := os.MkdirTemp("", "mgr-dmux-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(sockDir) })
+	sock := filepath.Join(sockDir, "dev-mux.sock")
+	startFakeDevMux(t, sock)
+
+	m.WorkspaceDevMux = func(wsID string) []string {
+		if wsID == "w1" {
+			return []string{sock}
+		}
+		return nil
+	}
+	m.InvalidateTargetCache()
+	m.mu.Lock()
+	m.byID["w1"].ws.Hostnames[0].HeldBy = "other-ws"
+	m.mu.Unlock()
+
+	targets = m.AllHostnameTargets()
+	wantMux := devhost.Target{UnixSocket: sock, TargetPort: livePort}
+	if got := targets["app"]; got != wantMux {
+		t.Fatalf("sandboxed target = %+v, want %+v", got, wantMux)
+	}
+
+	// StampHostnameTargetRuntime probes through dev-mux.sock and marks Listening=true.
+	m.StampHostnameTargetRuntime(
+		func(name string) string { return "https://" + name + ".dev.test" },
+		func(_ string, target devhost.Target) bool { return devhost.ProbeTarget(target) },
+	)
+	if h := m.Workspace("w1").Hostnames[0]; h.URL != "https://app.dev.test" || !h.Listening {
+		t.Fatalf("stamped sandbox hostname = %+v, want Listening=true", h)
+	}
+
+	// 3. When workspace's own host pane holds livePort, host listener takes precedence.
+	m.mu.Lock()
+	m.byID["w1"].ws.Hostnames[0].HeldBy = ""
+	m.byID["w1"].ws.Listeners = []model.Listener{{Port: livePort, Process: "node", PaneID: "p1"}}
+	m.mu.Unlock()
+	m.InvalidateTargetCache()
+
+	if got := m.ResolveWorkspaceTarget("w1", livePort); got != (devhost.Target{Port: livePort}) {
+		t.Fatalf("host-pane precedence target = %+v, want {Port:%d}", got, livePort)
 	}
 }

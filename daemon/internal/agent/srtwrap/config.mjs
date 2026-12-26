@@ -58,6 +58,31 @@ function assertPortList(val, field) {
   return out;
 }
 
+function assertPortMapList(val, field) {
+  if (val === undefined) return [];
+  if (!Array.isArray(val)) throw new Error(`${field} must be an array`);
+  const out = [];
+  const seenLocal = new Set();
+  for (const item of val) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new Error(`${field} entries must be {localPort, hostPort} objects`);
+    }
+    const { localPort, hostPort } = item;
+    if (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+      throw new Error(`${field} localPort must be an integer port 1..65535: ${localPort}`);
+    }
+    if (!Number.isInteger(hostPort) || hostPort < 1 || hostPort > 65535) {
+      throw new Error(`${field} hostPort must be an integer port 1..65535: ${hostPort}`);
+    }
+    if (seenLocal.has(localPort)) {
+      throw new Error(`${field} duplicate localPort: ${localPort}`);
+    }
+    seenLocal.add(localPort);
+    out.push({ localPort, hostPort });
+  }
+  return out;
+}
+
 function assertOptionalAbsPath(val, field) {
   if (val === undefined || val === "") return undefined;
   if (typeof val !== "string" || val.includes("\0") || !isAbsolute(val)) {
@@ -87,6 +112,7 @@ export function validateSpec(raw) {
   }
   const spec = {
     allowedLoopbackPorts: assertPortList(raw.allowedLoopbackPorts, "allowedLoopbackPorts"),
+    loopbackPortMaps: assertPortMapList(raw.loopbackPortMaps, "loopbackPortMaps"),
     allowedHosts: assertStringList(raw.allowedHosts, "allowedHosts"),
     allowedDomains: assertStringList(raw.allowedDomains, "allowedDomains"),
     deniedDomains: assertStringList(raw.deniedDomains, "deniedDomains"),
@@ -102,6 +128,7 @@ export function validateSpec(raw) {
     ignoreViolations: assertIgnoreViolations(raw.ignoreViolations),
     violationLog: assertOptionalAbsPath(raw.violationLog, "violationLog"),
     controlSocket: assertOptionalAbsPath(raw.controlSocket, "controlSocket"),
+    devMuxSocket: assertOptionalAbsPath(raw.devMuxSocket, "devMuxSocket"),
     checkWriteDir: assertOptionalAbsPath(raw.checkWriteDir, "checkWriteDir"),
     checkReadOnlyDir: assertOptionalAbsPath(raw.checkReadOnlyDir, "checkReadOnlyDir"),
     checkHiddenPaths: assertStringList(raw.checkHiddenPaths, "checkHiddenPaths", { absolute: true }),
@@ -110,6 +137,14 @@ export function validateSpec(raw) {
   };
   if (spec.controlSocket && spec.allowUnixSockets.includes(spec.controlSocket)) {
     throw new Error("controlSocket must stay host-side and must not appear in allowUnixSockets");
+  }
+  if (spec.controlSocket && spec.devMuxSocket && spec.controlSocket === spec.devMuxSocket) {
+    throw new Error("devMuxSocket must not equal controlSocket");
+  }
+  for (const pm of spec.loopbackPortMaps) {
+    if (spec.allowedLoopbackPorts.includes(pm.localPort)) {
+      throw new Error(`loopbackPortMaps localPort collides with allowedLoopbackPorts: ${pm.localPort}`);
+    }
   }
   return spec;
 }
@@ -158,6 +193,10 @@ function buildNetworkConfig(spec) {
   const allowedDomains = [];
   for (const port of spec.allowedLoopbackPorts) {
     const entry = `127.0.0.1:${port}`;
+    if (!allowedDomains.includes(entry)) allowedDomains.push(entry);
+  }
+  for (const { hostPort } of spec.loopbackPortMaps || []) {
+    const entry = `127.0.0.1:${hostPort}`;
     if (!allowedDomains.includes(entry)) allowedDomains.push(entry);
   }
   for (const d of [...spec.allowedDomains, ...(spec.allowedHosts || [])]) {
