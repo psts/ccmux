@@ -13,6 +13,14 @@ import (
 	"ccmux.dev/ccmuxd/internal/walls"
 )
 
+// SrtExec names the bundled srt sandbox wrapper (srtwrap/wrap.mjs) that wraps
+// a walled session's runner process.
+type SrtExec struct {
+	Node     string `json:"node"`
+	Script   string `json:"script"`
+	SpecFile string `json:"specFile"`
+}
+
 // Spec is how one session's runner starts: the program, its arguments,
 // its folder and its whole environment. The daemon writes it before every
 // start; runner-exec reads it and becomes the runner, so the unit template
@@ -44,9 +52,13 @@ type Spec struct {
 	// Walls is what a walled session's runner checks before it starts
 	// (walls.Check), and Plan the walls themselves, which the supervisor
 	// writes as the unit's drop-in file (sessionwalls.go). Both nil for a
-	// session that runs open.
+	// session that runs open or under Srt.
 	Walls *walls.Expect `json:"walls,omitempty"`
 	Plan  *walls.Plan   `json:"-"`
+	// Srt wraps a walled session through srtwrap instead of a systemd
+	// filesystem drop-in; SrtSpec is written atomically to Srt.SpecFile.
+	Srt     *SrtExec       `json:"srt,omitempty"`
+	SrtSpec *walls.SrtSpec `json:"-"`
 }
 
 // Paths are where the runner files live. Specs and state files are kept
@@ -113,6 +125,24 @@ func (p Paths) OwnDir(id string) string { return filepath.Join(p.State, id+".own
 // WalledStateFile is a walled session's state file.
 func (p Paths) WalledStateFile(id string) string { return filepath.Join(p.OwnDir(id), "state.json") }
 
+// SandboxFile holds the JSON sandbox spec read by srtwrap on the host before
+// launching bubblewrap. It lives beside the session spec, never writable inside
+// the sandbox.
+func (p Paths) SandboxFile(id string) string { return filepath.Join(p.State, id+".sandbox.json") }
+
+// ViolationsFile holds structured JSONL sandbox violation events written by
+// srtwrap for the session.
+func (p Paths) ViolationsFile(id string) string {
+	return filepath.Join(p.OwnDir(id), "violations.jsonl")
+}
+
+// ControlSocket is srtwrap's host-side control socket for live network policy
+// updates. It must stay host-side only and must NEVER be bind-mounted into
+// bwrap or listed in allowUnixSockets.
+func (p Paths) ControlSocket(id string) string {
+	return filepath.Join(p.SocketDir(id), "srt-ctl.sock")
+}
+
 // BriefFile holds a thread member's standing brief (Config.Brief), which its
 // runner reads at every start.
 func (p Paths) BriefFile(id string) string { return filepath.Join(p.State, id+".brief.md") }
@@ -168,6 +198,18 @@ type Config struct {
 	// that must not start at all (the sandbox is on and this host cannot
 	// wall it). The runner's own folders are added to the answer here.
 	Walls func(store.RunnerSession) (*walls.Plan, error)
+	// SrtWrap installs the bundled srt sandbox wrapper and names its entry
+	// script and node binary.
+	SrtWrap func() (script, node string, err error)
+	// SrtSpec builds the srt sandbox spec for a walled session. Nil (the func
+	// or its answer) falls back to Walls (or open); an error fails the start.
+	SrtSpec func(sess store.RunnerSession, paths Paths) (*walls.SrtSpec, error)
+	// SrtCode names the bundled srt wrapper's code hash (agent.SrtWrapCodeHash)
+	// included in RunsMark for srt-wrapped sessions; "" leaves it out.
+	SrtCode string
+	// SrtEnv returns extra environment variables (e.g. walled caches) merged
+	// into srt-wrapped sessions. Nil adds none.
+	SrtEnv func(sess store.RunnerSession, paths Paths) map[string]string
 	// RefreshNightly starts every person's session that started before
 	// the latest RefreshHour (0-23, local time) again at its first idle
 	// moment after it, onto what is installed now (refresh.go). Off, only
@@ -231,6 +273,15 @@ func RunsMark(claude, script, code string) string {
 	return mark
 }
 
+// WithSrtMark appends the bundled srt wrapper's code hash to a RunsMark so
+// walled sessions refresh automatically when srtwrap changes.
+func WithSrtMark(mark, srtCode string) string {
+	if srtCode == "" {
+		return mark
+	}
+	return mark + " srt=" + srtCode
+}
+
 // settingSources loads the user's own settings, as in a terminal session:
 // their CLAUDE.md, memory and hooks come this way. Their plugins, skills,
 // MCP servers and connectors come this way too, and a session's loadout
@@ -255,16 +306,13 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	if sess.Kind == store.SessionAgent {
 		return c.agentSpec(sp, sess, paths)
 	}
-	if sp.Plan, err = c.plan(sess, paths); err != nil {
-		return Spec{}, err
-	}
 	files, err := c.attach(&sp, sess, paths)
 	if err != nil {
 		return Spec{}, err
 	}
 	sp.Args = append(c.startArgs(sess, paths), files...)
-	if sp.Plan != nil {
-		sp.Args = walledArgs(sp.Args, sess, paths, *sp.Plan)
+	if err := c.applyWalls(&sp, sess, paths); err != nil {
+		return Spec{}, err
 	}
 	return sp, nil
 }
@@ -281,16 +329,13 @@ func (c Config) buildAgySpec(sess store.RunnerSession, paths Paths) (Spec, error
 		Node: node, Script: script, Dir: sess.Cwd, Env: c.agyEnv(sess),
 		Runs: AgyRunsMark(c.Agy, script, c.AgyRunnerCode), SDK: store.SDKAntigravity,
 	}
-	if sp.Plan, err = c.plan(sess, paths); err != nil {
-		return Spec{}, err
-	}
 	files, err := c.attach(&sp, sess, paths)
 	if err != nil {
 		return Spec{}, err
 	}
 	sp.Args = append(c.agyStartArgs(sess, paths), files...)
-	if sp.Plan != nil {
-		sp.Args = walledArgs(sp.Args, sess, paths, *sp.Plan)
+	if err := c.applyWalls(&sp, sess, paths); err != nil {
+		return Spec{}, err
 	}
 	return sp, nil
 }
@@ -555,9 +600,10 @@ func ReadSpec(path string) (Spec, error) {
 
 // Exec is the runner-exec verb: it reads the spec and replaces this
 // process with the runner, so systemd supervises the runner itself. A
-// walled session's walls are proved first (walls.Check): the error of one
-// that is not behind them is a walls.ErrNoWalls, which the verb turns into
-// exit status walls.ExitRefused, and nothing of the session runs.
+// walled session's walls are proved first (walls.Check for legacy drop-ins;
+// srtwrap's own self-check for sp.Srt): the error of one that is not behind
+// them is a walls.ErrNoWalls, which the verb turns into exit status
+// walls.ExitRefused, and nothing of the session runs.
 func Exec(specPath string) error {
 	sp, err := ReadSpec(specPath)
 	if err != nil {
@@ -568,9 +614,26 @@ func Exec(specPath string) error {
 			return err
 		}
 	}
+	bin, argv, err := execCommand(sp)
+	if err != nil {
+		return err
+	}
 	if err := os.Chdir(sp.Dir); err != nil {
 		return fmt.Errorf("session folder: %w", err)
 	}
-	argv := append([]string{sp.Node, sp.Script, "serve"}, sp.Args...)
-	return syscall.Exec(sp.Node, argv, sp.Env)
+	return syscall.Exec(bin, argv, sp.Env)
+}
+
+func execCommand(sp Spec) (string, []string, error) {
+	if sp.Srt == nil {
+		return sp.Node, append([]string{sp.Node, sp.Script, "serve"}, sp.Args...), nil
+	}
+	if sp.Srt.Node == "" || sp.Srt.Script == "" || sp.Srt.SpecFile == "" {
+		return "", nil, fmt.Errorf("%w: incomplete srt sandbox launcher in spec", walls.ErrNoWalls)
+	}
+	if _, err := os.Stat(sp.Srt.SpecFile); err != nil {
+		return "", nil, fmt.Errorf("%w: sandbox spec file %s cannot be read: %v", walls.ErrNoWalls, sp.Srt.SpecFile, err)
+	}
+	argv := []string{sp.Srt.Node, sp.Srt.Script, "--spec", sp.Srt.SpecFile, "--", sp.Node, sp.Script, "serve"}
+	return sp.Srt.Node, append(argv, sp.Args...), nil
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -429,5 +430,134 @@ func TestAWalledSessionsPrivateFoldersAreMadeInItsOwnFolder(t *testing.T) {
 	}
 	if _, err := os.Stat(from); err != nil {
 		t.Fatalf("and made before the start, or systemd fails the unit: %v", err)
+	}
+}
+
+func TestSrtSessionWritesSandboxSpecSkipsDropInAndDisablesInnerShellBox(t *testing.T) {
+	w := newWalledRig(t)
+	// First start with legacy drop-in so we prove switching to srt removes it.
+	sess, err := w.sup.Create(NewSession{Cwd: w.worktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w.dropIn(sess.ID) == "" {
+		t.Fatal("expected initial legacy drop-in")
+	}
+
+	w.sup.cfg.SrtWrap = func() (string, string, error) { return "/agents/.ccmux/srt-wrap/wrap.mjs", "/usr/bin/node", nil }
+	w.sup.cfg.SrtCode = "srt123"
+	w.sup.cfg.SrtEnv = func(store.RunnerSession, Paths) map[string]string {
+		return map[string]string{"GOCACHE": "/walled/go-build"}
+	}
+	w.sup.cfg.SrtSpec = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		return &walls.SrtSpec{
+			AllowWrite:           []string{w.worktree},
+			AllowPublicInternet:  true,
+			AllowedLoopbackPorts: []int{7900, 7901},
+			AllowUnixSockets:     []string{p.WalledSocket(s.ID)},
+			CheckWriteDir:        w.worktree,
+			CheckReadOnlyDir:     "/home/u",
+		}, nil
+	}
+	// Even if legacy Walls would have turned ShellBox on, SrtSpec wins and
+	// never passes --shell-box-write.
+	w.plan = func(store.RunnerSession) (*walls.Plan, error) {
+		return &walls.Plan{Write: []string{w.worktree}, ShellBox: true}, nil
+	}
+
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+
+	if w.dropIn(sess.ID) != "" {
+		t.Fatalf("srt session must remove leftover systemd drop-in, got:\n%s", w.dropIn(sess.ID))
+	}
+	sbPath := w.paths.SandboxFile(sess.ID)
+	fi, err := os.Stat(sbPath)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("sandbox spec must exist with mode 0600: %v %v", fi, err)
+	}
+	sp := w.spec(sess.ID)
+	if sp.Srt == nil || sp.Srt.Node != "/usr/bin/node" || sp.Srt.Script != "/agents/.ccmux/srt-wrap/wrap.mjs" || sp.Srt.SpecFile != sbPath {
+		t.Fatalf("unexpected sp.Srt: %+v", sp.Srt)
+	}
+	if sp.Walls != nil {
+		t.Fatalf("srt session should not carry legacy sp.Walls: %+v", sp.Walls)
+	}
+	if slices.Contains(sp.Args, "--shell-box-write") || slices.Contains(sp.Args, "--sandbox") {
+		t.Fatalf("inner shellBox must be disabled under srt: %v", sp.Args)
+	}
+	if !strings.Contains(sp.Runs, "srt=srt123") {
+		t.Fatalf("RunsMark must include srt code hash: %q", sp.Runs)
+	}
+	if !slices.Contains(sp.Env, "GOCACHE=/walled/go-build") {
+		t.Fatalf("SrtEnv not merged: %v", sp.Env)
+	}
+	if got := socketArg(sp); got != w.paths.WalledSocket(sess.ID) {
+		t.Fatalf("socket arg = %q, want walled socket", got)
+	}
+	if got := stateArg(sp); got != w.paths.WalledStateFile(sess.ID) {
+		t.Fatalf("state arg = %q, want walled state file", got)
+	}
+	bin, argv, err := execCommand(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPrefix := []string{"/usr/bin/node", "/agents/.ccmux/srt-wrap/wrap.mjs", "--spec", sbPath, "--", sp.Node, sp.Script, "serve"}
+	if bin != "/usr/bin/node" || !slices.Equal(argv[:len(wantPrefix)], wantPrefix) {
+		t.Fatalf("execCommand = (%q, %v), want prefix %v", bin, argv, wantPrefix)
+	}
+
+	// Switching to open removes SandboxFile and SocketDir.
+	w.sup.cfg.SrtSpec = nil
+	w.plan = func(store.RunnerSession) (*walls.Plan, error) { return nil, nil }
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+	if _, err := os.Stat(sbPath); !os.IsNotExist(err) {
+		t.Fatalf("open session must remove sandbox spec: %v", err)
+	}
+	if w.paths.Socket(sess.ID) != w.paths.OpenSocket(sess.ID) {
+		t.Fatalf("open session socket = %q", w.paths.Socket(sess.ID))
+	}
+}
+
+func TestExecRefusesSrtSpecWithMissingSandboxFile(t *testing.T) {
+	dir := t.TempDir()
+	specPath := filepath.Join(dir, "s1.json")
+	sp := Spec{
+		Node: "/usr/bin/node", Script: "/serve.mjs", Dir: dir,
+		Srt: &SrtExec{Node: "/usr/bin/node", Script: "/wrap.mjs", SpecFile: filepath.Join(dir, "missing.sandbox.json")},
+	}
+	if err := WriteSpec(specPath, sp); err != nil {
+		t.Fatal(err)
+	}
+	if err := Exec(specPath); !errors.Is(err, walls.ErrNoWalls) {
+		t.Fatalf("missing sandbox file must fail with ErrNoWalls (exit 97): %v", err)
+	}
+}
+
+func TestSrtCodeChangeRefreshesWalledSessionWithoutSpuriousRefresh(t *testing.T) {
+	r := refreshRig(t)
+	r.sup.cfg.RefreshNightly = false
+	r.sup.cfg.RunnerCode = "rc1"
+	r.sup.cfg.SrtCode = "srt1"
+	r.sup.cfg.RunsNow = func() string { return RunsMark("/bin/claude", "/sc/serve.mjs", "rc1") }
+	r.sup.cfg.SrtWrap = func() (string, string, error) { return "/wrap.mjs", "/usr/bin/node", nil }
+	r.sup.cfg.SrtSpec = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		return &walls.SrtSpec{AllowWrite: []string{s.Cwd}, AllowPublicInternet: true}, nil
+	}
+	sess, err := r.sup.Create(NewSession{Cwd: r.t.TempDir(), Role: store.RoleHelper})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile()
+	r.age(sess.ID, 10*time.Minute)
+	r.reconcile()
+	if r.restarts(sess.ID) != 0 {
+		t.Fatalf("matching SrtCode must not trigger spurious refresh: %v", r.units.calls)
+	}
+	r.sup.cfg.SrtCode = "srt2"
+	r.reconcile()
+	if r.restarts(sess.ID) != 1 {
+		t.Fatalf("updated SrtCode must trigger refresh: %v", r.units.calls)
 	}
 }

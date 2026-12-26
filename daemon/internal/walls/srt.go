@@ -1,0 +1,367 @@
+package walls
+
+import (
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+// SrtSpec is the JSON sandbox specification consumed by the bundled srtwrap
+// Node wrapper (daemon/internal/agent/srtwrap/config.mjs).
+type SrtSpec struct {
+	AllowWrite                []string            `json:"allowWrite,omitempty"`
+	DenyRead                  []string            `json:"denyRead,omitempty"`
+	DenyWrite                 []string            `json:"denyWrite,omitempty"`
+	AllowRead                 []string            `json:"allowRead,omitempty"`
+	AllowPublicInternet       bool                `json:"allowPublicInternet"`
+	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
+	AllowedDomains            []string            `json:"allowedDomains,omitempty"`
+	DeniedDomains             []string            `json:"deniedDomains,omitempty"`
+	AllowUnixSockets          []string            `json:"allowUnixSockets,omitempty"`
+	AllowAllUnixSockets       bool                `json:"allowAllUnixSockets,omitempty"`
+	AllowGitConfig            bool                `json:"allowGitConfig,omitempty"`
+	AllowNestedUserNamespaces bool                `json:"allowNestedUserNamespaces,omitempty"`
+	IgnoreViolations          map[string][]string `json:"ignoreViolations,omitempty"`
+	ControlSocket             string              `json:"controlSocket,omitempty"`
+	ViolationLog              string              `json:"violationLog,omitempty"`
+	CheckWriteDir             string              `json:"checkWriteDir,omitempty"`
+	CheckReadOnlyDir          string              `json:"checkReadOnlyDir,omitempty"`
+	CheckHiddenPaths          []string            `json:"checkHiddenPaths,omitempty"`
+	BwrapPath                 string              `json:"bwrapPath,omitempty"`
+	SocatPath                 string              `json:"socatPath,omitempty"`
+}
+
+// Harness environment variable names used to keep per-session state and shared
+// walled caches out of the user's home folders (Phase 1 caches; Phase 2
+// OpenCode and Codex sessions).
+const (
+	EnvXDGDataHome  = "XDG_DATA_HOME"
+	EnvXDGStateHome = "XDG_STATE_HOME"
+	EnvXDGCacheHome = "XDG_CACHE_HOME"
+	EnvCodexHome    = "CODEX_HOME"
+	EnvGoCache      = "GOCACHE"
+	EnvGoModCache   = "GOMODCACHE"
+	EnvNPMConfigDir = "NPM_CONFIG_CACHE"
+	EnvUVCacheDir   = "UV_CACHE_DIR"
+	EnvPipCacheDir  = "PIP_CACHE_DIR"
+)
+
+// Normalize cleans, deduplicates, and sorts path and port slices in place so
+// identical specs serialize deterministically.
+func (s *SrtSpec) Normalize() {
+	s.AllowWrite = clean(s.AllowWrite)
+	s.DenyRead = clean(s.DenyRead)
+	s.DenyWrite = clean(s.DenyWrite)
+	s.AllowRead = clean(s.AllowRead)
+	s.AllowUnixSockets = clean(s.AllowUnixSockets)
+	s.CheckHiddenPaths = clean(s.CheckHiddenPaths)
+	s.AllowedLoopbackPorts = uniquePorts(s.AllowedLoopbackPorts)
+	if s.ControlSocket != "" {
+		s.ControlSocket = filepath.Clean(s.ControlSocket)
+	}
+	if s.ViolationLog != "" {
+		s.ViolationLog = filepath.Clean(s.ViolationLog)
+	}
+	if s.CheckWriteDir != "" {
+		s.CheckWriteDir = filepath.Clean(s.CheckWriteDir)
+	}
+	if s.CheckReadOnlyDir != "" {
+		s.CheckReadOnlyDir = filepath.Clean(s.CheckReadOnlyDir)
+	}
+}
+
+// Validate checks invariants that srtwrap/config.mjs enforces at startup.
+func (s SrtSpec) Validate() error {
+	if err := validatePathLists(map[string][]string{
+		"allowWrite":       s.AllowWrite,
+		"denyRead":         s.DenyRead,
+		"denyWrite":        s.DenyWrite,
+		"allowRead":        s.AllowRead,
+		"allowUnixSockets": s.AllowUnixSockets,
+		"checkHiddenPaths": s.CheckHiddenPaths,
+	}); err != nil {
+		return err
+	}
+	if err := validateOptionalPaths(map[string]string{
+		"controlSocket":    s.ControlSocket,
+		"violationLog":     s.ViolationLog,
+		"checkWriteDir":    s.CheckWriteDir,
+		"checkReadOnlyDir": s.CheckReadOnlyDir,
+	}); err != nil {
+		return err
+	}
+	if err := validateLoopbackPorts(s.AllowedLoopbackPorts); err != nil {
+		return err
+	}
+	if s.ControlSocket != "" && slices.Contains(clean(s.AllowUnixSockets), filepath.Clean(s.ControlSocket)) {
+		return errors.New("controlSocket must stay host-side and must not appear in allowUnixSockets")
+	}
+	return nil
+}
+
+func validatePathLists(lists map[string][]string) error {
+	for field, list := range lists {
+		for _, p := range list {
+			if err := validateAbsNoNul(field, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateOptionalPaths(paths map[string]string) error {
+	for field, p := range paths {
+		if p != "" {
+			if err := validateAbsNoNul(field, p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func validateLoopbackPorts(ports []int) error {
+	for _, port := range ports {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("allowedLoopbackPorts entry out of range: %d", port)
+		}
+	}
+	return nil
+}
+
+func validateAbsNoNul(field, p string) error {
+	if p == "" || strings.ContainsRune(p, '\x00') || !filepath.IsAbs(p) {
+		return fmt.Errorf("%s entry must be an absolute path without NUL bytes: %q", field, p)
+	}
+	return nil
+}
+
+func uniquePorts(ports []int) []int {
+	if len(ports) == 0 {
+		return nil
+	}
+	seen := make(map[int]bool, len(ports))
+	out := make([]int, 0, len(ports))
+	for _, p := range ports {
+		if p >= 1 && p <= 65535 && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+// SrtClaudeWrite returns the writable paths for a Claude Code session behind
+// srt: ~/.claude/projects (so conversations and memory persist) and the
+// session's own state folder. Never opens ~/.claude wholesale, ~/.claude.json,
+// ~/.claude/.credentials.json, or shared hook/snapshot folders.
+func SrtClaudeWrite(home, ownDir string) []string {
+	var out []string
+	if home != "" {
+		out = append(out, filepath.Join(home, ".claude", claudeData))
+	}
+	if ownDir != "" {
+		out = append(out, ownDir)
+	}
+	return clean(out)
+}
+
+// SrtClaudeDenyWrite returns the Claude Code config and credential paths sealed
+// against writes inside srt (defense in depth even if ExtraWrite opens a parent).
+func SrtClaudeDenyWrite(home string) []string {
+	if home == "" {
+		return nil
+	}
+	out := append(claudeConfig(home), filepath.Join(home, ".claude", ".credentials.json"))
+	return clean(out)
+}
+
+// SrtAntigravityWrite returns the writable paths for an Antigravity session
+// behind srt: ~/.gemini/antigravity-cli/brain (plus conversations and runtime
+// scratch subdirs) and the session's own state folder. Never opens ~/.gemini,
+// ~/.gemini/config, settings.json, or antigravity-oauth-token.
+func SrtAntigravityWrite(home, ownDir string) []string {
+	var out []string
+	if home != "" {
+		cli := filepath.Join(home, ".gemini", "antigravity-cli")
+		out = append(out, filepath.Join(cli, agyData))
+		for _, sub := range agyPrivate {
+			out = append(out, filepath.Join(cli, sub))
+		}
+	}
+	if ownDir != "" {
+		out = append(out, ownDir)
+	}
+	return clean(out)
+}
+
+// SrtAntigravityDenyWrite returns the Antigravity config and token paths sealed
+// against writes inside srt.
+func SrtAntigravityDenyWrite(home string) []string {
+	if home == "" {
+		return nil
+	}
+	return clean(agyConfig(home))
+}
+
+// SrtOpenCodeEnv returns per-session XDG overrides that redirect OpenCode's
+// writable data, state, and cache directories into ownDir (ready for Phase 2).
+func SrtOpenCodeEnv(ownDir string) map[string]string {
+	return map[string]string{
+		EnvXDGDataHome:  filepath.Join(ownDir, "xdg-data"),
+		EnvXDGStateHome: filepath.Join(ownDir, "xdg-state"),
+		EnvXDGCacheHome: filepath.Join(ownDir, "xdg-cache"),
+	}
+}
+
+// SrtCodexEnv returns the CODEX_HOME override that keeps Codex session state
+// inside ownDir (ready for Phase 2).
+func SrtCodexEnv(ownDir string) map[string]string {
+	return map[string]string{
+		EnvCodexHome: filepath.Join(ownDir, "codex"),
+	}
+}
+
+// SrtCacheEnv returns environment overrides that direct build/package caches
+// (Go, npm, uv, pip, XDG) into the shared walled-caches folder so the user's
+// own ~/go/pkg/mod, ~/.cache, and ~/.npm remain read-only.
+func SrtCacheEnv(cachesDir string) map[string]string {
+	if cachesDir == "" {
+		return nil
+	}
+	return map[string]string{
+		EnvGoCache:      filepath.Join(cachesDir, "go-build"),
+		EnvGoModCache:   filepath.Join(cachesDir, "go-mod"),
+		EnvNPMConfigDir: filepath.Join(cachesDir, "npm"),
+		EnvXDGCacheHome: filepath.Join(cachesDir, "xdg-cache"),
+		EnvUVCacheDir:   filepath.Join(cachesDir, "uv"),
+		EnvPipCacheDir:  filepath.Join(cachesDir, "pip"),
+	}
+}
+
+// SrtWorktree returns the allowWrite and denyWrite paths for a git worktree
+// under srt, matching WorktreeWalls: the worktree itself, its worktrees/<name>
+// admin dir, and only objects, refs, and logs of the common .git dir. Never
+// opens .git/hooks, .git/config, or the repo's main folder.
+func SrtWorktree(worktree string) (allowWrite, denyWrite []string, err error) {
+	git, err := GitOf(worktree)
+	if err != nil {
+		return nil, nil, err
+	}
+	if git.Dir == git.Common {
+		return nil, nil, fmt.Errorf("%s is a repo's own folder, not a worktree: a session is walled into a worktree only", worktree)
+	}
+	allowWrite = clean([]string{
+		worktree,
+		git.Dir,
+		filepath.Join(git.Common, "objects"),
+		filepath.Join(git.Common, "refs"),
+		filepath.Join(git.Common, "logs"),
+	})
+	denyWrite = clean([]string{
+		filepath.Join(worktree, ".git"),
+		filepath.Join(git.Dir, "commondir"),
+		filepath.Join(git.Dir, "gitdir"),
+		filepath.Join(git.Common, "hooks"),
+		filepath.Join(git.Common, "config"),
+	})
+	return allowWrite, denyWrite, nil
+}
+
+// StrictDenyReadOpts names the host and daemon paths hidden from every Strict
+// srt session (task builders and thread helpers).
+type StrictDenyReadOpts struct {
+	Home          string
+	UID           int
+	PrivateDir    string
+	ConfigDir     string
+	RuntimeDir    string
+	SessionsDir   string
+	SocketsDir    string
+	JobsDir       string
+	ControlSocket string
+}
+
+// SrtStrictDenyRead builds the Strict denyRead list: SSH keys, daemon and CLI
+// configs/credentials, the daemon's API-token folder, AWS credentials, Claude
+// credentials, systemd user sockets, Claude Code sockets, Docker sockets,
+// other sessions' state/sockets, jobs state, and this session's host-side
+// srt control socket.
+func SrtStrictDenyRead(o StrictDenyReadOpts) []string {
+	var out []string
+	if o.Home != "" {
+		out = append(out,
+			filepath.Join(o.Home, ".ssh"),
+			filepath.Join(o.Home, ".config", "ccmux"),
+			filepath.Join(o.Home, ".config", "ccmuxd"),
+			filepath.Join(o.Home, ".config", "gh"),
+			filepath.Join(o.Home, ".aws"),
+			filepath.Join(o.Home, ".claude", ".credentials.json"),
+		)
+	}
+	runUser := fmt.Sprintf("/run/user/%d", o.UID)
+	out = append(out,
+		filepath.Join(runUser, "bus"),
+		filepath.Join(runUser, "systemd", "private"),
+		filepath.Join(runUser, "cc-socks"),
+		"/var/run/docker.sock",
+		"/run/docker.sock",
+	)
+	for _, p := range []string{o.PrivateDir, o.ConfigDir, o.SessionsDir, o.SocketsDir, o.JobsDir, o.ControlSocket} {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	if o.RuntimeDir != "" {
+		out = append(out, filepath.Join(o.RuntimeDir, "clipboard-token"))
+	}
+	return clean(out)
+}
+
+// SrtIgnoreViolations returns known harmless write-attempt patterns suppressed
+// from the violation log (e.g. Claude Code's ~/.claude.json lock attempts).
+func SrtIgnoreViolations(home string) map[string][]string {
+	if home == "" {
+		return nil
+	}
+	return map[string][]string{
+		"*": {
+			filepath.Join(home, ".claude.json"),
+			filepath.Join(home, ".claude", "statsig"),
+			filepath.Join(home, ".claude", "telemetry"),
+		},
+	}
+}
+
+// LoopbackPort extracts a valid TCP port from a loopback URL (127.0.0.1,
+// localhost, or ::1). Returns (0, false) for empty, invalid, or non-loopback
+// URLs.
+func LoopbackPort(rawURL string) (int, bool) {
+	if rawURL == "" {
+		return 0, false
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return 0, false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		return 0, false
+	}
+	portStr := u.Port()
+	if portStr == "" {
+		return 0, false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, false
+	}
+	return port, true
+}

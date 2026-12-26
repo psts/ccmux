@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -42,12 +44,78 @@ func (c Config) plan(sess store.RunnerSession, paths Paths) (*walls.Plan, error)
 	return plan, nil
 }
 
-// walledArgs are a walled session's flags: its runner keeps its state file
-// in the session's own folder and listens in its own socket folder, and,
-// when the plan asks for it, runs its shell commands in Claude Code's own
-// sandbox, opened onto the same folders as the walls
-// (claudeserve/shellbox.mjs).
-func walledArgs(args []string, sess store.RunnerSession, paths Paths, plan walls.Plan) []string {
+// applyWalls attaches either srtwrap (preferred when Config.SrtSpec returns a
+// spec) or legacy systemd drop-in walls (Config.Walls) to sp.
+func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) error {
+	srtSpec, err := c.srtSpec(sess, paths, *sp)
+	if err != nil {
+		return err
+	}
+	if srtSpec != nil {
+		return c.attachSrt(sp, sess, paths, srtSpec)
+	}
+	plan, err := c.plan(sess, paths)
+	if err != nil || plan == nil {
+		return err
+	}
+	sp.Plan = plan
+	sp.Args = walledArgs(sp.Args, sess, paths, *plan)
+	return nil
+}
+
+func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.SrtSpec, error) {
+	if c.SrtSpec == nil {
+		return nil, nil
+	}
+	spec, err := c.SrtSpec(sess, paths)
+	if err != nil || spec == nil {
+		return nil, err
+	}
+	id := sess.ID
+	spec.AllowWrite = append(spec.AllowWrite, paths.OwnDir(id), paths.MediaDir(id), paths.SocketDir(id))
+	if sp.Brief != "" {
+		spec.AllowRead = append(spec.AllowRead, paths.BriefFile(id))
+	}
+	if sp.Loadout != nil {
+		spec.AllowRead = append(spec.AllowRead, paths.LoadoutFile(id))
+	}
+	if spec.ControlSocket == "" {
+		spec.ControlSocket = paths.ControlSocket(id)
+	}
+	if spec.ViolationLog == "" {
+		spec.ViolationLog = paths.ViolationsFile(id)
+	}
+	// Host-side control socket must never be reachable inside the sandbox.
+	spec.DenyRead = append(spec.DenyRead, spec.ControlSocket)
+	spec.Normalize()
+	if err := spec.Validate(); err != nil {
+		return nil, fmt.Errorf("session runner: invalid srt sandbox spec: %w", err)
+	}
+	return spec, nil
+}
+
+func (c Config) attachSrt(sp *Spec, sess store.RunnerSession, paths Paths, srtSpec *walls.SrtSpec) error {
+	if c.SrtWrap == nil {
+		return errors.New("session runner: srt sandbox requested without Config.SrtWrap")
+	}
+	script, node, err := c.SrtWrap()
+	if err != nil {
+		return fmt.Errorf("session runner: srt sandbox wrapper: %w", err)
+	}
+	sp.SrtSpec = srtSpec
+	sp.Srt = &SrtExec{Node: node, Script: script, SpecFile: paths.SandboxFile(sess.ID)}
+	sp.Runs = WithSrtMark(sp.Runs, c.SrtCode)
+	if c.SrtEnv != nil {
+		sp.Env = withEnv(sp.Env, c.SrtEnv(sess, paths))
+	}
+	// Disable inner shellBox (--shell-box-write / --sandbox 1) under srt so
+	// harnesses do not attempt nested bubblewrap inside srt.
+	sp.Args = walledPaths(sp.Args, sess, paths)
+	return nil
+}
+
+// walledPaths redirects --state and --socket to the session's walled folders.
+func walledPaths(args []string, sess store.RunnerSession, paths Paths) []string {
 	out := append([]string(nil), args...)
 	for i := 0; i+1 < len(out); i += 2 {
 		switch out[i] {
@@ -57,6 +125,16 @@ func walledArgs(args []string, sess store.RunnerSession, paths Paths, plan walls
 			out[i+1] = paths.WalledSocket(sess.ID)
 		}
 	}
+	return out
+}
+
+// walledArgs are a walled session's flags: its runner keeps its state file
+// in the session's own folder and listens in its own socket folder, and,
+// when the plan asks for it, runs its shell commands in Claude Code's own
+// sandbox, opened onto the same folders as the walls
+// (claudeserve/shellbox.mjs).
+func walledArgs(args []string, sess store.RunnerSession, paths Paths, plan walls.Plan) []string {
+	out := walledPaths(args, sess, paths)
 	if !plan.ShellBox {
 		return out
 	}
@@ -89,6 +167,12 @@ func stateArg(sp Spec) string {
 // keeps it (moveState). What it holds is which prompts reached Claude;
 // left behind, the newest ones would be sent again.
 func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
+	if sp.Srt != nil {
+		return s.wallSrt(sess, sp)
+	}
+	if err := writeSandboxFile(s.paths.SandboxFile(sess.ID), nil); err != nil {
+		return fmt.Errorf("session runner: old sandbox spec was not removed: %w", err)
+	}
 	text, err := s.wallText(sess, sp)
 	if err != nil {
 		return err
@@ -100,13 +184,44 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 		// It starts open: its socket is beside the others' again.
 		s.dropSocketDir(sess.ID)
 	}
+	return s.setDropIn(sess.ID, text, sp.Plan != nil)
+}
+
+func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
+	if sp.SrtSpec == nil {
+		return errors.New("session runner: srt launcher set with no sandbox spec")
+	}
+	if err := s.ensureWalledDirs(sess.ID); err != nil {
+		return err
+	}
+	if err := writeSandboxFile(s.paths.SandboxFile(sess.ID), sp.SrtSpec); err != nil {
+		return fmt.Errorf("session runner: its sandbox spec was not written: %w", err)
+	}
+	if err := s.moveState(sess, *sp); err != nil {
+		return err
+	}
+	// Skip writing a systemd filesystem drop-in (keeping systemd caps in the
+	// unit template), and clear any leftover drop-in from an earlier run.
+	return s.setDropIn(sess.ID, "", false)
+}
+
+func (s *Supervisor) ensureWalledDirs(sessionID string) error {
+	for _, dir := range []string{s.paths.OwnDir(sessionID), s.paths.MediaDir(sessionID), s.paths.SocketDir(sessionID)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("session runner: a folder of its walls: %w", err)
+		}
+	}
+	return nil
+}
+
+func (s *Supervisor) setDropIn(sessionID, text string, required bool) error {
 	if s.paths.UnitDir == "" {
-		if sp.Plan != nil {
+		if required {
 			return errors.New("session runner: it is to be walled, and this daemon was given no folder for its walls")
 		}
 		return nil
 	}
-	changed, err := walls.SetDropIn(s.paths.UnitDir, s.paths.Unit(sess.ID), text)
+	changed, err := walls.SetDropIn(s.paths.UnitDir, s.paths.Unit(sessionID), text)
 	if err != nil {
 		return fmt.Errorf("session runner: its walls were not written: %w", err)
 	}
@@ -121,6 +236,29 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 	return nil
 }
 
+// writeSandboxFile writes a session's srt sandbox spec atomically with mode
+// 0600, or removes it when spec is nil.
+func writeSandboxFile(path string, spec *walls.SrtSpec) error {
+	if spec == nil {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
+	}
+	b, err := json.MarshalIndent(spec, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
 // wallText is the drop-in text of a session's plan, "" for one that runs
 // open. For a walled one it makes the runner's own folders (systemd wants
 // every folder the walls open to be there) and writes into sp what the
@@ -129,10 +267,8 @@ func (s *Supervisor) wallText(sess store.RunnerSession, sp *Spec) (string, error
 	if sp.Plan == nil {
 		return "", nil
 	}
-	for _, dir := range []string{s.paths.OwnDir(sess.ID), s.paths.MediaDir(sess.ID), s.paths.SocketDir(sess.ID)} {
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return "", fmt.Errorf("session runner: a folder of its walls: %w", err)
-		}
+	if err := s.ensureWalledDirs(sess.ID); err != nil {
+		return "", err
 	}
 	if err := sp.Plan.MakePrivate(); err != nil {
 		return "", fmt.Errorf("session runner: %w", err)
@@ -193,8 +329,11 @@ func (s *Supervisor) dropSocketDir(sessionID string) {
 	}
 }
 
-// unwall removes an ended session's drop-in file and its socket folder.
+// unwall removes an ended session's sandbox spec, drop-in file, and socket folder.
 func (s *Supervisor) unwall(sessionID string) {
+	if err := writeSandboxFile(s.paths.SandboxFile(sessionID), nil); err != nil {
+		s.note(sessionID, "its sandbox spec was not removed: "+err.Error())
+	}
 	s.dropSocketDir(sessionID)
 	if s.paths.UnitDir == "" {
 		return

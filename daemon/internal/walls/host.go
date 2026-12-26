@@ -24,6 +24,9 @@ type Host struct {
 	Bwrap    bool   `json:"bwrap"`
 	BwrapWhy string `json:"bwrapWhy,omitempty"`
 	Socat    bool   `json:"socat"`
+	// Srt: the bundled srt sandbox wrapper (srtwrap) is installed and runnable.
+	Srt    bool   `json:"srt"`
+	SrtWhy string `json:"srtWhy,omitempty"`
 	// Fix is the commands a person runs to get what is missing, in order.
 	Fix []string `json:"fix,omitempty"`
 	// CheckedAt is when the host was last asked, in Unix milliseconds.
@@ -32,6 +35,27 @@ type Host struct {
 
 // ClaudeSandbox reports whether Claude Code's own sandbox can run here.
 func (h Host) ClaudeSandbox() bool { return h.Bwrap && h.Socat }
+
+// SrtReady reports whether this host can run sessions behind srtwrap.
+func (h Host) SrtReady() bool { return h.Bwrap && h.Socat && h.Srt }
+
+func (h Host) srtReason() string {
+	switch {
+	case !h.Bwrap:
+		if h.BwrapWhy != "" {
+			return h.BwrapWhy
+		}
+		return "bubblewrap is not working"
+	case !h.Socat:
+		return "socat is not installed"
+	case !h.Srt:
+		if h.SrtWhy != "" {
+			return h.SrtWhy
+		}
+		return "srt sandbox wrapper is not ready"
+	}
+	return ""
+}
 
 // usernsSwitch is the kernel setting Ubuntu ships switched on, which keeps
 // an unprivileged program (systemd's user manager, bubblewrap) from the
@@ -54,6 +78,9 @@ type Prober struct {
 	Self string
 	// Home is the folder the trial unit must not be able to write.
 	Home string
+	// SrtScript prepares the bundled srt wrapper and returns its entry script
+	// and node binary. Nil leaves srt marked unavailable on Probe.
+	SrtScript func() (script, node string, err error)
 	// Run runs a command and returns what it printed; nil is the real one.
 	Run func(ctx context.Context, name string, args ...string) (string, error)
 	// Now is the clock; nil is the real one.
@@ -92,6 +119,7 @@ func (p *Prober) Probe() Host {
 	h.Bwrap, h.BwrapWhy = p.bwrap(ctx)
 	_, err := exec.LookPath("socat")
 	h.Socat = err == nil
+	h.Srt, h.SrtWhy = p.srt(ctx)
 	h.Fix = fixes(h, usernsRestricted())
 	h.CheckedAt = p.now().UnixMilli()
 	p.mu.Lock()
@@ -122,6 +150,53 @@ func (p *Prober) Ready() error {
 		return nil
 	}
 	return fmt.Errorf("the sandbox is on, and this host does not wall a unit: %s. %s", h.WallsWhy, Fix)
+}
+
+// SrtReady is nil when this host can run sessions behind srtwrap (bubblewrap,
+// socat, and the bundled srt wrapper), and says why not otherwise. A "no" older
+// than retryAfter is asked again.
+func (p *Prober) SrtReady() error {
+	h := p.Last()
+	if !h.SrtReady() && p.now().Sub(time.UnixMilli(h.CheckedAt)) > retryAfter {
+		h = p.Probe()
+	}
+	if h.SrtReady() {
+		return nil
+	}
+	return fmt.Errorf("the sandbox is on, and this host cannot run srt: %s. %s", h.srtReason(), Fix)
+}
+
+// srtProbeCode verifies that wrap.mjs exists, its local config module loads,
+// and @anthropic-ai/sandbox-runtime resolves from the wrapper's folder.
+const srtProbeCode = `
+import { statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
+const script = process.argv[1];
+statSync(script);
+const req = createRequire(script);
+const srt = await import(req.resolve("@anthropic-ai/sandbox-runtime"));
+if (!srt.SandboxManager) throw new Error("SandboxManager export missing");
+await import(pathToFileURL(join(dirname(script), "config.mjs")).href);
+`
+
+func (p *Prober) srt(ctx context.Context) (bool, string) {
+	if p.SrtScript == nil {
+		return false, "srt sandbox wrapper is not configured"
+	}
+	script, node, err := p.SrtScript()
+	if err != nil {
+		return false, lastLine(err.Error())
+	}
+	out, err := p.run(ctx, node, "--input-type=module", "-e", srtProbeCode, script)
+	if err == nil {
+		return true, ""
+	}
+	if out == "" {
+		out = err.Error()
+	}
+	return false, lastLine(out)
 }
 
 // trial runs a real unit behind walls and has it check them: the one

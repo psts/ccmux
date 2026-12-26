@@ -197,11 +197,18 @@ func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns
 }
 
 // startedOnOther says whether the session's spec marks another Claude
-// Code, SDK or runner code than runs. A spec that cannot be read, or marks nothing (an
-// older daemon wrote it), says no: the nightly restart refreshes it.
+// Code, SDK, runner code, or srt wrapper code than runs. A spec that cannot
+// be read, or marks nothing (an older daemon wrote it), says no: the nightly
+// restart refreshes it.
 func (s *Supervisor) startedOnOther(id, runs string) bool {
 	sp, err := ReadSpec(s.paths.SpecFile(id))
-	return err == nil && sp.Runs != "" && sp.Runs != runs
+	if err != nil || sp.Runs == "" {
+		return false
+	}
+	if sp.Srt != nil && s.cfg.SrtCode != "" {
+		runs = WithSrtMark(runs, s.cfg.SrtCode)
+	}
+	return sp.Runs != runs
 }
 
 // refreshWaiting says whether the refreshes wait on the last restarted

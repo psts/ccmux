@@ -108,3 +108,72 @@ func TestTheProbeVerbRefusesAnUnwalledProcess(t *testing.T) {
 		t.Fatalf("usage: exit %d", got)
 	}
 }
+
+func TestHostSrtReadyNeedsBwrapSocatAndSrt(t *testing.T) {
+	if !(Host{Bwrap: true, Socat: true, Srt: true}).SrtReady() {
+		t.Fatal("all three must report ready")
+	}
+	for name, h := range map[string]Host{
+		"missing bwrap": {Socat: true, Srt: true},
+		"missing socat": {Bwrap: true, Srt: true},
+		"missing srt":   {Bwrap: true, Socat: true},
+	} {
+		if h.SrtReady() {
+			t.Errorf("%s must not report ready", name)
+		}
+	}
+}
+
+func TestProberChecksSrtScriptAndRetriesAfterCooldown(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	srtOK, calls := false, 0
+	p := &Prober{
+		Self: "/bin/ccmuxd",
+		Home: "/home/u",
+		Now:  func() time.Time { return now },
+		SrtScript: func() (string, string, error) {
+			calls++
+			if !srtOK {
+				return "", "", errors.New("npm ci failed: offline")
+			}
+			return "/agents/.ccmux/srt-wrap/wrap.mjs", "/usr/bin/node", nil
+		},
+		Run: func(_ context.Context, name string, args ...string) (string, error) {
+			if name == "/usr/bin/node" && !strings.Contains(strings.Join(args, " "), "wrap.mjs") {
+				return "missing script arg", errors.New("exit 1")
+			}
+			return "", nil
+		},
+	}
+	h := p.Probe()
+	if h.Srt || !strings.Contains(h.SrtWhy, "npm ci failed") {
+		t.Fatalf("failed SrtScript must mark Srt=false with reason: %+v", h)
+	}
+	if err := p.SrtReady(); err == nil || !strings.Contains(err.Error(), "Settings > Sandbox") {
+		t.Fatalf("SrtReady must fail closed: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("fresh negative probe must be cached: calls=%d", calls)
+	}
+	srtOK = true
+	now = now.Add(retryAfter + time.Second)
+	h = p.Probe()
+	if !h.Srt || h.SrtWhy != "" {
+		t.Fatalf("working SrtScript must mark Srt=true: %+v", h)
+	}
+	if calls != 2 {
+		t.Fatalf("calls=%d, want 2", calls)
+	}
+}
+
+func TestProberWithNilSrtScriptReportsUnconfigured(t *testing.T) {
+	p := &Prober{
+		Self: "/bin/ccmuxd",
+		Home: "/home/u",
+		Run:  func(context.Context, string, ...string) (string, error) { return "", nil },
+	}
+	h := p.Probe()
+	if h.Srt || !strings.Contains(h.SrtWhy, "not configured") {
+		t.Fatalf("nil SrtScript: %+v", h)
+	}
+}

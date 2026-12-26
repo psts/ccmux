@@ -12,12 +12,27 @@ shows what this host allows with the command that fixes what it lacks.
   rewrites the templates and reloads systemd, which **applies it to the
   running units at once** (seen live), a deploy included. So keep the
   defaults loose: they stop a runaway, nothing else.
-- **Walls are a drop-in file per unit**
-  (`~/.config/systemd/user/<unit>.d/50-ccmux-walls.conf`), because the paths
-  differ per worktree and the template is shared. A session's is rewritten at
-  every start from what the setting says then, and removed when the session
-  ends or starts open; a job's is written once and removed when the job has
-  ended. A test that names a unit prefix must remove what is left of these.
+- **Walls for runner sessions use `srtwrap` (task #374); jobs still use a
+  systemd drop-in file.** For walled runner sessions (task builders and thread
+  helpers, both Claude and Antigravity), the supervisor writes a `0600` JSON
+  spec (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs
+  the bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`)
+  instead of writing a systemd filesystem drop-in (removing any leftover
+  drop-in while keeping caps in the unit template). `srtwrap` isolates
+  filesystem writes (`allowWrite`/`denyWrite`), hides host secrets and Unix
+  sockets (`denyRead`), blocks private/LAN/Tailscale IPs while allowing public
+  internet, bridges explicit loopback ports (`LocalURL`, `LLMProxyURL`,
+  `chrome-pool`), logs violations to `<state>/<id>.own/violations.jsonl`, keeps
+  `<runtime>/<id>.d/srt-ctl.sock` host-side only (in `denyRead`, never in
+  `allowUnixSockets`), disables inner `shellBox`, and exits with status 97
+  (`walls.ExitRefused`) if its startup self-check fails. On Linux,
+  `allowAllUnixSockets` is enabled so `serve.mjs` can listen on its runner
+  socket and hooks can reach `hooks.sock`, while `denyRead` hides every
+  sensitive host socket. `walls.Prober` (`POST /v1/sandbox/check`) verifies
+  `srt` readiness alongside `bwrap` and `socat`. Merge and tidy-up jobs still
+  use a per-unit systemd drop-in (`~/.config/systemd/user/<unit>.d/50-ccmux-walls.conf`)
+  until Phase 3 migrates them. A test that names a unit prefix must remove
+  what is left of these.
 - **Only task and thread work is walled:** sessions with a role (a thread's
   lead and helpers, a task's builders) and the merge and tidy-up jobs. A
   repo's own session, a person's plain session and a role agent run under

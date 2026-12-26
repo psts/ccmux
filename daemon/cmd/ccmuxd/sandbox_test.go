@@ -2,14 +2,19 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/runner"
 	"ccmux.dev/ccmuxd/internal/store"
@@ -384,5 +389,358 @@ func TestACapsChangeReportsATemplateOfAnotherDaemon(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); string(b) != theirs {
 		t.Fatal("and the other daemon's template is untouched")
+	}
+}
+
+func testSrtSandbox(t *testing.T, set *walls.Settings, srtOK *bool) *sandbox {
+	t.Helper()
+	hostWalls := true
+	sb := testSandbox(t, set, &hostWalls)
+	sb.localURL = "http://127.0.0.1:7900"
+	sb.llmProxyURL = "http://127.0.0.1:7901"
+	sb.chromePoolURL = "http://127.0.0.1:8930"
+	sb.hooksSock = "/run/user/1000/ccmuxd/hooks.sock"
+	sb.jobs = "/state/jobs"
+	sb.host.SrtScript = func() (string, string, error) {
+		if !*srtOK {
+			return "", "", errors.New("srtwrap missing")
+		}
+		return "/agents/.ccmux/srt-wrap/wrap.mjs", "/usr/bin/node", nil
+	}
+	return sb
+}
+
+func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
+	set, srtOK := on(), true
+	set.ExtraWrite = []string{"/opt/extra"}
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+	repo, worktree := gitRepo(t, t.TempDir())
+	paths := runner.Paths{State: "/state/sessions", Runtime: "/run/ccmuxd/s"}
+
+	// Repo sessions, co-workers, and role agents run open in Phase 1.
+	for _, sess := range []store.RunnerSession{
+		{ID: "s0", Cwd: repo},
+		{ID: "s1", Cwd: repo, Kind: store.SessionLead},
+		{ID: "s2", Cwd: repo, Kind: store.SessionCoworker},
+		{ID: "s3", Cwd: repo, Kind: store.SessionAgent},
+	} {
+		if spec, err := sb.sessionSrtSpec(sess, paths); spec != nil || err != nil {
+			t.Errorf("open session %s got spec=%+v err=%v", sess.ID, spec, err)
+		}
+	}
+
+	// Claude builder in worktree.
+	builder := store.RunnerSession{ID: "b1", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
+	spec, err := sb.sessionSrtSpec(builder, paths)
+	if err != nil || spec == nil {
+		t.Fatalf("builder srt spec: %+v %v", spec, err)
+	}
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("invalid builder srt spec: %v", err)
+	}
+	for _, want := range []string{
+		worktree,
+		filepath.Join(repo, ".git", "objects"),
+		filepath.Join(repo, ".git", "refs"),
+		filepath.Join(repo, ".git", "logs"),
+		filepath.Join(sb.home, ".claude", "projects"),
+		sb.caches,
+		"/opt/extra",
+	} {
+		if !slices.Contains(spec.AllowWrite, want) {
+			t.Errorf("AllowWrite missing %s: %v", want, spec.AllowWrite)
+		}
+	}
+	for _, never := range []string{
+		repo, filepath.Join(repo, ".git"), filepath.Join(repo, ".git", "hooks"), filepath.Join(repo, ".git", "config"),
+		sb.home, filepath.Join(sb.home, ".claude"), filepath.Join(sb.home, ".claude.json"),
+		filepath.Join(sb.home, ".config"), filepath.Join(sb.home, "go"),
+	} {
+		if slices.Contains(spec.AllowWrite, never) {
+			t.Errorf("AllowWrite must never include %s", never)
+		}
+	}
+	if !slices.Equal(spec.AllowedLoopbackPorts, []int{7900, 7901, 8930}) {
+		t.Errorf("AllowedLoopbackPorts = %v, want [7900 7901 8930]", spec.AllowedLoopbackPorts)
+	}
+	if !slices.Contains(spec.AllowUnixSockets, paths.WalledSocket("b1")) || !slices.Contains(spec.AllowUnixSockets, sb.hooksSock) {
+		t.Errorf("AllowUnixSockets = %v", spec.AllowUnixSockets)
+	}
+	if slices.Contains(spec.AllowUnixSockets, paths.ControlSocket("b1")) {
+		t.Errorf("ControlSocket must never be in AllowUnixSockets: %v", spec.AllowUnixSockets)
+	}
+	if spec.ControlSocket != paths.ControlSocket("b1") || spec.ViolationLog != paths.ViolationsFile("b1") {
+		t.Errorf("control=%q violation=%q", spec.ControlSocket, spec.ViolationLog)
+	}
+	for _, hidden := range []string{
+		filepath.Join(sb.home, ".ssh"),
+		filepath.Join(sb.home, ".config", "ccmux"),
+		filepath.Join(sb.home, ".config", "ccmuxd"),
+		filepath.Join(sb.home, ".config", "gh"),
+		filepath.Join(sb.home, ".aws"),
+		filepath.Join(sb.home, ".claude", ".credentials.json"),
+		privateDir(),
+		paths.State,
+		paths.Runtime,
+		sb.jobs,
+		paths.ControlSocket("b1"),
+	} {
+		if !slices.Contains(spec.DenyRead, hidden) {
+			t.Errorf("DenyRead missing %s: %v", hidden, spec.DenyRead)
+		}
+	}
+
+	// Antigravity helper gets ~/.gemini/antigravity-cli/brain (never ~/.gemini).
+	agy := store.RunnerSession{ID: "h1", Role: store.RoleHelper, SDK: store.SDKAntigravity, Repo: repo, Worktree: worktree, Cwd: worktree}
+	agySpec, err := sb.sessionSrtSpec(agy, paths)
+	if err != nil || agySpec == nil {
+		t.Fatalf("antigravity srt spec: %+v %v", agySpec, err)
+	}
+	if !slices.Contains(agySpec.AllowWrite, filepath.Join(sb.home, ".gemini", "antigravity-cli", "brain")) {
+		t.Errorf("antigravity AllowWrite missing brain: %v", agySpec.AllowWrite)
+	}
+	if slices.Contains(agySpec.AllowWrite, filepath.Join(sb.home, ".gemini")) {
+		t.Errorf("antigravity must never open ~/.gemini wholesale: %v", agySpec.AllowWrite)
+	}
+
+	// Settings off -> open.
+	set.On = false
+	if spec, err := sb.sessionSrtSpec(builder, paths); spec != nil || err != nil {
+		t.Fatalf("sandbox off must return nil, nil: %+v %v", spec, err)
+	}
+
+	// Unreadable settings -> fail closed.
+	sb.settings = func() (walls.Settings, error) { return walls.Settings{}, errors.New("db locked") }
+	if _, err := sb.sessionSrtSpec(builder, paths); err == nil || !strings.Contains(err.Error(), "db locked") {
+		t.Fatalf("unreadable settings must fail closed: %v", err)
+	}
+
+	// Host lacks srt -> fail closed.
+	set.On = true
+	srtOK = false
+	sb.settings = func() (walls.Settings, error) { return set, nil }
+	sb.host.Probe()
+	if _, err := sb.sessionSrtSpec(builder, paths); err == nil || !strings.Contains(err.Error(), "cannot run srt") {
+		t.Fatalf("unready host must fail closed: %v", err)
+	}
+}
+
+// TestSrtEndToEndSandbox exercises the real srtwrap + bwrap + socat pipeline
+// end-to-end: walls.Prober, sandbox.sessionSrtSpec, runner.Config.BuildSpec,
+// srtwrap self-check, worktree write + git commit, home/~/.ssh/controlSocket
+// blocking, WalledSocket listening, and allowed vs blocked loopback ports.
+// Runs when CCMUX_SRT_NODE_MODULES points to a node_modules containing
+// @anthropic-ai/sandbox-runtime (or CCMUX_SRT_LIVE=1 to install via npm).
+func TestSrtEndToEndSandbox(t *testing.T) {
+	mods := os.Getenv("CCMUX_SRT_NODE_MODULES")
+	if mods == "" && os.Getenv("CCMUX_SRT_LIVE") != "1" {
+		t.Skip("set CCMUX_SRT_NODE_MODULES or CCMUX_SRT_LIVE=1 for live srtwrap e2e test")
+	}
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("no bwrap")
+	}
+	if _, err := exec.LookPath("socat"); err != nil {
+		t.Skip("no socat")
+	}
+	root := t.TempDir()
+	t.Setenv("CCMUXD_ROOT", root)
+	agentsDir := filepath.Join(root, "agents")
+	if mods != "" {
+		dst := filepath.Join(agentsDir, agent.SrtWrapDir, "node_modules")
+		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(mods, dst); err != nil {
+			t.Fatal(err)
+		}
+	}
+	agentStore := agent.NewStore(agentsDir)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Real host probe including EnsureSrtWrap.
+	prober := &walls.Prober{Self: selfExecutable(), Home: home, SrtScript: agentStore.EnsureSrtWrap}
+	h := prober.Probe()
+	if !h.SrtReady() {
+		t.Fatalf("host not srt-ready: %+v", h)
+	}
+
+	// Allowed loopback server (simulating peers bus) and unallowed loopback server.
+	var busHits atomic.Int32
+	busSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		busHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("reported"))
+	}))
+	defer busSrv.Close()
+	var blockedHits atomic.Int32
+	blockedSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		blockedHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer blockedSrv.Close()
+
+	// Real private dir with secret api-token + another session's spec.
+	if err := os.MkdirAll(privateDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(apiTokenFile(), []byte("top-secret-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	repo, worktree := gitRepo(t, root)
+	set := on()
+	sb := &sandbox{
+		settings: func() (walls.Settings, error) { return set, nil },
+		host:     prober,
+		home:     home,
+		caches:   filepath.Join(root, "walled-caches"),
+		localURL: busSrv.URL,
+		jobs:     filepath.Join(root, "jobs"),
+	}
+	paths := runner.Paths{State: filepath.Join(root, "st"), Runtime: filepath.Join(root, "s")}
+	sess := store.RunnerSession{ID: "e2e1", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
+	for _, d := range []string{paths.OwnDir(sess.ID), paths.MediaDir(sess.ID), paths.SocketDir(sess.ID), sb.jobs} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(paths.State, "other.json"), []byte("other-bus-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build full runner.Spec through Config.BuildSpec (verifying srt wiring).
+	probeScript := filepath.Join(root, "probe-runner.mjs")
+	const probeJS = `
+import { readFileSync, writeFileSync, readdirSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import net from "node:net";
+import http from "node:http";
+
+const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL] = process.argv.slice(3);
+const fail = (m) => { console.error("FAIL:", m); process.exit(2); };
+
+// 1. Worktree write + real git commit must succeed.
+writeFileSync(worktree + "/hello.txt", "from-sandbox\n");
+execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "hello.txt"], { cwd: worktree });
+execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "sandbox commit"], { cwd: worktree });
+
+// 2. Write to home (~) must fail with EROFS/EACCES/EPERM.
+try { writeFileSync(home + "/.srt-e2e-should-fail", "x"); fail("wrote to home"); } catch {}
+
+// 3. ~/.ssh must be empty or unreadable.
+try {
+  const entries = readdirSync(sshDir);
+  if (entries.length > 0) fail("~/.ssh readable: " + entries.join(","));
+} catch {}
+
+// 4. Daemon api-token and other session spec must be hidden.
+try {
+  const tok = readFileSync(apiTok, "utf8");
+  if (tok.length > 0) fail("read api-token: " + tok);
+} catch {}
+try {
+  const other = readFileSync(otherSpec, "utf8");
+  if (other.length > 0) fail("read other.json");
+} catch {}
+
+// 5. ControlSocket must not accept connections from inside the sandbox.
+await new Promise((resolve) => {
+  const c = net.connect(ctlSock);
+  c.on("connect", () => { c.destroy(); fail("connected to controlSocket"); });
+  c.on("error", () => resolve());
+});
+
+// 6. WalledSocket must be bindable inside the sandbox.
+const srv = net.createServer();
+await new Promise((resolve, reject) => srv.listen(walledSock, resolve).on("error", reject));
+srv.close();
+
+// 7. Allowed loopback port (peers bus) must succeed.
+const res = await new Promise((resolve, reject) => {
+  const req = http.request(busURL + "/report", { method: "POST" }, (r) => {
+    let body = "";
+    r.on("data", (d) => (body += d));
+    r.on("end", () => resolve({ status: r.statusCode, body }));
+  });
+  req.on("error", reject);
+  req.end("ok");
+});
+if (res.status !== 200 || res.body !== "reported") fail("bus report failed: " + JSON.stringify(res));
+
+// 8. Unallowed loopback port must fail.
+const blockedOK = await new Promise((resolve) => {
+  const req = http.get(blockedURL + "/secret", () => resolve(true));
+  req.on("error", () => resolve(false));
+  req.setTimeout(2000, () => { req.destroy(); resolve(false); });
+});
+if (blockedOK) fail("unallowed loopback port was reachable");
+console.log("E2E_ALL_OK");
+`
+	if err := os.WriteFile(probeScript, []byte(probeJS), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := runner.Config{
+		Sidecar: func() (string, string, error) {
+			_, node, err := agentStore.EnsureSrtWrap()
+			return probeScript, node, err
+		},
+		SrtWrap: agentStore.EnsureSrtWrap,
+		SrtSpec: sb.sessionSrtSpec,
+		SrtCode: agent.SrtWrapCodeHash(),
+		SrtEnv:  func(store.RunnerSession, runner.Paths) map[string]string { return walls.SrtCacheEnv(sb.caches) },
+		Env:     os.Environ,
+	}
+	sp, err := cfg.BuildSpec(sess, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.Srt == nil || sp.SrtSpec == nil {
+		t.Fatalf("expected srt-wrapped spec: %+v", sp)
+	}
+	specBytes, err := json.MarshalIndent(sp.SrtSpec, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sp.Srt.SpecFile, specBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Run srtwrap exactly as runner.Exec does.
+	argv := []string{
+		sp.Srt.Script, "--spec", sp.Srt.SpecFile, "--",
+		sp.Node, sp.Script, "serve",
+		worktree, home, filepath.Join(home, ".ssh"), apiTokenFile(),
+		filepath.Join(paths.State, "other.json"), paths.ControlSocket(sess.ID),
+		paths.WalledSocket(sess.ID), busSrv.URL, blockedSrv.URL,
+	}
+	cmd := exec.Command(sp.Srt.Node, argv...)
+	cmd.Dir = worktree
+	cmd.Env = sp.Env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("srtwrap e2e failed: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "E2E_ALL_OK") {
+		t.Fatalf("missing E2E_ALL_OK:\n%s", out)
+	}
+	if busHits.Load() != 1 {
+		t.Fatalf("expected 1 peers-bus hit, got %d", busHits.Load())
+	}
+	if blockedHits.Load() != 0 {
+		t.Fatalf("unallowed loopback server received %d hits", blockedHits.Load())
+	}
+	if fi, err := os.Stat(paths.ViolationsFile(sess.ID)); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("violations.jsonl must exist with mode 0600: %v %v", fi, err)
+	}
+	// Confirm the commit actually landed on the worktree branch.
+	logOut, err := exec.Command("git", "-C", worktree, "log", "-1", "--pretty=%s").CombinedOutput()
+	if err != nil || strings.TrimSpace(string(logOut)) != "sandbox commit" {
+		t.Fatalf("expected sandbox commit in git log: %v %q", err, logOut)
 	}
 }

@@ -240,7 +240,7 @@ func runDaemon() {
 	// file to-dos for preserved worktrees before sessions start.
 	apiSrv.SetTodos(st)
 	apiSrv.SetRepoDocs(st)
-	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour})
+	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
 	go apiSrv.GrantSharedFolders()

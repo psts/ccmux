@@ -23,6 +23,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/threads"
+	"ccmux.dev/ccmuxd/internal/walls"
 )
 
 // runnerWiring is what wireRunners connects the session supervisor to.
@@ -49,6 +50,9 @@ type runnerWiring struct {
 	// started before it is restarted at its first idle moment, to pick up
 	// what was installed since (-session-refresh-hour; runner/refresh.go).
 	refreshHour int
+	// chromePoolURL is where chrome-pool listens (-chrome-pool-url), bridged
+	// into srt-walled sessions when set.
+	chromePoolURL string
 }
 
 // wireRunners starts the session-runner supervisor (internal/runner): Claude
@@ -89,6 +93,8 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	paths := runner.Paths{State: runnerStateDir(), Runtime: filepath.Join(runtimeDir(), "s"), Prefix: prefix, UnitDir: systemdUserDir()}
 	units := runner.Systemctl{}
 	sb := newSandbox(w.mgr)
+	sb.host.SrtScript = w.agents.EnsureSrtWrap
+	sb.chromePoolURL = w.chromePoolURL
 	sb.sessions, sb.sockets = paths.State, paths.Runtime
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {
 		log.Printf("session runners off: unit template: %v", err)
@@ -96,9 +102,12 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	}
 	claude, agy := findRunnerBinaries()
 	cfg := runnerConfig(w, claude, agy)
-	// A thread member or a task's builder starts behind walls when the
-	// Sandbox setting is on (sandbox.go).
-	cfg.Walls = sb.sessionWalls
+	// A thread member or a task's builder runs behind srtwrap when the
+	// Sandbox setting is on (sandbox.go), keeping systemd caps in the template.
+	cfg.SrtWrap = w.agents.EnsureSrtWrap
+	cfg.SrtSpec = sb.sessionSrtSpec
+	cfg.SrtCode = agent.SrtWrapCodeHash()
+	cfg.SrtEnv = func(store.RunnerSession, runner.Paths) map[string]string { return walls.SrtCacheEnv(sb.caches) }
 	// A thread member starts with its thread's brief, and a task's builder
 	// with its part's. The threads service needs the supervisor, which needs
 	// this config: so the config asks it late, once both are there.
@@ -130,7 +139,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 		},
 		RepoNamed: func(name string) bool { return repoNamedOnHost(w.mgr, name) },
 		WallsMayBeOn: func() bool {
-			_, on, err := sb.on()
+			_, on, err := sb.srtOn()
 			return on || err != nil
 		},
 	})

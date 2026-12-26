@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"ccmux.dev/ccmuxd/internal/api"
 	"ccmux.dev/ccmuxd/internal/jobs"
@@ -43,13 +44,26 @@ type sandbox struct {
 	// and jobs.Manager.wall). Set by wireRunners; "" for none.
 	sessions, sockets, jobs string
 	// caches holds the caches walled units have in place of the person's
-	// own (walls.ApartCaches).
+	// own (walls.ApartCaches / walls.SrtCacheEnv).
 	caches string
+	// Addresses bridged into srt-walled runner sessions.
+	localURL, llmProxyURL, chromePoolURL, hooksSock string
 }
 
 func newSandbox(mgr *manager.Manager) *sandbox {
 	home, _ := os.UserHomeDir()
-	return &sandbox{settings: mgr.Sandbox, home: home, caches: walledCachesDir(), host: &walls.Prober{Self: selfExecutable(), Home: home}}
+	sb := &sandbox{
+		settings: mgr.Sandbox,
+		home:     home,
+		caches:   walledCachesDir(),
+		host:     &walls.Prober{Self: selfExecutable(), Home: home},
+	}
+	if mgr != nil {
+		sb.localURL = mgr.LocalURL
+		sb.llmProxyURL = mgr.LLMProxyURL
+		sb.hooksSock = mgr.HooksSocket
+	}
+	return sb
 }
 
 // walledCachesDir is where the walled units' own caches are kept, beside
@@ -168,6 +182,128 @@ func hide(plan *walls.Plan, folders ...string) {
 func userBus() []string {
 	dir := fmt.Sprintf("/run/user/%d", os.Getuid())
 	return []string{filepath.Join(dir, "bus"), filepath.Join(dir, "systemd", "private")}
+}
+
+// srtOn reports whether a runner session with a role runs behind srtwrap now.
+// Settings that cannot be read, or a host that lacks srt readiness while the
+// sandbox is on, fail closed.
+func (s *sandbox) srtOn() (walls.Settings, bool, error) {
+	set, err := s.settings()
+	if err != nil {
+		return set, false, fmt.Errorf("the sandbox settings could not be read, so nothing is started on a guess: %w", err)
+	}
+	if !set.On {
+		return set, false, nil
+	}
+	return set, true, s.host.SrtReady()
+}
+
+// sessionSrtSpec is runner.Config.SrtSpec: Strict srt sandbox for task builders
+// and thread helpers (sess.Role != ""). Repo sessions, co-workers, and role
+// agents return nil (run open under systemd caps only in Phase 1).
+func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (*walls.SrtSpec, error) {
+	if sess.Role == "" {
+		return nil, nil
+	}
+	set, on, err := s.srtOn()
+	if err != nil || !on {
+		return nil, err
+	}
+	if err := os.MkdirAll(s.caches, 0o700); err != nil {
+		return nil, fmt.Errorf("walled caches folder: %w", err)
+	}
+	allowWrite, denyWrite := s.srtHarnessPaths(sess, paths.OwnDir(sess.ID))
+	allowWrite = append(allowWrite, "/tmp", s.caches)
+	allowWrite = append(allowWrite, set.ExtraWrite...)
+	checkWriteDir := paths.OwnDir(sess.ID)
+	if sess.Worktree != "" && sess.Cwd == sess.Worktree {
+		wtWrite, wtDeny, err := walls.SrtWorktree(sess.Worktree)
+		if err != nil {
+			return nil, fmt.Errorf("its worktree cannot be walled: %w", err)
+		}
+		allowWrite = append(allowWrite, wtWrite...)
+		denyWrite = append(denyWrite, wtDeny...)
+		checkWriteDir = sess.Worktree
+	}
+	ctlSock := paths.ControlSocket(sess.ID)
+	spec := &walls.SrtSpec{
+		AllowWrite:           allowWrite,
+		DenyWrite:            denyWrite,
+		DenyRead:             s.srtDenyRead(paths, ctlSock),
+		AllowPublicInternet:  true,
+		AllowedLoopbackPorts: s.srtLoopbackPorts(),
+		AllowUnixSockets:     s.srtUnixSockets(sess, paths),
+		// On Linux, srt's apply-seccomp blocks all socket(AF_UNIX, ...) calls
+		// unconditionally, which breaks serve.mjs listening on WalledSocket and
+		// hooks connecting to hooksSock. Keep Unix socket creation allowed and
+		// isolate host sockets (user bus, systemd, cc-socks, docker, other
+		// sessions, controlSocket) via bwrap denyRead mounts instead.
+		AllowAllUnixSockets: runtime.GOOS == "linux",
+		IgnoreViolations:    walls.SrtIgnoreViolations(s.home),
+		ControlSocket:       ctlSock,
+		ViolationLog:        paths.ViolationsFile(sess.ID),
+		CheckWriteDir:       checkWriteDir,
+		CheckReadOnlyDir:    s.home,
+		CheckHiddenPaths:    s.srtHiddenChecks(ctlSock),
+	}
+	spec.Normalize()
+	return spec, nil
+}
+
+func (s *sandbox) srtDenyRead(paths runner.Paths, ctlSock string) []string {
+	return walls.SrtStrictDenyRead(walls.StrictDenyReadOpts{
+		Home:          s.home,
+		UID:           os.Getuid(),
+		PrivateDir:    privateDir(),
+		ConfigDir:     configDir(),
+		RuntimeDir:    runtimeDir(),
+		SessionsDir:   paths.State,
+		SocketsDir:    paths.Runtime,
+		JobsDir:       s.jobs,
+		ControlSocket: ctlSock,
+	})
+}
+
+func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allowWrite, denyWrite []string) {
+	if sess.SDKName() == store.SDKAntigravity {
+		if err := walls.MakeAntigravityFolders(s.home); err != nil {
+			log.Printf("sandbox: a folder Antigravity needs behind walls could not be made: %v", err)
+		}
+		return walls.SrtAntigravityWrite(s.home, ownDir), walls.SrtAntigravityDenyWrite(s.home)
+	}
+	if err := walls.MakeClaudeFolders(s.home); err != nil {
+		log.Printf("sandbox: a folder Claude Code needs behind walls could not be made: %v", err)
+	}
+	return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home)
+}
+
+func (s *sandbox) srtLoopbackPorts() []int {
+	var ports []int
+	for _, u := range []string{s.localURL, s.llmProxyURL, s.chromePoolURL} {
+		if p, ok := walls.LoopbackPort(u); ok {
+			ports = append(ports, p)
+		}
+	}
+	return ports
+}
+
+func (s *sandbox) srtUnixSockets(sess store.RunnerSession, paths runner.Paths) []string {
+	out := []string{paths.WalledSocket(sess.ID)}
+	if s.hooksSock != "" {
+		out = append(out, s.hooksSock)
+	}
+	return out
+}
+
+func (s *sandbox) srtHiddenChecks(ctlSock string) []string {
+	return []string{
+		filepath.Join(s.home, ".ssh"),
+		privateDir(),
+		configDir(),
+		filepath.Join(s.home, ".claude", ".credentials.json"),
+		ctlSock,
+		fmt.Sprintf("/run/user/%d/bus", os.Getuid()),
+	}
 }
 
 // sessionWalls is runner.Config.Walls: a thread member or a task's builder
