@@ -382,6 +382,12 @@ func (c Config) agyEnv(sess store.RunnerSession) []string {
 	return out
 }
 
+// DefaultClaudeModel is the model alias passed to Claude runner sessions
+// when a session row has no explicit model pin. Pinning it explicitly keeps
+// ccmux on Opus even when Claude Code's built-in "default" alias moves to
+// Sonnet.
+const DefaultClaudeModel = "opus"
+
 // startArgs are the flags every start of a session has, from its row: where
 // its runner listens and keeps its state, what it runs, and its fences.
 func (c Config) startArgs(sess store.RunnerSession, paths Paths) []string {
@@ -389,9 +395,11 @@ func (c Config) startArgs(sess store.RunnerSession, paths Paths) []string {
 	if c.Claude != "" {
 		args = append(args, "--claude", c.Claude)
 	}
-	if sess.Model != "" {
-		args = append(args, "--model", sess.Model)
+	model := sess.Model
+	if model == "" {
+		model = DefaultClaudeModel
 	}
+	args = append(args, "--model", model)
 	if c.Peers != "" && sess.PaneID != "" {
 		args = append(args, "--peers-command", c.Peers)
 	}

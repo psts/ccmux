@@ -400,7 +400,7 @@
     } else {
       offered = sameSDK && info && info.models && info.models.length ? info.models : fallbackModels;
     }
-    const dflt = offered.find((m) => m.value === "default") || offered[0];
+    const dflt = defaultOption(targetSDK, offered);
     const option = (m) => ({ value: m.value, label: m.name + (bare(m.model) === bare(dflt.model) ? " (default)" : ""), model: m.model });
     const all = offered.filter((m) => m.value !== "default").map(option);
     const options = targetSDK === "antigravity" ? all.slice() : currentOnly(all);
@@ -413,6 +413,17 @@
     const pending = !!running && !!wanted && bare(running.model) !== bare(wanted.model);
     const name = (o) => (o ? o.label.replace(" (default)", "") : "");
     return { options, wanted: wanted ? wanted.value : "", wantedName: name(wanted), runningName: name(running), pending };
+  }
+
+  // defaultOption is which catalog entry ccmux marks as "(default)" and uses
+  // when a session row has no explicit model pin. For Claude, ccmux defaults
+  // to Opus even when Claude Code's built-in "default" alias resolves to Sonnet.
+  function defaultOption(targetSDK, offered) {
+    if (targetSDK !== "antigravity") {
+      const opus = offered.find((m) => m.value === "opus");
+      if (opus) return opus;
+    }
+    return offered.find((m) => m.value === "default") || offered[0];
   }
 
   // currentOnly keeps one option per current model, in the picker's order;

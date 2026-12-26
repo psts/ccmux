@@ -94,6 +94,27 @@ func TestBuildSpecEnvDropsPlaceholderOAuthButKeepsUserToken(t *testing.T) {
 	}
 }
 
+func TestBuildSpecClaudeDefaultsToOpus(t *testing.T) {
+	paths := Paths{State: "/st", Runtime: "/run/s"}
+	cfg := Config{Sidecar: func() (string, string, error) { return "/bin/claude-serve.mjs", "/usr/bin/node", nil }}
+
+	sp, err := cfg.BuildSpec(store.RunnerSession{ID: "s-dflt", Cwd: "/repo", Kind: store.SessionLead}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(sp.Args, " "); !strings.Contains(got, "--model opus") {
+		t.Fatalf("empty Claude model should default to --model opus, got: %s", got)
+	}
+
+	pinned, err := cfg.BuildSpec(store.RunnerSession{ID: "s-pin", Cwd: "/repo", Kind: store.SessionLead, Model: "sonnet"}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(pinned.Args, " "); !strings.Contains(got, "--model sonnet") {
+		t.Fatalf("explicit Claude model pin should be preserved, got: %s", got)
+	}
+}
+
 func TestAgyRunsMarkTracksInPlaceUpgrade(t *testing.T) {
 	bin := filepath.Join(t.TempDir(), "agy")
 	if err := os.WriteFile(bin, []byte("v1"), 0o755); err != nil {

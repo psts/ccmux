@@ -113,6 +113,19 @@ test("the picker offers what the session offers, and marks the default", () => {
   assert.deepEqual([v.wanted, v.runningName, v.pending], ["opus", "Opus 5.5", false]);
 });
 
+test("Claude defaults to Opus even when Claude Code's catalog marks Sonnet as default", () => {
+  const sonnetDefault = [
+    { value: "default", name: "Default (recommended)", model: "claude-sonnet-5-6" },
+    { value: "sonnet", name: "Sonnet", model: "claude-sonnet-5-6" },
+    { value: "fable", name: "Fable", model: "claude-fable-5-2" },
+    { value: "opus", name: "Opus", model: "claude-opus-5-6" },
+    { value: "haiku", name: "Haiku", model: "claude-haiku-5-5" },
+  ];
+  const v = m.modelView({ model: "" }, { models: sonnetDefault, model: "claude-opus-5-6" });
+  assert.deepEqual(v.options.map((o) => o.label), ["Opus (default)", "Fable", "Sonnet", "Haiku"]);
+  assert.deepEqual([v.wanted, v.runningName, v.pending], ["opus", "Opus", false]);
+});
+
 test("of everything a login can run, the picker offers the four current models, and a session's own", () => {
   const many = [
     { value: "default", name: "Default (recommended)", model: "claude-opus-5-5" }, { value: "opus", name: "Opus 5.5", model: "claude-opus-5-5" },
