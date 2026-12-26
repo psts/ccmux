@@ -157,12 +157,22 @@ func TestProberChecksSrtScriptAndRetriesAfterCooldown(t *testing.T) {
 	}
 	srtOK = true
 	now = now.Add(retryAfter + time.Second)
-	h = p.Probe()
+	if err := p.SrtReady(); err != nil {
+		// On hosts without bwrap/socat SrtReady still reports their absence,
+		// so assert the cooldown actually re-probed SrtScript and set Srt=true.
+		if p.Last().Bwrap && p.Last().Socat {
+			t.Fatalf("SrtReady must succeed after cooldown recovery: %v", err)
+		}
+	}
+	h = p.Last()
 	if !h.Srt || h.SrtWhy != "" {
-		t.Fatalf("working SrtScript must mark Srt=true: %+v", h)
+		t.Fatalf("working SrtScript must mark Srt=true after SrtReady retry: %+v", h)
 	}
 	if calls != 2 {
 		t.Fatalf("calls=%d, want 2", calls)
+	}
+	if got := srtErrorLine("npm error code E404\nnpm error A complete log of this run can be found in: /tmp/log\nNode.js v22.12.0"); got != "npm error code E404" {
+		t.Fatalf("srtErrorLine = %q, want real error line", got)
 	}
 }
 

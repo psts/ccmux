@@ -187,6 +187,11 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 	return s.setDropIn(sess.ID, text, sp.Plan != nil)
 }
 
+// srtTmpDropIn gives each srt-walled systemd unit its own private /tmp so
+// host sockets in /tmp (such as /tmp/tmux-<uid>/ccmux) are never visible
+// inside bwrap even when AllowAllUnixSockets is enabled on Linux.
+const srtTmpDropIn = "[Service]\nPrivateTmp=yes\n"
+
 func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 	if sp.SrtSpec == nil {
 		return errors.New("session runner: srt launcher set with no sandbox spec")
@@ -200,9 +205,10 @@ func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 	if err := s.moveState(sess, *sp); err != nil {
 		return err
 	}
-	// Skip writing a systemd filesystem drop-in (keeping systemd caps in the
-	// unit template), and clear any leftover drop-in from an earlier run.
-	return s.setDropIn(sess.ID, "", false)
+	// Isolate /tmp via a minimal PrivateTmp=yes drop-in while leaving all
+	// other filesystem and network walls to srtwrap (caps stay in the unit
+	// template).
+	return s.setDropIn(sess.ID, srtTmpDropIn, false)
 }
 
 func (s *Supervisor) ensureWalledDirs(sessionID string) error {
@@ -329,10 +335,16 @@ func (s *Supervisor) dropSocketDir(sessionID string) {
 	}
 }
 
-// unwall removes an ended session's sandbox spec, drop-in file, and socket folder.
+// unwall removes an ended session's sandbox spec, violation log, control
+// socket, drop-in file, and socket folder.
 func (s *Supervisor) unwall(sessionID string) {
 	if err := writeSandboxFile(s.paths.SandboxFile(sessionID), nil); err != nil {
 		s.note(sessionID, "its sandbox spec was not removed: "+err.Error())
+	}
+	for _, path := range []string{s.paths.ViolationsFile(sessionID), s.paths.ControlSocket(sessionID)} {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			s.note(sessionID, "its sandbox file was not removed: "+err.Error())
+		}
 	}
 	s.dropSocketDir(sessionID)
 	if s.paths.UnitDir == "" {

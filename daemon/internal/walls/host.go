@@ -168,35 +168,58 @@ func (p *Prober) SrtReady() error {
 
 // srtProbeCode verifies that wrap.mjs exists, its local config module loads,
 // and @anthropic-ai/sandbox-runtime resolves from the wrapper's folder.
+// Catches errors so stderr's last line is the actual cause, not "Node.js v22.x".
 const srtProbeCode = `
 import { statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-const script = process.argv[1];
-statSync(script);
-const req = createRequire(script);
-const srt = await import(req.resolve("@anthropic-ai/sandbox-runtime"));
-if (!srt.SandboxManager) throw new Error("SandboxManager export missing");
-await import(pathToFileURL(join(dirname(script), "config.mjs")).href);
+try {
+  const script = process.argv[1];
+  statSync(script);
+  const req = createRequire(script);
+  const srt = await import(req.resolve("@anthropic-ai/sandbox-runtime"));
+  if (!srt.SandboxManager) throw new Error("SandboxManager export missing");
+  await import(pathToFileURL(join(dirname(script), "config.mjs")).href);
+} catch (err) {
+  console.error((err && err.message) || String(err));
+  process.exit(1);
+}
 `
 
-func (p *Prober) srt(ctx context.Context) (bool, string) {
+func (p *Prober) srt(_ context.Context) (bool, string) {
 	if p.SrtScript == nil {
 		return false, "srt sandbox wrapper is not configured"
 	}
 	script, node, err := p.SrtScript()
 	if err != nil {
-		return false, lastLine(err.Error())
+		return false, srtErrorLine(err.Error())
 	}
-	out, err := p.run(ctx, node, "--input-type=module", "-e", srtProbeCode, script)
+	// Fresh short timeout after SrtScript() (which may have spent >30s on npm ci).
+	probeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	out, err := p.run(probeCtx, node, "--input-type=module", "-e", srtProbeCode, script)
 	if err == nil {
 		return true, ""
 	}
 	if out == "" {
 		out = err.Error()
 	}
-	return false, lastLine(out)
+	return false, srtErrorLine(out)
+}
+
+// srtErrorLine extracts a meaningful single-line error from npm or node output,
+// skipping trailing boilerplate like "Node.js v22.x" or npm's debug-log footer.
+func srtErrorLine(s string) string {
+	lines := strings.Split(strings.TrimSpace(s), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" || strings.HasPrefix(line, "Node.js v") || strings.Contains(line, "A complete log of this run") {
+			continue
+		}
+		return line
+	}
+	return lastLine(s)
 }
 
 // trial runs a real unit behind walls and has it check them: the one

@@ -53,6 +53,10 @@ function waitPortsLines(ports) {
     '  _srt_now=1${_srt_now%.*}${_srt_now#*.}',
     '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 50 ] || break',
     "done",
+    `if [ -r /proc/net/tcp ] && ! (${checks}); then`,
+    `  echo "srtwrap: loopback bridge failed to listen on port(s): ${ports.join(", ")}" >&2`,
+    "  exit 1",
+    "fi",
     "unset _srt_since _srt_now _srt_skip",
   ];
 }
@@ -74,7 +78,7 @@ export function buildSandboxPrelude({ ports = [], targetArgv, selfCheckCmd = nul
   ];
   for (const port of cleanPorts) {
     lines.push(
-      `${socat} TCP-LISTEN:${port},bind=127.0.0.1,reuseaddr,fork "PROXY:127.0.0.1:127.0.0.1:${port},proxyport=3128\${_srt_auth}" >/dev/null 2>&1 &`,
+      `${socat} TCP-LISTEN:${port},bind=127.0.0.1,reuseaddr,fork "PROXY:127.0.0.1:127.0.0.1:${port},proxyport=3128\${_srt_auth}" >/dev/null &`,
       '_srt_bpids="$_srt_bpids $!"',
     );
   }

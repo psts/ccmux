@@ -37,25 +37,36 @@ shows what this host allows with the command that fixes what it lacks.
     bus and `with-keys`, `LLMProxyURL` on `7901` for `ccmux-llm-proxy`, and
     `chrome-pool` when configured). Unbridged host loopback ports stay blocked.
   - **Host-side control socket:** `srtwrap` listens on
-    `<runtime>/<id>.d/srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
-    `0600`) on the host side only (listed in `denyRead`, never in
-    `allowUnixSockets`). It accepts newline-delimited JSON commands
-    (`{"action":"allowHost","host":...}` / `{"action":"allowDomain","domain":...}`)
-    to apply live network allow rules without restarting the session.
-  - **Violation telemetry:** Blocked proxy connections and Linux seccomp write
-    violations (filtered by `ignoreViolations`) append JSONL records
-    (`{at, kind, target, reason}`) to `<state>/<id>.own/violations.jsonl`
-    (`runner.Paths.ViolationsFile(id)`, mode `0600`).
+    `<runtime>/<id>.srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
+    `0600`) on the host side only (in `Runtime`, outside writable `SocketDir`,
+    listed in `denyRead`, never in `allowUnixSockets`). It accepts
+    newline-delimited JSON commands (`{"action":"allowHost","host":...}` /
+    `{"action":"allowDomain","domain":...}`) to apply live network allow rules
+    for proxy-routed hosts/domains without restarting the session (new direct
+    TCP loopback bridges require a session restart).
+  - **Private `/tmp` & host sockets:** Each `srt`-walled systemd unit keeps a
+    minimal `PrivateTmp=yes` drop-in, and `SrtStrictDenyRead` masks host
+    sockets (`/tmp/tmux-<uid>`, `/tmp/ccmux-hooks.sock`, `/run/user/<uid>/bus`,
+    `systemd/private`, `cc-socks`, `openssh_agent`, `ssh-agent.socket`,
+    `keyring`, `gnupg`, `docker.sock`, `podman`) via `bwrap` `denyRead`.
+    Strict builders/helpers bridge only `ccmuxd` (`7900`) and
+    `ccmux-llm-proxy` (`7901`), not direct unauthenticated `chrome-pool`.
+  - **Violation telemetry:** Blocked proxy connections (filtered by
+    `ignoreViolations`) append JSONL records (`{at, kind, target, reason}`) to
+    `<state>/<id>.violations.jsonl` (`runner.Paths.ViolationsFile(id)`, mode
+    `0600`, in `State` outside sandbox-writable `OwnDir`, opened with
+    `O_NOFOLLOW`).
   - **Session sandbox API (API-token gated):**
     - `GET /v1/sessions/{id}/sandbox-violations` reads the tail of the
       session's `violations.jsonl` (capped to the last 100 entries / 64 KB;
       returns `{"violations":[]}` if no file exists yet, 404 on unknown
       session).
-    - `POST /v1/sessions/{id}/sandbox-allow` accepts `{"host":"127.0.0.1:5432"}`
+    - `POST /v1/sessions/{id}/sandbox-allow` accepts `{"host":"example.com:8443"}`
       or `{"domain":"example.com"}`, validates it, and forwards it over
-      `srt-ctl.sock` with a 3s timeout (returns 200 `{"ok":true,"allowed":...}`,
+      `<id>.srt-ctl.sock` with a 3s timeout (returns 200 `{"ok":true,"allowed":...}`,
       400 on invalid input, 404 on unknown session, 409 if not running behind
-      `srt`, 502 on socket error).
+      `srt`, 502 on socket error; live allows apply to proxy-routed traffic,
+      while new direct loopback TCP bridges apply on next restart).
     - Both routes stay behind `api/localgate.go` (human-only API token; never
       open to a pane token alone).
   - **Startup self-check & readiness:** `srtwrap` runs a startup self-check and

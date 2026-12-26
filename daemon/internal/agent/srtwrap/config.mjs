@@ -138,6 +138,18 @@ function mergeIgnoreViolations(spec) {
   return out;
 }
 
+function buildDeniedResolvedAddresses(localAddresses = defaultLocalAddresses()) {
+  const out = [...DEFAULT_DENIED_RESOLVED_ADDRESSES, ...EXTRA_PRIVATE_LITERAL_RANGES];
+  for (const raw of localAddresses || []) {
+    const clean = stripZone(raw);
+    const fam = isIP(clean);
+    if (!fam) continue;
+    const entry = `${clean}/${fam === 4 ? 32 : 128}`;
+    if (!out.includes(entry)) out.push(entry);
+  }
+  return out;
+}
+
 function buildNetworkConfig(spec) {
   const allowedDomains = [];
   for (const port of spec.allowedLoopbackPorts) {
@@ -150,7 +162,7 @@ function buildNetworkConfig(spec) {
   const network = {
     allowedDomains,
     deniedDomains: [...spec.deniedDomains],
-    deniedResolvedAddresses: [...DEFAULT_DENIED_RESOLVED_ADDRESSES],
+    deniedResolvedAddresses: buildDeniedResolvedAddresses(),
   };
   if (spec.allowUnixSockets.length > 0) network.allowUnixSockets = [...spec.allowUnixSockets];
   if (spec.allowAllUnixSockets) network.allowAllUnixSockets = true;
@@ -222,7 +234,7 @@ function canonicalHost(raw) {
     const parsed = new URL(`http://${h.includes(":") ? `[${h}]` : h}/`).hostname;
     return parsed.startsWith("[") && parsed.endsWith("]") ? parsed.slice(1, -1) : parsed;
   } catch {
-    return h;
+    return "";
   }
 }
 
@@ -257,12 +269,14 @@ function defaultLocalAddresses() {
     return Object.values(networkInterfaces())
       .flat()
       .flatMap((i) => (i && i.address ? [i.address] : []));
-  } catch {
-    return [];
+  } catch (err) {
+    console.error(`srtwrap: failed to enumerate local network interfaces: ${err.message}`);
+    return null;
   }
 }
 
 export function isBlockedDirectHost(host, localAddresses = defaultLocalAddresses()) {
+  if (localAddresses === null) return true;
   const h = canonicalHost(host);
   if (!h) return true;
   if (h === "localhost" || h.endsWith(".localhost")) return true;

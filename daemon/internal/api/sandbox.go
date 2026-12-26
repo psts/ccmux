@@ -142,11 +142,22 @@ func (s *Server) sessionSandboxViolations(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"violations": list})
 }
 
+func openNoSymlink(path string) (*os.File, error) {
+	linfo, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if linfo.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("sandbox violation log must not be a symlink")
+	}
+	return os.Open(path)
+}
+
 func readSandboxViolations(path string) ([]sandboxViolation, error) {
 	if path == "" {
 		return []sandboxViolation{}, nil
 	}
-	f, err := os.Open(path)
+	f, err := openNoSymlink(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return []sandboxViolation{}, nil

@@ -53,12 +53,12 @@ type sandbox struct {
 func newSandbox(mgr *manager.Manager) *sandbox {
 	home, _ := os.UserHomeDir()
 	sb := &sandbox{
-		settings: mgr.Sandbox,
-		home:     home,
-		caches:   walledCachesDir(),
-		host:     &walls.Prober{Self: selfExecutable(), Home: home},
+		home:   home,
+		caches: walledCachesDir(),
+		host:   &walls.Prober{Self: selfExecutable(), Home: home},
 	}
 	if mgr != nil {
+		sb.settings = mgr.Sandbox
 		sb.localURL = mgr.LocalURL
 		sb.llmProxyURL = mgr.LLMProxyURL
 		sb.hooksSock = mgr.HooksSocket
@@ -278,8 +278,12 @@ func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allo
 }
 
 func (s *sandbox) srtLoopbackPorts() []int {
+	// Strict builders/helpers only reach ccmuxd (peers bus, with-keys, mediated
+	// site logins) and ccmux-llm-proxy; direct unauthenticated chrome-pool
+	// access is withheld in Strict mode so a walled builder cannot run code
+	// outside its network namespace via browser_run_code.
 	var ports []int
-	for _, u := range []string{s.localURL, s.llmProxyURL, s.chromePoolURL} {
+	for _, u := range []string{s.localURL, s.llmProxyURL} {
 		if p, ok := walls.LoopbackPort(u); ok {
 			ports = append(ports, p)
 		}
@@ -296,13 +300,15 @@ func (s *sandbox) srtUnixSockets(sess store.RunnerSession, paths runner.Paths) [
 }
 
 func (s *sandbox) srtHiddenChecks(ctlSock string) []string {
+	uid := os.Getuid()
 	return []string{
 		filepath.Join(s.home, ".ssh"),
 		privateDir(),
 		configDir(),
 		filepath.Join(s.home, ".claude", ".credentials.json"),
 		ctlSock,
-		fmt.Sprintf("/run/user/%d/bus", os.Getuid()),
+		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", uid)),
+		fmt.Sprintf("/run/user/%d/bus", uid),
 	}
 }
 

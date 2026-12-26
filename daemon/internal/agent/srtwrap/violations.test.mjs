@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -102,6 +102,28 @@ test("createViolationLogger writes 0600 JSONL, respects ignoreViolations, caps s
     assert.equal(lines[lines.length - 1].target, "127.0.0.1:5408");
     assert.ok(!lines.some((e) => e.target.includes(".claude.json")));
     assert.equal(statSync(logPath).mode & 0o777, 0o600);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createViolationLogger refuses symlinks (O_NOFOLLOW) and trims by maxBytes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-viol-sec-"));
+  try {
+    const target = join(dir, "host-secret.txt");
+    writeFileSync(target, "keep-me\n");
+    const linkPath = join(dir, "violations.jsonl");
+    symlinkSync(target, linkPath);
+    assert.throws(() => createViolationLogger({ logPath: linkPath }), /ELOOP|symlink/i);
+    assert.equal(readFileSync(target, "utf8"), "keep-me\n");
+
+    const cappedPath = join(dir, "capped.jsonl");
+    const logger = createViolationLogger({ logPath: cappedPath, maxLines: 500, maxBytes: 400 });
+    for (let i = 0; i < 12; i++) {
+      logger.record({ line: `deny network-outbound ${"a".repeat(60)}-${i}.example:443 (blocked)`, timestamp: new Date() });
+    }
+    const size = statSync(cappedPath).size;
+    assert.ok(size <= 400, `expected trimmed bytes <= 400, got ${size}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

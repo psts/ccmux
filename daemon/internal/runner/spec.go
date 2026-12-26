@@ -131,16 +131,18 @@ func (p Paths) WalledStateFile(id string) string { return filepath.Join(p.OwnDir
 func (p Paths) SandboxFile(id string) string { return filepath.Join(p.State, id+".sandbox.json") }
 
 // ViolationsFile holds structured JSONL sandbox violation events written by
-// srtwrap for the session.
+// srtwrap on the host. It lives beside SandboxFile in State (hidden by
+// denyRead, never in AllowWrite) so a sandboxed process cannot symlink-swap
+// or tamper with it.
 func (p Paths) ViolationsFile(id string) string {
-	return filepath.Join(p.OwnDir(id), "violations.jsonl")
+	return filepath.Join(p.State, id+".violations.jsonl")
 }
 
 // ControlSocket is srtwrap's host-side control socket for live network policy
-// updates. It must stay host-side only and must NEVER be bind-mounted into
-// bwrap or listed in allowUnixSockets.
+// updates. It lives beside SocketDir in Runtime (hidden by denyRead, never in
+// AllowWrite or allowUnixSockets).
 func (p Paths) ControlSocket(id string) string {
-	return filepath.Join(p.SocketDir(id), "srt-ctl.sock")
+	return filepath.Join(p.Runtime, id+".srt-ctl.sock")
 }
 
 // BriefFile holds a thread member's standing brief (Config.Brief), which its

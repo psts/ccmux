@@ -119,6 +119,7 @@ function checkHiddenPath(p, fs) {
     return isAccessDeniedOrMissing(err) ? null : `hidden path check error on ${p}: ${err.code || err.message}`;
   }
   if (st.isCharacterDevice()) return null;
+  if (st.isSocket()) return `hidden path ${p} is an exposed socket`;
   return st.isDirectory() ? checkHiddenDir(p, fs) : checkHiddenFile(p, fs);
 }
 

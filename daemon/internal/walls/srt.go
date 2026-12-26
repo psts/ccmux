@@ -149,7 +149,7 @@ func uniquePorts(ports []int) []int {
 	seen := make(map[int]bool, len(ports))
 	out := make([]int, 0, len(ports))
 	for _, p := range ports {
-		if p >= 1 && p <= 65535 && !seen[p] {
+		if !seen[p] {
 			seen[p] = true
 			out = append(out, p)
 		}
@@ -308,9 +308,17 @@ func SrtStrictDenyRead(o StrictDenyReadOpts) []string {
 	}
 	runUser := fmt.Sprintf("/run/user/%d", o.UID)
 	out = append(out,
+		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", o.UID)),
+		"/tmp/ccmux-hooks.sock",
 		filepath.Join(runUser, "bus"),
 		filepath.Join(runUser, "systemd", "private"),
 		filepath.Join(runUser, "cc-socks"),
+		filepath.Join(runUser, "openssh_agent"),
+		filepath.Join(runUser, "ssh-agent.socket"),
+		filepath.Join(runUser, "keyring"),
+		filepath.Join(runUser, "gnupg"),
+		filepath.Join(runUser, "docker.sock"),
+		filepath.Join(runUser, "podman"),
 		"/var/run/docker.sock",
 		"/run/docker.sock",
 	)

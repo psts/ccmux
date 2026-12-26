@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -464,8 +465,8 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 			t.Errorf("AllowWrite must never include %s", never)
 		}
 	}
-	if !slices.Equal(spec.AllowedLoopbackPorts, []int{7900, 7901, 8930}) {
-		t.Errorf("AllowedLoopbackPorts = %v, want [7900 7901 8930]", spec.AllowedLoopbackPorts)
+	if !slices.Equal(spec.AllowedLoopbackPorts, []int{7900, 7901}) {
+		t.Errorf("AllowedLoopbackPorts = %v, want [7900 7901] (Strict mode must not bridge direct chrome-pool)", spec.AllowedLoopbackPorts)
 	}
 	if !slices.Contains(spec.AllowUnixSockets, paths.WalledSocket("b1")) || !slices.Contains(spec.AllowUnixSockets, sb.hooksSock) {
 		t.Errorf("AllowUnixSockets = %v", spec.AllowUnixSockets)
@@ -488,6 +489,7 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 		paths.Runtime,
 		sb.jobs,
 		paths.ControlSocket("b1"),
+		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", os.Getuid())),
 	} {
 		if !slices.Contains(spec.DenyRead, hidden) {
 			t.Errorf("DenyRead missing %s: %v", hidden, spec.DenyRead)

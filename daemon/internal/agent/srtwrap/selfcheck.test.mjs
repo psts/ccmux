@@ -61,6 +61,13 @@ test("runSelfCheck fails if roDir is writable or hidden path has content", () =>
     const fileFail = runSelfCheck({ writeDir, hiddenPaths: [exposedFile] });
     assert.equal(fileFail.ok, false);
     assert.match(fileFail.error, /readable \(5 bytes\)/);
+
+    const sockFail = runSelfCheck(
+      { hiddenPaths: ["/run/user/1000/bus"] },
+      { lstatSync: () => ({ isSymbolicLink: () => false, isCharacterDevice: () => false, isSocket: () => true, isDirectory: () => false }) },
+    );
+    assert.equal(sockFail.ok, false);
+    assert.match(sockFail.error, /exposed socket/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

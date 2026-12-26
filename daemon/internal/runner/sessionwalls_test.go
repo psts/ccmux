@@ -468,8 +468,14 @@ func TestSrtSessionWritesSandboxSpecSkipsDropInAndDisablesInnerShellBox(t *testi
 	w.units.set(w.paths.Unit(sess.ID), false)
 	w.reconcile()
 
-	if w.dropIn(sess.ID) != "" {
-		t.Fatalf("srt session must remove leftover systemd drop-in, got:\n%s", w.dropIn(sess.ID))
+	if w.dropIn(sess.ID) != srtTmpDropIn {
+		t.Fatalf("srt session must keep minimal PrivateTmp=yes drop-in, got:\n%s", w.dropIn(sess.ID))
+	}
+	if strings.HasPrefix(w.paths.ViolationsFile(sess.ID), w.paths.OwnDir(sess.ID)) {
+		t.Fatalf("ViolationsFile must live outside sandbox-writable OwnDir: %s", w.paths.ViolationsFile(sess.ID))
+	}
+	if strings.HasPrefix(w.paths.ControlSocket(sess.ID), w.paths.SocketDir(sess.ID)) {
+		t.Fatalf("ControlSocket must live outside sandbox-writable SocketDir: %s", w.paths.ControlSocket(sess.ID))
 	}
 	sbPath := w.paths.SandboxFile(sess.ID)
 	fi, err := os.Stat(sbPath)

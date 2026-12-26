@@ -1,7 +1,8 @@
+import { randomBytes } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
+  fchmodSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -52,30 +53,68 @@ export function shouldIgnoreEvent(event, rawLine, command, ignoreViolations) {
   return false;
 }
 
+const NOFOLLOW = constants.O_NOFOLLOW ?? 0;
+
 function ensurePrivateLogFile(logPath) {
   mkdirSync(dirname(logPath), { recursive: true });
-  const fd = openSync(logPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY, 0o600);
-  closeSync(fd);
-  chmodSync(logPath, 0o600);
+  const fd = openSync(logPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | NOFOLLOW, 0o600);
+  try {
+    fchmodSync(fd, 0o600);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function readExistingStats(logPath) {
   try {
-    const raw = readFileSync(logPath, "utf8");
+    const fd = openSync(logPath, constants.O_RDONLY | NOFOLLOW);
+    let raw;
+    try {
+      raw = readFileSync(fd, "utf8");
+    } finally {
+      closeSync(fd);
+    }
     const lines = raw ? raw.split("\n").filter(Boolean).length : 0;
     return { lines, bytes: Buffer.byteLength(raw, "utf8") };
-  } catch {
+  } catch (err) {
+    if (err && err.code !== "ENOENT") {
+      console.error(`srtwrap: failed to read violation log ${logPath}: ${err.message}`);
+    }
     return { lines: 0, bytes: 0 };
   }
 }
 
-function trimLogFile(logPath, keepLines) {
-  const raw = readFileSync(logPath, "utf8");
-  const kept = raw.split("\n").filter(Boolean).slice(-keepLines);
+function selectKeptLines(lines, keepLines, keepBytes) {
+  const kept = [];
+  let bytes = 0;
+  for (let i = lines.length - 1; i >= 0 && kept.length < keepLines; i--) {
+    const lineBytes = Buffer.byteLength(lines[i], "utf8") + 1;
+    if (kept.length > 0 && bytes + lineBytes > keepBytes) break;
+    kept.push(lines[i]);
+    bytes += lineBytes;
+  }
+  kept.reverse();
+  return kept;
+}
+
+function trimLogFile(logPath, keepLines, keepBytes) {
+  const rfd = openSync(logPath, constants.O_RDONLY | NOFOLLOW);
+  let raw;
+  try {
+    raw = readFileSync(rfd, "utf8");
+  } finally {
+    closeSync(rfd);
+  }
+  const kept = selectKeptLines(raw.split("\n").filter(Boolean), keepLines, keepBytes);
   const body = kept.length > 0 ? kept.join("\n") + "\n" : "";
-  const tmp = `${logPath}.tmp.${process.pid}`;
-  writeFileSync(tmp, body, { mode: 0o600 });
-  chmodSync(tmp, 0o600);
+  const tmp = `${logPath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
+  const wfd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW, 0o600);
+  try {
+    writeFileSync(wfd, body, "utf8");
+    fchmodSync(wfd, 0o600);
+  } finally {
+    closeSync(wfd);
+  }
   renameSync(tmp, logPath);
   return { lines: kept.length, bytes: Buffer.byteLength(body, "utf8") };
 }
@@ -91,6 +130,7 @@ export function createViolationLogger({
   }
   ensurePrivateLogFile(logPath);
   let stats = readExistingStats(logPath);
+  let warnedWriteErr = false;
 
   function record(violation) {
     const event = parseViolationEvent(violation);
@@ -100,7 +140,7 @@ export function createViolationLogger({
     }
     const payload = JSON.stringify(event) + "\n";
     try {
-      const fd = openSync(logPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY, 0o600);
+      const fd = openSync(logPath, constants.O_CREAT | constants.O_APPEND | constants.O_WRONLY | NOFOLLOW, 0o600);
       try {
         writeFileSync(fd, payload, "utf8");
       } finally {
@@ -109,11 +149,14 @@ export function createViolationLogger({
       stats.lines += 1;
       stats.bytes += Buffer.byteLength(payload, "utf8");
       if (stats.lines > maxLines || stats.bytes > maxBytes) {
-        stats = trimLogFile(logPath, Math.max(1, Math.floor(maxLines / 2)));
+        stats = trimLogFile(logPath, Math.max(1, Math.floor(maxLines / 2)), Math.max(1, Math.floor(maxBytes / 2)));
       }
       return true;
-    } catch {
-      // Telemetry is diagnostic only; never fail or gate the sandboxed session.
+    } catch (err) {
+      if (!warnedWriteErr) {
+        warnedWriteErr = true;
+        console.error(`srtwrap: failed to record violation to ${logPath}: ${err.message}`);
+      }
       return false;
     }
   }

@@ -118,11 +118,25 @@ async function main() {
     const { argv, env } = await SandboxManager.wrapWithSandboxArgv(prelude);
     process.exitCode = await spawnSandboxedChild(argv, env);
   } finally {
-    unsubscribeViolations();
-    if (controlServer) await controlServer.close().catch(() => {});
+    try {
+      unsubscribeViolations();
+    } catch (err) {
+      console.error(`srtwrap: violation unsubscribe failed: ${err.message}`);
+    }
+    if (controlServer) {
+      await controlServer.close().catch((err) => {
+        console.error(`srtwrap: control server close failed: ${err.message}`);
+      });
+    }
     if (initialized) {
-      SandboxManager.cleanupAfterCommand();
-      await SandboxManager.reset().catch(() => {});
+      try {
+        SandboxManager.cleanupAfterCommand();
+      } catch (err) {
+        console.error(`srtwrap: cleanupAfterCommand failed: ${err.message}`);
+      }
+      await SandboxManager.reset().catch((err) => {
+        console.error(`srtwrap: SandboxManager.reset failed: ${err.message}`);
+      });
     }
   }
 }

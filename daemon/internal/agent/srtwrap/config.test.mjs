@@ -25,7 +25,9 @@ test("buildRuntimeConfig populates deniedResolvedAddresses, loopback ports, and 
   });
   const cfg = buildRuntimeConfig(spec);
 
-  assert.deepEqual(cfg.network.deniedResolvedAddresses, [...DEFAULT_DENIED_RESOLVED_ADDRESSES]);
+  for (const cidr of [...DEFAULT_DENIED_RESOLVED_ADDRESSES, "0.0.0.0/8", "::/128", "168.63.129.16/32", "192.0.0.192/32"]) {
+    assert.ok(cfg.network.deniedResolvedAddresses.includes(cidr), `missing ${cidr}`);
+  }
   assert.deepEqual(cfg.network.allowedDomains, ["127.0.0.1:7900", "127.0.0.1:7901", "api.github.com"]);
   assert.deepEqual(cfg.network.deniedDomains, ["evil.example"]);
   assert.deepEqual(cfg.network.allowUnixSockets, ["/tmp/some.sock"]);
@@ -89,19 +91,28 @@ test("isBlockedDirectHost blocks loopback, RFC1918, Tailscale, link-local, IPv6 
     "100.64.0.1",
     "100.127.255.254",
     "169.254.169.254",
+    "168.63.129.16",
+    "192.0.0.192",
+    "224.0.0.1",
     "0.0.0.0",
+    "::",
     "::1",
     "[::1]",
     "::ffff:127.0.0.1",
     "[::ffff:7f00:1]",
+    "::127.0.0.1",
+    "2002:7f00:1::1",
+    "64:ff9b::127.0.0.1",
     "fc00::1",
     "fd12:3456::1",
     "fe80::1%eth0",
     "203.0.113.10",
+    "bad host with spaces",
   ];
   for (const h of blocked) {
     assert.equal(isBlockedDirectHost(h, localAddrs), true, `expected ${h} to be blocked`);
   }
+  assert.equal(isBlockedDirectHost("1.1.1.1", null), true, "null localAddresses must fail closed");
   const allowed = ["example.com", "api.anthropic.com", "1.1.1.1", "8.8.8.8", "2606:4700:4700::1111"];
   for (const h of allowed) {
     assert.equal(isBlockedDirectHost(h, localAddrs), false, `expected ${h} to be allowed`);

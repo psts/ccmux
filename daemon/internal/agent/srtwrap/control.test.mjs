@@ -95,3 +95,34 @@ test("startControlServer listens with mode 0600, handles NDJSON commands, and cl
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("applyControlCommand preserves non-cloneable filterRequest/ruleCallbacks and server distinguishes handler errors", async () => {
+  const filterFn = () => true;
+  const cb = { onAllow: () => {} };
+  let cfg = {
+    network: { allowedDomains: [], deniedDomains: [], filterRequest: filterFn, ruleCallbacks: cb },
+    filesystem: { allowWrite: [], denyRead: [], denyWrite: [] },
+  };
+  const state = { getConfig: () => cfg, updateConfig: (next) => { cfg = next; } };
+  const res = applyControlCommand({ action: "allowDomain", domain: "example.com" }, state);
+  assert.equal(res.ok, true);
+  assert.equal(cfg.network.filterRequest, filterFn);
+  assert.equal(cfg.network.ruleCallbacks, cb);
+
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-ctl-err-"));
+  const socketPath = join(dir, "control.sock");
+  const srv = await startControlServer({
+    socketPath,
+    getConfig: () => cfg,
+    updateConfig: () => { throw new Error("zod rejected config"); },
+  });
+  try {
+    const fail = await sendLine(socketPath, JSON.stringify({ action: "allowDomain", domain: "a.example" }));
+    assert.equal(fail.ok, false);
+    assert.match(fail.error, /control command failed: zod rejected config/);
+    assert.doesNotMatch(fail.error, /invalid JSON/);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

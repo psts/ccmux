@@ -123,16 +123,27 @@ function handleSocket(conn, state) {
       const line = buf.slice(0, idx).trim();
       buf = buf.slice(idx + 1);
       if (!line) continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(line);
+      } catch (err) {
+        conn.write(JSON.stringify({ ok: false, error: `invalid JSON: ${err.message}` }) + "\n");
+        continue;
+      }
       let res;
       try {
-        res = applyControlCommand(JSON.parse(line), state);
+        res = applyControlCommand(parsed, state);
       } catch (err) {
-        res = { ok: false, error: `invalid JSON: ${err.message}` };
+        console.error(`srtwrap control: command ${parsed?.action ?? ""} failed: ${err.message}`);
+        res = { ok: false, error: `control command failed: ${err.message}` };
       }
       conn.write(JSON.stringify(res) + "\n");
     }
   });
-  conn.on("error", () => {});
+  conn.on("error", (err) => {
+    if (err && (err.code === "EPIPE" || err.code === "ECONNRESET")) return;
+    console.error(`srtwrap control connection error: ${err?.message || err}`);
+  });
 }
 
 export async function startControlServer({ socketPath, getConfig, updateConfig }) {
@@ -146,10 +157,20 @@ export async function startControlServer({ socketPath, getConfig, updateConfig }
     handleSocket(conn, state);
   });
   await new Promise((resolve, reject) => {
-    server.once("error", reject);
+    const onListenErr = (err) => reject(err);
+    server.once("error", onListenErr);
     server.listen(socketPath, () => {
-      server.off("error", reject);
-      chmodSync(socketPath, 0o600);
+      server.off("error", onListenErr);
+      try {
+        chmodSync(socketPath, 0o600);
+      } catch (err) {
+        server.close(() => rmSync(socketPath, { force: true }));
+        reject(err);
+        return;
+      }
+      server.on("error", (err) => {
+        console.error(`srtwrap control server error on ${socketPath}: ${err.message}`);
+      });
       resolve();
     });
   });
