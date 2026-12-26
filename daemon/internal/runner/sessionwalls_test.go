@@ -543,6 +543,8 @@ func TestExecRefusesSrtSpecWithMissingSandboxFile(t *testing.T) {
 
 func TestSrtCodeChangeRefreshesWalledSessionWithoutSpuriousRefresh(t *testing.T) {
 	r := refreshRig(t)
+	r.sup.paths.UnitDir = t.TempDir()
+	r.paths.UnitDir = r.sup.paths.UnitDir
 	r.sup.cfg.RefreshNightly = false
 	r.sup.cfg.RunnerCode = "rc1"
 	r.sup.cfg.SrtCode = "srt1"
@@ -565,5 +567,73 @@ func TestSrtCodeChangeRefreshesWalledSessionWithoutSpuriousRefresh(t *testing.T)
 	r.reconcile()
 	if r.restarts(sess.ID) != 1 {
 		t.Fatalf("updated SrtCode must trigger refresh: %v", r.units.calls)
+	}
+}
+
+func TestSrtWallRequiresUnitDirAndCleansUpControlSocketAndViolations(t *testing.T) {
+	// 1. wallSrt fails closed when UnitDir is empty.
+	noUnit := newWalledRig(t)
+	noUnit.sup.paths.UnitDir, noUnit.paths.UnitDir = "", ""
+	noUnit.sup.cfg.SrtWrap = func() (string, string, error) { return "/wrap.mjs", "/usr/bin/node", nil }
+	noUnit.sup.cfg.SrtSpec = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		return &walls.SrtSpec{AllowWrite: []string{noUnit.worktree}, AllowPublicInternet: true}, nil
+	}
+	sessNoUnit, err := noUnit.sup.Create(NewSession{Cwd: noUnit.worktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noUnit.units.count("start "+noUnit.paths.Unit(sessNoUnit.ID)) != 0 {
+		t.Fatalf("srt session must not start without UnitDir for PrivateTmp=yes: %v", noUnit.units.calls)
+	}
+	if note := noUnit.note(sessNoUnit.ID); !strings.Contains(note, "no folder for its walls") {
+		t.Fatalf("expected missing UnitDir error in note, got %q", note)
+	}
+
+	// 2. Switching from srt to open removes stale ControlSocket; unwall removes both ControlSocket and ViolationsFile.
+	w := newWalledRig(t)
+	useSrt := true
+	w.plan = func(store.RunnerSession) (*walls.Plan, error) { return nil, nil }
+	w.sup.cfg.SrtWrap = func() (string, string, error) { return "/wrap.mjs", "/usr/bin/node", nil }
+	w.sup.cfg.SrtSpec = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		if !useSrt {
+			return nil, nil
+		}
+		return &walls.SrtSpec{AllowWrite: []string{w.worktree}, AllowPublicInternet: true}, nil
+	}
+	sess, err := w.sup.Create(NewSession{Cwd: w.worktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctlSock := w.paths.ControlSocket(sess.ID)
+	violFile := w.paths.ViolationsFile(sess.ID)
+	if err := os.WriteFile(ctlSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switch from srt back to open: stale control socket must be removed.
+	useSrt = false
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+	if _, err := os.Stat(ctlSock); !os.IsNotExist(err) {
+		t.Fatalf("switching from srt to open must remove stale ControlSocket: %v", err)
+	}
+
+	// Switch back to srt, create ViolationsFile and ControlSocket, then end session: unwall cleans both.
+	useSrt = true
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+	if err := os.WriteFile(ctlSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(violFile, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.sup.SetWanted(sess.ID, store.SessionDone); err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]string{"ControlSocket": ctlSock, "ViolationsFile": violFile} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("unwall must remove %s (%s): %v", name, p, err)
+		}
 	}
 }

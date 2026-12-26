@@ -37,10 +37,15 @@ type Host struct {
 func (h Host) ClaudeSandbox() bool { return h.Bwrap && h.Socat }
 
 // SrtReady reports whether this host can run sessions behind srtwrap.
-func (h Host) SrtReady() bool { return h.Bwrap && h.Socat && h.Srt }
+func (h Host) SrtReady() bool { return h.Walls && h.Bwrap && h.Socat && h.Srt }
 
 func (h Host) srtReason() string {
 	switch {
+	case !h.Walls:
+		if h.WallsWhy != "" {
+			return h.WallsWhy
+		}
+		return "systemd cannot wall a unit"
 	case !h.Bwrap:
 		if h.BwrapWhy != "" {
 			return h.BwrapWhy
@@ -182,7 +187,7 @@ try {
   if (!srt.SandboxManager) throw new Error("SandboxManager export missing");
   await import(pathToFileURL(join(dirname(script), "config.mjs")).href);
 } catch (err) {
-  console.error((err && err.message) || String(err));
+  console.error(String((err && err.message) || err).split("\n")[0]);
   process.exit(1);
 }
 `

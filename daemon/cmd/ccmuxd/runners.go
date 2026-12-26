@@ -50,9 +50,6 @@ type runnerWiring struct {
 	// started before it is restarted at its first idle moment, to pick up
 	// what was installed since (-session-refresh-hour; runner/refresh.go).
 	refreshHour int
-	// chromePoolURL is where chrome-pool listens (-chrome-pool-url), bridged
-	// into srt-walled sessions when set.
-	chromePoolURL string
 }
 
 // wireRunners starts the session-runner supervisor (internal/runner): Claude
@@ -94,7 +91,6 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	units := runner.Systemctl{}
 	sb := newSandbox(w.mgr)
 	sb.host.SrtScript = w.agents.EnsureSrtWrap
-	sb.chromePoolURL = w.chromePoolURL
 	sb.sessions, sb.sockets = paths.State, paths.Runtime
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {
 		log.Printf("session runners off: unit template: %v", err)

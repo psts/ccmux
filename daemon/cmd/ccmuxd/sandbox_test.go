@@ -399,7 +399,6 @@ func testSrtSandbox(t *testing.T, set *walls.Settings, srtOK *bool) *sandbox {
 	sb := testSandbox(t, set, &hostWalls)
 	sb.localURL = "http://127.0.0.1:7900"
 	sb.llmProxyURL = "http://127.0.0.1:7901"
-	sb.chromePoolURL = "http://127.0.0.1:8930"
 	sb.hooksSock = "/run/user/1000/ccmuxd/hooks.sock"
 	sb.jobs = "/state/jobs"
 	sb.host.SrtScript = func() (string, string, error) {

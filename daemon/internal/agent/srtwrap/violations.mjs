@@ -8,6 +8,7 @@ import {
   readFileSync,
   renameSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { dirname } from "node:path";
@@ -97,7 +98,11 @@ function selectKeptLines(lines, keepLines, keepBytes) {
   return kept;
 }
 
-function trimLogFile(logPath, keepLines, keepBytes) {
+export function trimLogFile(logPath, keepLines, keepBytes, ops = {}) {
+  const writeFn = ops.writeFileSync ?? writeFileSync;
+  const fchmodFn = ops.fchmodSync ?? fchmodSync;
+  const renameFn = ops.renameSync ?? renameSync;
+  const unlinkFn = ops.unlinkSync ?? unlinkSync;
   const rfd = openSync(logPath, constants.O_RDONLY | NOFOLLOW);
   let raw;
   try {
@@ -110,12 +115,19 @@ function trimLogFile(logPath, keepLines, keepBytes) {
   const tmp = `${logPath}.tmp.${process.pid}.${randomBytes(4).toString("hex")}`;
   const wfd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | NOFOLLOW, 0o600);
   try {
-    writeFileSync(wfd, body, "utf8");
-    fchmodSync(wfd, 0o600);
-  } finally {
-    closeSync(wfd);
+    try {
+      writeFn(wfd, body, "utf8");
+      fchmodFn(wfd, 0o600);
+    } finally {
+      closeSync(wfd);
+    }
+    renameFn(tmp, logPath);
+  } catch (err) {
+    try {
+      unlinkFn(tmp);
+    } catch {}
+    throw err;
   }
-  renameSync(tmp, logPath);
   return { lines: kept.length, bytes: Buffer.byteLength(body, "utf8") };
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,18 +110,25 @@ func TestTheProbeVerbRefusesAnUnwalledProcess(t *testing.T) {
 	}
 }
 
-func TestHostSrtReadyNeedsBwrapSocatAndSrt(t *testing.T) {
-	if !(Host{Bwrap: true, Socat: true, Srt: true}).SrtReady() {
-		t.Fatal("all three must report ready")
+func TestHostSrtReadyNeedsWallsBwrapSocatAndSrt(t *testing.T) {
+	if !(Host{Walls: true, Bwrap: true, Socat: true, Srt: true}).SrtReady() {
+		t.Fatal("all four must report ready")
 	}
 	for name, h := range map[string]Host{
-		"missing bwrap": {Socat: true, Srt: true},
-		"missing socat": {Bwrap: true, Srt: true},
-		"missing srt":   {Bwrap: true, Socat: true},
+		"missing walls": {Bwrap: true, Socat: true, Srt: true},
+		"missing bwrap": {Walls: true, Socat: true, Srt: true},
+		"missing socat": {Walls: true, Bwrap: true, Srt: true},
+		"missing srt":   {Walls: true, Bwrap: true, Socat: true},
 	} {
 		if h.SrtReady() {
 			t.Errorf("%s must not report ready", name)
 		}
+	}
+	if got := (Host{Walls: false, WallsWhy: "userns disabled", Bwrap: true, Socat: true, Srt: true}).srtReason(); got != "userns disabled" {
+		t.Errorf("srtReason with WallsWhy = %q, want %q", got, "userns disabled")
+	}
+	if got := (Host{Walls: false, Bwrap: true, Socat: true, Srt: true}).srtReason(); got == "" {
+		t.Error("srtReason without WallsWhy must return a non-empty fallback")
 	}
 }
 
@@ -160,7 +168,7 @@ func TestProberChecksSrtScriptAndRetriesAfterCooldown(t *testing.T) {
 	if err := p.SrtReady(); err != nil {
 		// On hosts without bwrap/socat SrtReady still reports their absence,
 		// so assert the cooldown actually re-probed SrtScript and set Srt=true.
-		if p.Last().Bwrap && p.Last().Socat {
+		if p.Last().Walls && p.Last().Bwrap && p.Last().Socat {
 			t.Fatalf("SrtReady must succeed after cooldown recovery: %v", err)
 		}
 	}
@@ -185,5 +193,30 @@ func TestProberWithNilSrtScriptReportsUnconfigured(t *testing.T) {
 	h := p.Probe()
 	if h.Srt || !strings.Contains(h.SrtWhy, "not configured") {
 		t.Fatalf("nil SrtScript: %+v", h)
+	}
+}
+
+func TestSrtProbeReportsFirstLineOfMultiLineNodeError(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("no node")
+	}
+	// A real file in a temp dir without @anthropic-ai/sandbox-runtime triggers
+	// a multi-line MODULE_NOT_FOUND error with a trailing "Require stack:" list.
+	fakeWrap := filepath.Join(t.TempDir(), "wrap.mjs")
+	if err := os.WriteFile(fakeWrap, []byte("// stub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p := &Prober{
+		Self:      "/bin/ccmuxd",
+		Home:      "/home/u",
+		SrtScript: func() (string, string, error) { return fakeWrap, node, nil },
+	}
+	ok, why := p.srt(context.Background())
+	if ok {
+		t.Fatal("probe against dir without sandbox-runtime must fail")
+	}
+	if !strings.Contains(why, "Cannot find module") || strings.Contains(why, "Require stack") {
+		t.Fatalf("probe must report first line of MODULE_NOT_FOUND, got %q", why)
 	}
 }

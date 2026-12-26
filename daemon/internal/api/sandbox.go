@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -142,22 +143,31 @@ func (s *Server) sessionSandboxViolations(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"violations": list})
 }
 
-func openNoSymlink(path string) (*os.File, error) {
-	linfo, err := os.Lstat(path)
+func openNoSymlink(path string) (*os.File, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, err
+		if errors.Is(err, syscall.ELOOP) {
+			return nil, nil, errors.New("sandbox violation log must not be a symlink")
+		}
+		return nil, nil, err
 	}
-	if linfo.Mode()&os.ModeSymlink != 0 {
-		return nil, errors.New("sandbox violation log must not be a symlink")
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, nil, err
 	}
-	return os.Open(path)
+	if !info.Mode().IsRegular() {
+		f.Close()
+		return nil, nil, errors.New("sandbox violation log must be a regular file")
+	}
+	return f, info, nil
 }
 
 func readSandboxViolations(path string) ([]sandboxViolation, error) {
 	if path == "" {
 		return []sandboxViolation{}, nil
 	}
-	f, err := openNoSymlink(path)
+	f, info, err := openNoSymlink(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return []sandboxViolation{}, nil
@@ -166,10 +176,6 @@ func readSandboxViolations(path string) ([]sandboxViolation, error) {
 	}
 	defer f.Close()
 
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
 	dropFirst := false
 	if info.Size() > maxViolationBytes {
 		if _, err := f.Seek(info.Size()-maxViolationBytes, io.SeekStart); err != nil {

@@ -47,7 +47,7 @@ type sandbox struct {
 	// own (walls.ApartCaches / walls.SrtCacheEnv).
 	caches string
 	// Addresses bridged into srt-walled runner sessions.
-	localURL, llmProxyURL, chromePoolURL, hooksSock string
+	localURL, llmProxyURL, hooksSock string
 }
 
 func newSandbox(mgr *manager.Manager) *sandbox {

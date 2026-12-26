@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  buildDeniedResolvedAddresses,
   buildRuntimeConfig,
   createAskCallback,
   DEFAULT_DENIED_RESOLVED_ADDRESSES,
@@ -136,4 +137,19 @@ test("createAskCallback honors allowPublicInternet and blocks private direct hos
   });
   const deniedPublic = await closedAsk({ host: "api.github.com", port: 443 });
   assert.equal(deniedPublic.allow, false);
+});
+
+test("buildDeniedResolvedAddresses fails closed on null and blocks injected local interface IPs", () => {
+  assert.throws(() => buildDeniedResolvedAddresses(null), /local network interfaces/i);
+
+  const list = buildDeniedResolvedAddresses([
+    "203.0.113.42",
+    "203.0.113.42",
+    "2001:db8::9%eth0",
+    "not-an-ip",
+  ]);
+  assert.ok(list.includes("203.0.113.42/32"), `expected IPv4 /32 in ${list}`);
+  assert.ok(list.includes("2001:db8::9/128"), `expected IPv6 /128 in ${list}`);
+  assert.equal(list.filter((e) => e === "203.0.113.42/32").length, 1);
+  assert.ok(!list.some((e) => e.includes("not-an-ip")));
 });

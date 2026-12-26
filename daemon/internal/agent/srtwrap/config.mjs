@@ -138,9 +138,12 @@ function mergeIgnoreViolations(spec) {
   return out;
 }
 
-function buildDeniedResolvedAddresses(localAddresses = defaultLocalAddresses()) {
+export function buildDeniedResolvedAddresses(localAddresses = defaultLocalAddresses()) {
+  if (localAddresses === null) {
+    throw new Error("failed to enumerate local network interfaces; refusing to start sandbox");
+  }
   const out = [...DEFAULT_DENIED_RESOLVED_ADDRESSES, ...EXTRA_PRIVATE_LITERAL_RANGES];
-  for (const raw of localAddresses || []) {
+  for (const raw of localAddresses) {
     const clean = stripZone(raw);
     const fam = isIP(clean);
     if (!fam) continue;

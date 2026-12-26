@@ -1,4 +1,9 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   buildSandboxPrelude,
@@ -73,4 +78,38 @@ test("buildSelfCheckCommand builds flags or returns null when no checks configur
     cmd,
     "'/usr/bin/node' '/opt/selfcheck.mjs' '--write-dir' '/tmp/w' '--ro-dir' '/home/u' '--hidden' '/home/u/.ssh' '--hidden' '/home/u/.config/ccmuxd'",
   );
+});
+
+async function unusedLoopbackPort() {
+  return await new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close((err) => (err ? reject(err) : resolve(port)));
+    });
+  });
+}
+
+test("buildSandboxPrelude fails fast and preserves stderr when socat child exits immediately", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-bridge-"));
+  try {
+    const fakeSocat = join(dir, "fake-socat.sh");
+    writeFileSync(fakeSocat, "#!/bin/sh\necho 'socat: bind failed: permission denied' >&2\nexit 1\n");
+    chmodSync(fakeSocat, 0o755);
+
+    const port = await unusedLoopbackPort();
+    const script = buildSandboxPrelude({
+      ports: [port],
+      targetArgv: ["/bin/sh", "-c", "echo TARGET_RAN"],
+      socatPath: fakeSocat,
+    });
+    const res = spawnSync("/bin/sh", ["-c", script], { encoding: "utf8", timeout: 5000 });
+    assert.equal(res.status, 1);
+    assert.ok(!res.stdout.includes("TARGET_RAN"), `target must not run when bridge fails: ${res.stdout}`);
+    assert.match(res.stderr, /socat: bind failed: permission denied/);
+    assert.match(res.stderr, new RegExp(`loopback bridge failed to listen on port\\(s\\): ${port}`));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

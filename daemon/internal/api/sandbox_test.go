@@ -219,6 +219,42 @@ func TestSessionSandboxViolations_ReadsTailAndCapsEntries(t *testing.T) {
 	}
 }
 
+func TestSessionSandboxViolations_RejectsSymlinkAndNonRegularFiles(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret.jsonl")
+	if err := os.WriteFile(secret, []byte(`{"at":"2026-12-26T10:00:00Z","kind":"network","target":"secret.internal","reason":"blocked"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkPath := filepath.Join(dir, "violations.jsonl")
+	if err := os.Symlink(secret, linkPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSandboxViolations(linkPath); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Fatalf("symlink ViolationsFile must be rejected via O_NOFOLLOW: %v", err)
+	}
+	sLink := sandboxSessionServer(t, linkPath, "")
+	rec := httptest.NewRecorder()
+	sLink.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/sessions/s1/sandbox-violations", nil))
+	if rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "secret.internal") {
+		t.Fatalf("GET symlink ViolationsFile: want 500 without leaking target, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Non-regular file (directory) must also be rejected.
+	dirPath := filepath.Join(dir, "as-dir.jsonl")
+	if err := os.Mkdir(dirPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readSandboxViolations(dirPath); err == nil || !strings.Contains(err.Error(), "regular file") {
+		t.Fatalf("directory ViolationsFile must be rejected: %v", err)
+	}
+	sDir := sandboxSessionServer(t, dirPath, "")
+	rec = httptest.NewRecorder()
+	sDir.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/sessions/s1/sandbox-violations", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("GET directory ViolationsFile: want 500, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
 func startFakeControlSocket(t *testing.T, replyFn func(cmd map[string]string) map[string]any) (string, <-chan map[string]string) {
 	t.Helper()
 	sock := filepath.Join(t.TempDir(), "srt-ctl.sock")

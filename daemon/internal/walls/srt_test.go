@@ -65,8 +65,12 @@ func TestSrtSpecValidateRejectsControlSocketInAllowUnixSockets(t *testing.T) {
 	if err := (SrtSpec{AllowWrite: []string{"relative/path"}}).Validate(); err == nil {
 		t.Fatal("relative allowWrite path must fail")
 	}
-	if err := (SrtSpec{AllowedLoopbackPorts: []int{70000}}).Validate(); err == nil {
-		t.Fatal("out-of-range port must fail")
+	for _, badPort := range []int{-1, 0, 65536, 70000} {
+		s := SrtSpec{AllowedLoopbackPorts: []int{7900, badPort}}
+		s.Normalize()
+		if err := s.Validate(); err == nil {
+			t.Fatalf("Normalize()+Validate() must reject out-of-range port %d", badPort)
+		}
 	}
 }
 
@@ -138,11 +142,21 @@ func TestSrtStrictDenyReadIncludesAllSecretsAndSockets(t *testing.T) {
 		"/home/alice/.config/gh",
 		"/home/alice/.aws",
 		"/home/alice/.claude/.credentials.json",
+		"/tmp/tmux-1000",
+		"/tmp/ccmux-hooks.sock",
 		"/run/user/1000/ccmuxd/private",
 		"/run/user/1000/ccmuxd/clipboard-token",
 		"/run/user/1000/bus",
 		"/run/user/1000/systemd/private",
 		"/run/user/1000/cc-socks",
+		"/run/user/1000/openssh_agent",
+		"/run/user/1000/ssh-agent.socket",
+		"/run/user/1000/keyring",
+		"/run/user/1000/gnupg",
+		"/run/user/1000/docker.sock",
+		"/run/user/1000/podman",
+		"/var/run/docker.sock",
+		"/run/docker.sock",
 		"/home/alice/.local/state/ccmux/sessions",
 		"/run/user/1000/ccmuxd/s",
 		"/home/alice/.local/state/ccmux/jobs",

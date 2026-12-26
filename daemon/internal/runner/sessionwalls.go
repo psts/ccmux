@@ -173,6 +173,9 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 	if err := writeSandboxFile(s.paths.SandboxFile(sess.ID), nil); err != nil {
 		return fmt.Errorf("session runner: old sandbox spec was not removed: %w", err)
 	}
+	if err := os.Remove(s.paths.ControlSocket(sess.ID)); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("session runner: old sandbox control socket was not removed: %w", err)
+	}
 	text, err := s.wallText(sess, sp)
 	if err != nil {
 		return err
@@ -208,7 +211,7 @@ func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 	// Isolate /tmp via a minimal PrivateTmp=yes drop-in while leaving all
 	// other filesystem and network walls to srtwrap (caps stay in the unit
 	// template).
-	return s.setDropIn(sess.ID, srtTmpDropIn, false)
+	return s.setDropIn(sess.ID, srtTmpDropIn, true)
 }
 
 func (s *Supervisor) ensureWalledDirs(sessionID string) error {

@@ -17,9 +17,9 @@ shows what this host allows with the command that fixes what it lacks.
   helpers, both Claude and Antigravity), the supervisor writes a `0600` JSON
   spec (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs
   the bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`,
-  built on `@anthropic-ai/sandbox-runtime`) instead of writing a systemd
-  filesystem drop-in (removing any leftover drop-in while keeping caps in the
-  unit template).
+  built on `@anthropic-ai/sandbox-runtime`) instead of a legacy systemd
+  filesystem drop-in (replacing any legacy drop-in with a minimal
+  `PrivateTmp=yes` drop-in while keeping caps in the unit template).
   - **Filesystem & secrets:** `allowWrite`/`denyWrite` restrict writes to the
     session's worktree, per-session state/cache folders, and `/tmp`, while
     `denyRead` hides host secrets (`~/.ssh`, `~/.config/ccmuxd`,
@@ -34,8 +34,9 @@ shows what this host allows with the command that fixes what it lacks.
     `fe80::/10`).
   - **Loopback bridge:** Inside the sandbox, `srtwrap` runs `socat` forwarders
     only for explicit host loopback ports (`LocalURL` on `7900` for the peers
-    bus and `with-keys`, `LLMProxyURL` on `7901` for `ccmux-llm-proxy`, and
-    `chrome-pool` when configured). Unbridged host loopback ports stay blocked.
+    bus, `with-keys`, and mediated site logins, and `LLMProxyURL` on `7901` for
+    `ccmux-llm-proxy`; direct unauthenticated `chrome-pool` is not bridged in
+    Strict mode). Unbridged host loopback ports stay blocked.
   - **Host-side control socket:** `srtwrap` listens on
     `<runtime>/<id>.srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
     `0600`) on the host side only (in `Runtime`, outside writable `SocketDir`,
