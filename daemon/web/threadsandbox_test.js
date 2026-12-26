@@ -74,3 +74,77 @@ test("staleSessions, staleBarText, and showOpenBadge follow global and session s
   assert.equal(SB.showOpenBadge(true, null, sessions, { id: "ws2" }), false);
   assert.equal(SB.showOpenBadge(true, null, sessions, { id: "ws-ag", agent: "radar" }), false);
 });
+
+test("detectWriteBlocks finds EROFS/EACCES outside repo and ignores noise", () => {
+  const turns = [
+    {
+      info: { id: "t1", time: { created: 1700000000000 } },
+      parts: [
+        // Inside repo -> ignored
+        { type: "tool", tool: "Bash", state: { status: "error", error: "open '/repo/app/file.txt': Read-only file system" } },
+        // ~/.claude.json noise -> ignored
+        { type: "tool", tool: "Bash", state: { status: "error", error: "EROFS: read-only file system, open '/home/u/.claude.json.tmp.123'" } },
+        // Outside repo -> detected with parent folder as target
+        { type: "tool", tool: "Bash", state: { status: "error", error: "mkdir: cannot create directory '/opt/data/builds/out': Read-only file system" } },
+        // Tool input fallback when error omits path
+        { type: "tool", tool: "Write", state: { status: "error", input: { file_path: "/var/cache/app/item.json" }, error: "EACCES: permission denied" } },
+        // Home top-level child keeps itself rather than suggesting /home/u
+        { type: "tool", tool: "Bash", state: { status: "error", output: "EROFS: read-only file system, mkdir '/home/u/.cargo'" } },
+      ],
+    },
+  ];
+  const got = SB.detectWriteBlocks(turns, { roots: ["/repo/app"] });
+  assert.equal(got.length, 3);
+  assert.deepEqual(
+    got.map((x) => ({ kind: x.kind, target: x.target, path: x.path })),
+    [
+      { kind: "write", target: "/opt/data/builds", path: "/opt/data/builds/out" },
+      { kind: "write", target: "/var/cache/app", path: "/var/cache/app/item.json" },
+      { kind: "write", target: "/home/u/.cargo", path: "/home/u/.cargo" },
+    ],
+  );
+  assert.match(got[0].reason, /Read-only file system/);
+  assert.match(got[1].reason, /EACCES/);
+});
+
+test("classifyViolation, mergeViolations, and allowPayload handle host, port, and write blocks", () => {
+  const net = [
+    { at: "2026-12-26T10:00:01Z", kind: "network", target: "api.internal.test:8443", reason: "blocked by proxy" },
+    { at: "2026-12-26T10:00:02Z", kind: "network", target: "127.0.0.1:5432", reason: "loopback blocked" },
+    { at: "2026-12-26T10:00:03Z", kind: "network", target: "GET https://example.org/data", reason: "http blocked" },
+    // Duplicate target -> deduped keeping latest
+    { at: "2026-12-26T10:00:04Z", kind: "network", target: "127.0.0.1:5432", reason: "still blocked" },
+  ];
+  const writes = [
+    { at: "2026-12-26T10:00:05Z", kind: "write", target: "/opt/cache", path: "/opt/cache/a.bin", reason: "Read-only file system" },
+  ];
+  const merged = SB.mergeViolations(net, writes, new Set(["host:example.org"]));
+  assert.deepEqual(
+    merged.map((m) => [m.blockType, m.target]),
+    [
+      ["write", "/opt/cache"],
+      ["port", "127.0.0.1:5432"],
+      ["host", "api.internal.test:8443"],
+    ],
+  );
+  assert.equal(merged[1].reason, "still blocked");
+
+  // Button payloads
+  assert.deepEqual(SB.allowPayload(merged[2], { persist: false }), { host: "api.internal.test:8443" });
+  assert.deepEqual(SB.allowPayload(merged[2], { persist: true }), { host: "api.internal.test:8443", persist: true });
+  assert.deepEqual(SB.allowPayload(SB.classifyViolation({ kind: "network", target: "example.com" }), { persist: false }), { domain: "example.com" });
+  assert.deepEqual(SB.allowPayload(SB.classifyViolation({ kind: "network", target: "example.com" }), { persist: true }), { domain: "example.com", persist: true });
+  assert.deepEqual(SB.allowPayload(merged[1]), { port: 5432, persist: true });
+  assert.deepEqual(SB.allowPayload(merged[0]), { folder: "/opt/cache" });
+
+  // Session eligibility helpers
+  assert.equal(SB.shouldPollViolations({ state: "running", sandboxMode: "standard" }), true);
+  assert.equal(SB.shouldPollViolations({ state: "running", sandboxMode: "strict" }), true);
+  assert.equal(SB.shouldPollViolations({ state: "running", sandboxMode: "off" }), false);
+  assert.equal(SB.shouldPollViolations({ state: "done", sandboxMode: "standard" }), false);
+
+  assert.equal(SB.canPersistForSession({ kind: "lead", workspaceId: "ws1" }), true);
+  assert.equal(SB.canPersistForSession({ kind: "agent", workspaceId: "ws-ag" }), false);
+  assert.equal(SB.canPersistForSession({ kind: "", role: "builder", workspaceId: "ws1" }), false);
+  assert.equal(SB.canPersistForSession({ kind: "lead", workspaceId: "" }), false);
+});

@@ -5,14 +5,18 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
+	"ccmux.dev/ccmuxd/internal/model"
+	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/walls"
 )
 
@@ -216,9 +220,36 @@ func parseViolationLines(data []byte, dropFirst bool) []sandboxViolation {
 	return out
 }
 
+type sandboxAllowRequest struct {
+	Host    string `json:"host"`
+	Domain  string `json:"domain"`
+	Port    *int   `json:"port"`
+	Folder  string `json:"folder"`
+	Persist bool   `json:"persist"`
+}
+
+func countAllowTargets(in sandboxAllowRequest) int {
+	n := 0
+	if strings.TrimSpace(in.Host) != "" {
+		n++
+	}
+	if strings.TrimSpace(in.Domain) != "" {
+		n++
+	}
+	if in.Port != nil {
+		n++
+	}
+	if strings.TrimSpace(in.Folder) != "" {
+		n++
+	}
+	return n
+}
+
 // sessionSandboxAllow: POST /v1/sessions/{id}/sandbox-allow sends a live
-// allowHost or allowDomain command over the session's host-side srt-ctl.sock.
-// Gated by the daemon API token (human-only; never open to pane tokens).
+// allowHost or allowDomain command over the session's host-side srt-ctl.sock,
+// and optionally persists host/domain, local port, or extra writable folder
+// to the session's per-repo sandbox policy. Gated by the daemon API token
+// (human-only; never open to pane tokens).
 func (s *Server) sessionSandboxAllow(w http.ResponseWriter, r *http.Request) {
 	if !s.runnersReady(w) {
 		return
@@ -228,17 +259,77 @@ func (s *Server) sessionSandboxAllow(w http.ResponseWriter, r *http.Request) {
 		writeRunnerError(w, orNoRunner(err))
 		return
 	}
-	var in struct {
-		Host   string `json:"host"`
-		Domain string `json:"domain"`
-	}
+	var in sandboxAllowRequest
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	cmd, err := parseSandboxAllowCmd(in.Host, in.Domain)
+	if countAllowTargets(in) != 1 {
+		writeError(w, http.StatusBadRequest, "provide exactly one of host, domain, port, or folder")
+		return
+	}
+	if strings.TrimSpace(in.Folder) != "" {
+		s.allowSandboxFolder(w, sess, in.Folder)
+		return
+	}
+	if in.Port != nil {
+		s.allowSandboxPort(w, sess, *in.Port, in.Persist)
+		return
+	}
+	s.allowSandboxHost(w, sess, in.Host, in.Domain, in.Persist)
+}
+
+func (s *Server) allowSandboxFolder(w http.ResponseWriter, sess *store.RunnerSession, rawFolder string) {
+	folder := strings.TrimSpace(rawFolder)
+	if !s.persistRepoSandboxChange(w, sess, func(p *walls.RepoPolicy) {
+		p.ExtraWrite = append(p.ExtraWrite, folder)
+	}) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"allowed":         filepath.Clean(folder),
+		"persisted":       true,
+		"restartRequired": true,
+	})
+}
+
+func (s *Server) allowSandboxPort(w http.ResponseWriter, sess *store.RunnerSession, port int, persist bool) {
+	if port < 1 || port > 65535 {
+		writeError(w, http.StatusBadRequest, "port must be between 1 and 65535")
+		return
+	}
+	if !persist {
+		writeError(w, http.StatusBadRequest, "local port allow requires persist: true and a session restart")
+		return
+	}
+	if !s.persistRepoSandboxChange(w, sess, func(p *walls.RepoPolicy) {
+		p.AllowedPorts = append(p.AllowedPorts, port)
+	}) {
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":              true,
+		"allowed":         fmt.Sprintf("127.0.0.1:%d", port),
+		"port":            port,
+		"persisted":       true,
+		"restartRequired": true,
+	})
+}
+
+func (s *Server) allowSandboxHost(w http.ResponseWriter, sess *store.RunnerSession, host, domain string, persist bool) {
+	cmd, target, err := parseSandboxAllowCmd(host, domain)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	var ws *model.Workspace
+	var key string
+	if persist {
+		var ok bool
+		ws, key, ok = s.sessionRepoSandboxTarget(w, sess)
+		if !ok {
+			return
+		}
 	}
 	allowed, err := sendSandboxControl(s.runners.ControlSocket(sess.ID), cmd)
 	if err != nil {
@@ -249,30 +340,39 @@ func (s *Server) sessionSandboxAllow(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
+	if persist {
+		if !s.saveRepoSandboxMutation(w, ws, key, func(p *walls.RepoPolicy) {
+			p.AllowedHosts = append(p.AllowedHosts, target)
+		}) {
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "allowed": allowed, "persisted": true})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "allowed": allowed})
 }
 
-func parseSandboxAllowCmd(host, domain string) (map[string]string, error) {
+func parseSandboxAllowCmd(host, domain string) (map[string]string, string, error) {
 	host = strings.TrimSpace(host)
 	domain = strings.TrimSpace(domain)
 	if host != "" && domain != "" {
-		return nil, errors.New("provide either host or domain, not both")
+		return nil, "", errors.New("provide either host or domain, not both")
 	}
 	if host != "" {
 		target, ok := walls.ValidHostTarget(host)
 		if !ok {
-			return nil, errors.New("invalid host")
+			return nil, "", errors.New("invalid host")
 		}
-		return map[string]string{"action": "allowHost", "host": target}, nil
+		return map[string]string{"action": "allowHost", "host": target}, target, nil
 	}
 	if domain != "" {
 		target, ok := walls.ValidHostTarget(domain)
 		if !ok {
-			return nil, errors.New("invalid domain")
+			return nil, "", errors.New("invalid domain")
 		}
-		return map[string]string{"action": "allowDomain", "domain": target}, nil
+		return map[string]string{"action": "allowDomain", "domain": target}, target, nil
 	}
-	return nil, errors.New("host or domain is required")
+	return nil, "", errors.New("host or domain is required")
 }
 
 func dialSandboxControl(sockPath string) (net.Conn, error) {

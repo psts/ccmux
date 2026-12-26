@@ -161,6 +161,74 @@ func (s *Server) notifyAllSandboxChanged() {
 	}
 }
 
+func rejectSessionRepoPersist(sess *store.RunnerSession) string {
+	if sess.Kind == store.SessionAgent {
+		return "role agents do not use per-repo sandbox settings"
+	}
+	if sess.Role != "" {
+		return "task builders and thread helpers always run strict and cannot persist to repo sandbox settings"
+	}
+	if sess.WorkspaceID == "" {
+		return "session has no workspace for per-repo sandbox settings"
+	}
+	return ""
+}
+
+func (s *Server) sessionRepoSandboxTarget(w http.ResponseWriter, sess *store.RunnerSession) (*model.Workspace, string, bool) {
+	if s.repoSandbox == nil {
+		writeError(w, http.StatusServiceUnavailable, "per-repo sandbox settings are not wired on this daemon")
+		return nil, "", false
+	}
+	if reason := rejectSessionRepoPersist(sess); reason != "" {
+		writeError(w, http.StatusBadRequest, reason)
+		return nil, "", false
+	}
+	var ws *model.Workspace
+	if s.mgr != nil {
+		ws = s.mgr.Workspace(sess.WorkspaceID)
+	}
+	if ws == nil || ws.Agent != "" {
+		writeError(w, http.StatusBadRequest, "session workspace does not support per-repo sandbox settings")
+		return nil, "", false
+	}
+	if s.todoKeys == nil {
+		s.todoKeys = &todos.Keys{}
+	}
+	key, err := s.todoKeys.Of(ws.RepoPath)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return nil, "", false
+	}
+	return ws, key, true
+}
+
+func (s *Server) saveRepoSandboxMutation(w http.ResponseWriter, ws *model.Workspace, key string, mutate func(*walls.RepoPolicy)) bool {
+	policy, _, err := s.repoSandbox.RepoSandbox(key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	mutate(&policy)
+	if err := s.repoSandbox.SetRepoSandbox(key, policy); err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, walls.ErrBadSettings) {
+			status = http.StatusBadRequest
+		}
+		writeError(w, status, err.Error())
+		return false
+	}
+	s.notifyRepoSandboxChanged(ws.ID, key)
+	return true
+}
+
+func (s *Server) persistRepoSandboxChange(w http.ResponseWriter, sess *store.RunnerSession, mutate func(*walls.RepoPolicy)) bool {
+	ws, key, ok := s.sessionRepoSandboxTarget(w, sess)
+	if !ok {
+		return false
+	}
+	return s.saveRepoSandboxMutation(w, ws, key, mutate)
+}
+
 // sandboxSessionMeta is optionally implemented by sandboxService to compute
 // the target sandbox mode and policy signature for a runner session.
 type sandboxSessionMeta interface {

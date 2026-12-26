@@ -142,6 +142,203 @@
     );
   }
 
+  const WRITE_ERR_RE = /read-only file system|\bEROFS\b|\bEACCES\b/i;
+  const NOISE_PATH_RE = /(?:^|\/)\.claude\.json(?:\.[^/]*)?$|(?:^|\/)\.claude(?:\/|$)|^\/(?:dev|proc|sys)(?:\/|$)/;
+
+  function cleanAbsPath(raw) {
+    let p = String(raw || "").trim();
+    if (!p.startsWith("/")) return "";
+    p = p.replace(/\/+$/, "") || "/";
+    return p;
+  }
+
+  function isNoisePath(p) {
+    const clean = cleanAbsPath(p);
+    return !clean || clean === "/" || NOISE_PATH_RE.test(clean);
+  }
+
+  function insideRoots(p, roots) {
+    const clean = cleanAbsPath(p);
+    if (!clean) return false;
+    for (const r of roots || []) {
+      const cr = cleanAbsPath(r);
+      if (cr && (clean === cr || clean.startsWith(cr + "/"))) return true;
+    }
+    return false;
+  }
+
+  function folderTargetOf(p) {
+    const clean = cleanAbsPath(p);
+    if (!clean || clean === "/") return "";
+    const idx = clean.lastIndexOf("/");
+    const parent = idx > 0 ? clean.slice(0, idx) : "/";
+    if (parent === "/" || /^\/(?:home|Users)(?:\/[^/]+)?$/.test(parent)) return clean;
+    return parent;
+  }
+
+  function writeReasonOf(text) {
+    if (/read-only file system/i.test(text)) return "Read-only file system";
+    if (/\bEROFS\b/.test(text)) return "EROFS (read-only file system)";
+    if (/\bEACCES\b/.test(text)) return "EACCES (permission denied)";
+    return "Write blocked by sandbox";
+  }
+
+  function findPathInLine(line) {
+    for (const re of [/'(\/[^'\r\n]+)'/, /"(\/[^"\r\n]+)"/, /(?:^|[\s(:])(\/[^\s'":;,)\]}]+)/]) {
+      const m = re.exec(line);
+      if (m && m[1]) return cleanAbsPath(m[1]);
+    }
+    return "";
+  }
+
+  function extractWritePath(text, part) {
+    for (const line of String(text || "").split("\n")) {
+      if (!WRITE_ERR_RE.test(line)) continue;
+      const found = findPathInLine(line);
+      if (found) return found;
+    }
+    const input = part && part.state && part.state.input;
+    const raw = input && (input.file_path || input.Path || input.TargetFile || input.AbsolutePath);
+    return raw && String(raw).startsWith("/") ? cleanAbsPath(raw) : "";
+  }
+
+  // detectWriteBlocks scans recent tool-result outputs in turns (or a flat
+  // parts array) for Read-only file system / EROFS / EACCES errors on paths
+  // outside opts.roots, ignoring known noise like ~/.claude.json.
+  function detectWriteBlocks(items, opts) {
+    const roots = (opts && opts.roots) || [];
+    const list = Array.isArray(items) ? items : [];
+    const out = [];
+    const slice = list.length > 40 ? list.slice(-40) : list;
+    for (const entry of slice) {
+      const parts = entry && Array.isArray(entry.parts) ? entry.parts : [entry];
+      const at = (entry && entry.info && entry.info.time && entry.info.time.created)
+        ? new Date(entry.info.time.created).toISOString() : "";
+      for (const part of parts) {
+        if (!part || part.type !== "tool" || !part.state) continue;
+        const text = [part.state.error, part.state.output].filter(Boolean).join("\n");
+        if (!text || !WRITE_ERR_RE.test(text)) continue;
+        const fullPath = extractWritePath(text, part);
+        if (!fullPath || isNoisePath(fullPath) || insideRoots(fullPath, roots)) continue;
+        const target = folderTargetOf(fullPath);
+        if (!target || isNoisePath(target)) continue;
+        out.push({ kind: "write", blockType: "write", target, path: fullPath, reason: writeReasonOf(text), at });
+      }
+    }
+    return out;
+  }
+
+  function parseNetworkTarget(raw) {
+    let s = String(raw || "").trim();
+    const httpMatch = /^[A-Z]+\s+https?:\/\/([^/\s]+)/i.exec(s);
+    if (httpMatch) s = httpMatch[1];
+    s = s.toLowerCase();
+    if (s.startsWith("[")) {
+      const close = s.indexOf("]");
+      if (close > 1) {
+        const host = s.slice(1, close);
+        const rest = s.slice(close + 1);
+        const port = rest.startsWith(":") ? Number(rest.slice(1)) : 0;
+        return { host, port: Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 0, target: s };
+      }
+    }
+    const colon = s.lastIndexOf(":");
+    if (colon > 0 && s.indexOf(":") === colon) {
+      const port = Number(s.slice(colon + 1));
+      if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+        return { host: s.slice(0, colon), port, target: s };
+      }
+    }
+    return { host: s, port: 0, target: s };
+  }
+
+  function isLoopbackHost(host) {
+    return host === "localhost" || host === "::1" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  }
+
+  function classifyViolation(v) {
+    if (!v || !v.target) return null;
+    if (v.kind === "write") {
+      const target = cleanAbsPath(v.target) || String(v.target).trim();
+      return {
+        at: v.at || "",
+        kind: "write",
+        blockType: "write",
+        target,
+        path: v.path || target,
+        reason: v.reason || "Read-only file system",
+        sessionId: v.sessionId || "",
+      };
+    }
+    const parsed = parseNetworkTarget(v.target);
+    if (!parsed.target) return null;
+    if (isLoopbackHost(parsed.host) && parsed.port > 0) {
+      const hostLabel = parsed.host === "::1" ? "[::1]" : parsed.host;
+      return {
+        at: v.at || "",
+        kind: "network",
+        blockType: "port",
+        target: `${hostLabel}:${parsed.port}`,
+        port: parsed.port,
+        reason: v.reason || "loopback port blocked",
+        sessionId: v.sessionId || "",
+      };
+    }
+    return {
+      at: v.at || "",
+      kind: "network",
+      blockType: "host",
+      target: parsed.target,
+      host: parsed.target,
+      domain: parsed.host,
+      port: parsed.port,
+      reason: v.reason || "blocked by proxy",
+      sessionId: v.sessionId || "",
+    };
+  }
+
+  function violationKey(item) {
+    if (!item) return "";
+    return `${item.blockType || item.kind}:${item.target}`;
+  }
+
+  // mergeViolations combines network violations and detected write blocks,
+  // dedupes by (blockType, target), filters ignored keys, and orders newest first.
+  function mergeViolations(netViolations, writeBlocks, ignored) {
+    const skip = ignored instanceof Set ? ignored : new Set(ignored || []);
+    const byKey = new Map();
+    for (const raw of [...(netViolations || []), ...(writeBlocks || [])]) {
+      const item = classifyViolation(raw);
+      if (!item) continue;
+      const key = violationKey(item);
+      if (skip.has(key)) continue;
+      byKey.delete(key);
+      byKey.set(key, item);
+    }
+    return [...byKey.values()].reverse();
+  }
+
+  // allowPayload builds the POST /v1/sessions/{id}/sandbox-allow body for a
+  // classified violation item.
+  function allowPayload(item, opts) {
+    if (!item) return null;
+    const persist = !!(opts && opts.persist);
+    if (item.blockType === "write") return { folder: item.target };
+    if (item.blockType === "port") return { port: item.port, persist: true };
+    const isIP = /^(\d{1,3}\.){3}\d{1,3}$/.test(item.domain || "") || (item.target || "").startsWith("[");
+    const body = item.port > 0 || isIP ? { host: item.target } : { domain: item.domain || item.target };
+    if (persist) body.persist = true;
+    return body;
+  }
+
+  function shouldPollViolations(sess) {
+    return !!(sess && sess.state !== "done" && (sess.sandboxMode === "standard" || sess.sandboxMode === "strict"));
+  }
+
+  function canPersistForSession(sess) {
+    return !!(sess && sess.kind !== "agent" && !sess.role && sess.workspaceId);
+  }
+
   const api = {
     MODES,
     menuLabel,
@@ -155,6 +352,13 @@
     staleBarText,
     restartConfirm,
     showOpenBadge,
+    detectWriteBlocks,
+    classifyViolation,
+    violationKey,
+    mergeViolations,
+    allowPayload,
+    shouldPollViolations,
+    canPersistForSession,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (root) root.ccmuxThreadSandbox = api;

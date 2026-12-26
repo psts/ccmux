@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/manager"
+	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/tmux"
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -360,5 +361,144 @@ func TestSessionSandboxAllow_LiveSocketValidationAndErrors(t *testing.T) {
 	sBadSock.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/s1/sandbox-allow", strings.NewReader(`{"domain":"example.com"}`)))
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("stale socket: want 502, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSessionSandboxAllow_PersistHostPortFolderAndGuards(t *testing.T) {
+	repo := t.TempDir()
+	s, sup, st := sessionsServer(t, repo)
+	sock, gotCh := startFakeControlSocket(t, func(cmd map[string]string) map[string]any {
+		if cmd["action"] == "allowHost" {
+			return map[string]any{"ok": true, "allowed": cmd["host"]}
+		}
+		return map[string]any{"ok": true, "allowed": cmd["domain"]}
+	})
+	sup.controlSocket = sock
+	s.SetRunners(sup, st)
+	s.SetRepoSandbox(st)
+	s.SetSandbox(&fakeSandbox{host: walls.Host{Walls: true, Srt: true, Bwrap: true, Socat: true}})
+
+	// Seed regular lead session, role agent session, no-workspace session, and strict builder session.
+	agentWS := &model.Workspace{ID: "ws-agent", Name: "radar", RepoPath: filepath.Join(t.TempDir(), "radar"), Agent: "radar", Status: "running"}
+	if err := st.SaveWorkspace(agentWS); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []store.RunnerSession{
+		{ID: "lead1", WorkspaceID: "ws-app", Kind: store.SessionLead, Cwd: repo, Wanted: store.SessionRunning},
+		{ID: "agent1", WorkspaceID: "ws-agent", Kind: store.SessionAgent, Cwd: agentWS.RepoPath, Wanted: store.SessionRunning},
+		{ID: "nows1", WorkspaceID: "", Kind: store.SessionLead, Cwd: repo, Wanted: store.SessionRunning},
+		{ID: "builder1", WorkspaceID: "ws-app", Kind: "", Role: "builder", Cwd: repo, Wanted: store.SessionRunning},
+	} {
+		if err := st.AddRunnerSession(row); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Live + persist host/domain
+	rec := repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"domain":"api.internal.test","persist":true}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("persist domain: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if cmd := <-gotCh; cmd["action"] != "allowDomain" || cmd["domain"] != "api.internal.test" {
+		t.Fatalf("unexpected control cmd: %+v", cmd)
+	}
+	var hostResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &hostResp); err != nil || hostResp["persisted"] != true {
+		t.Fatalf("expected persisted=true, got %s", rec.Body.String())
+	}
+
+	// 2. Persist local port
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"port":5432,"persist":true}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("persist port: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var portResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &portResp); err != nil || portResp["persisted"] != true || portResp["restartRequired"] != true {
+		t.Fatalf("expected persisted & restartRequired, got %s", rec.Body.String())
+	}
+	// Bad ports & non-persist port rejected
+	for name, body := range map[string]string{
+		"port zero":       `{"port":0,"persist":true}`,
+		"port high":       `{"port":70000,"persist":true}`,
+		"port no persist": `{"port":5432}`,
+		"mixed targets":   `{"port":5432,"host":"example.com","persist":true}`,
+	} {
+		rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", body, nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Persist safe folder
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"folder":"/opt/shared-cache"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allow folder: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var folderResp map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &folderResp); err != nil || folderResp["persisted"] != true || folderResp["restartRequired"] != true {
+		t.Fatalf("expected persisted & restartRequired, got %s", rec.Body.String())
+	}
+
+	// Forbidden folders rejected
+	home, _ := os.UserHomeDir()
+	for _, badFolder := range []string{
+		"/",
+		"relative/dir",
+		filepath.Join(home, ".ssh"),
+		filepath.Join(home, ".config", "ccmuxd"),
+		filepath.Join(home, ".config", "ccmux"),
+		filepath.Join(home, "go"),
+		filepath.Join(home, ".claude"),
+		filepath.Join(home, ".claude.json"),
+	} {
+		body, _ := json.Marshal(map[string]any{"folder": badFolder})
+		rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", string(body), nil)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("forbidden folder %q: want 400, got %d %s", badFolder, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify saved RepoPolicy contains all three persisted items.
+	rec = repoSandboxReq(t, s, "GET", "/v1/workspaces/ws-app/sandbox", "", nil)
+	var view repoSandboxView
+	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Policy.AllowedHosts) != 1 || view.Policy.AllowedHosts[0] != "api.internal.test" ||
+		len(view.Policy.AllowedPorts) != 1 || view.Policy.AllowedPorts[0] != 5432 ||
+		len(view.Policy.ExtraWrite) != 1 || view.Policy.ExtraWrite[0] != "/opt/shared-cache" {
+		t.Fatalf("unexpected persisted policy: %+v", view.Policy)
+	}
+
+	// 4. Guards: role agent, no-workspace session, and strict builder cannot persist or allow folders.
+	for _, sid := range []string{"agent1", "nows1", "builder1"} {
+		for _, body := range []string{
+			`{"domain":"example.com","persist":true}`,
+			`{"port":5432,"persist":true}`,
+			`{"folder":"/opt/other"}`,
+		} {
+			rec = repoSandboxReq(t, s, "POST", "/v1/sessions/"+sid+"/sandbox-allow", body, nil)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%s %s: want 400, got %d %s", sid, body, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// 5. API token gate: local caller without daemon API token is refused.
+	s.SetAPIToken("daemon-secret-token")
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"folder":"/opt/a"}`, nil)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("without token: want 401, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"folder":"/opt/a"}`, map[string]string{"Authorization": "Bearer pane-token"})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("with wrong token: want 401, got %d %s", rec.Code, rec.Body.String())
+	}
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"folder":"/opt/a"}`, map[string]string{"Authorization": "Bearer daemon-secret-token"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("with daemon token: want 200, got %d %s", rec.Code, rec.Body.String())
 	}
 }

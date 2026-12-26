@@ -4266,3 +4266,91 @@ test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves 
   assert.equal(p.$("sandbox-bar").classList.contains("hidden"), true);
   assert.equal(p.$("sandbox-badge").classList.contains("hidden"), true);
 });
+
+test("in-chat Blocked by sandbox card and dialog Recent blocks support live allow, persist, folder allow, and ignore", async () => {
+  const sbLead = { ...lead, sandboxMode: "standard", sandboxStale: false };
+  const allows = [];
+  const restarted = [];
+  const confirms = [];
+  let violations = [
+    { at: "2026-12-26T10:00:01Z", kind: "network", target: "api.example.com:8443", reason: "blocked by proxy" },
+    { at: "2026-12-26T10:00:02Z", kind: "network", target: "127.0.0.1:5432", reason: "loopback blocked" },
+    { at: "2026-12-26T10:00:03Z", kind: "network", target: "metrics.internal", reason: "blocked by proxy" },
+  ];
+  let policy = { mode: "standard", denyRepoEnv: false, extraWrite: [], allowedPorts: [], allowedHosts: [] };
+  const p = await boot({
+    search: "?s=lead1",
+    sessions: [sbLead],
+    confirm: (q) => { confirms.push(q); return true; },
+    routes: [
+      [/^GET \/v1\/sessions$/, () => ({ sessions: [sbLead], sandboxGlobalOn: true })],
+      [/^GET \/v1\/sessions\/lead1\/sandbox-violations$/, () => ({ violations })],
+      [/^POST \/v1\/sessions\/lead1\/sandbox-allow$/, (body) => {
+        allows.push(body);
+        if (body.folder) {
+          policy = { ...policy, extraWrite: [...policy.extraWrite, body.folder] };
+          return { ok: true, allowed: body.folder, persisted: true, restartRequired: true };
+        }
+        if (body.port) {
+          policy = { ...policy, allowedPorts: [...policy.allowedPorts, body.port] };
+          return { ok: true, allowed: `127.0.0.1:${body.port}`, port: body.port, persisted: true, restartRequired: true };
+        }
+        if (body.persist) {
+          policy = { ...policy, allowedHosts: [...policy.allowedHosts, body.host || body.domain] };
+        }
+        return { ok: true, allowed: body.host || body.domain, persisted: !!body.persist };
+      }],
+      [/^POST \/v1\/sessions\/lead1\/restart$/, () => { restarted.push("lead1"); return {}; }],
+      [/^GET \/v1\/workspaces\/ws1\/sandbox$/, () => ({ policy, defaults: { mode: "standard", denyRepoEnv: false, extraWrite: [], allowedPorts: [], allowedHosts: [] }, globalOn: true, hostReady: true })],
+      [/^PUT \/v1\/workspaces\/ws1\/sandbox$/, (body) => { policy = body; return { policy, defaults: { mode: "standard", denyRepoEnv: false, extraWrite: [], allowedPorts: [], allowedHosts: [] }, globalOn: true, hostReady: true }; }],
+      ...capRoutes({}),
+    ],
+  });
+
+  // Deliver a snapshot with a write-block tool error outside the repo.
+  await p.frame(snapshot({
+    messages: [{
+      info: { id: "m1", role: "assistant", time: { created: 1700000000000 } },
+      parts: [{ type: "tool", id: "p1", tool: "Bash", state: { status: "error", error: "open '/opt/data/out.txt': Read-only file system" } }],
+    }],
+  }));
+
+  // In-chat card renders all 4 blocks (1 write + 3 network).
+  const box = p.$("sandbox-blocks");
+  assert.ok(box.querySelector(".sb-card"), "Blocked by sandbox card rendered");
+  assert.equal(box.querySelectorAll(".sb-block-row").length, 4);
+
+  // Click [Allow once] on api.example.com:8443.
+  const findRow = (root, target) => root.querySelectorAll(".sb-block-row").find((r) => r.textContent.includes(target));
+  const clickBtn = (row, label) => row.querySelectorAll("button").find((b) => b.textContent === label).click();
+
+  clickBtn(findRow(box, "api.example.com:8443"), "Allow once");
+  await p.settle();
+  assert.deepEqual(allows[0], { host: "api.example.com:8443" });
+  assert.equal(findRow(box, "api.example.com:8443"), undefined, "allowed row clears from card");
+
+  // Click [Allow for this repo & restart] on 127.0.0.1:5432.
+  clickBtn(findRow(box, "127.0.0.1:5432"), "Allow for this repo & restart");
+  await p.settle();
+  assert.deepEqual(allows[1], { port: 5432, persist: true });
+  assert.deepEqual(restarted, ["lead1"]);
+
+  // Click [Allow folder for this repo & restart] on /opt/data.
+  clickBtn(findRow(box, "/opt/data"), "Allow folder for this repo & restart");
+  await p.settle();
+  assert.deepEqual(allows[2], { folder: "/opt/data" });
+  assert.equal(restarted.length, 2);
+
+  // Open the repo Sandbox dialog -> Recent blocks shows remaining metrics.internal.
+  const repoBtn = p.$("tree").querySelectorAll("button").find((b) => b.textContent.includes("app"));
+  repoBtn.oncontextmenu({ preventDefault() {}, clientX: 10, clientY: 10 });
+  await p.settle();
+  p.$("caps-menu").querySelectorAll("button").find((b) => b.textContent.startsWith("Sandbox:")).click();
+  await p.settle();
+  const sheet = p.$("sandbox-sheet");
+  const dlgRow = findRow(sheet, "metrics.internal");
+  assert.ok(dlgRow, "Recent blocks section in dialog shows remaining block");
+  clickBtn(dlgRow, "Ignore");
+  await p.settle();
+  assert.equal(findRow(sheet, "metrics.internal"), undefined, "Ignore dismisses block from dialog and card");
+});

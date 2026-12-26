@@ -985,3 +985,26 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .sb-add-btn { flex: none; }
 .sb-stale { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 8px; background: var(--soft); border: 1px solid var(--line3); font-size: 12.5px; }
 .sb-saved { margin: 0; font-size: 12.5px; color: var(--green-d); }
+
+/* In-chat "Blocked by sandbox" card and dialog "Recent blocks" list.
+   Neutral/warm tones only: no blue in dark theme, subtle border, high readability. */
+.sb-card { border: 1px solid var(--line3); background: var(--card); border-radius: 12px; padding: 12px 14px; display: flex; flex-direction: column; gap: 10px; }
+.sb-card-head { display: flex; align-items: center; gap: 8px; }
+.sb-card-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: var(--amber); }
+.sb-card-count { font-size: 11.5px; color: var(--muted); }
+.sb-blocks-list { display: flex; flex-direction: column; gap: 8px; }
+.sb-block-row { display: flex; flex-direction: column; gap: 6px; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--line2); background: var(--soft); }
+.sb-block-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; }
+.sb-block-kind { font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 999px; background: var(--amber-bg); border: 1px solid var(--amber-line); color: var(--amber); white-space: nowrap; }
+.sb-block-target { font-size: 13px; font-weight: 500; color: var(--fg); overflow-wrap: anywhere; }
+.sb-block-reason { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.sb-block-path { font-size: 11.5px; color: var(--muted); overflow-wrap: anywhere; }
+.sb-block-sess { font-size: 11.5px; color: var(--muted); }
+.sb-block-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sb-block-btn { height: 30px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--line3); background: var(--card); color: var(--fg); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+.sb-block-btn:hover { border-color: var(--amber); }
+.sb-block-btn.strong { border-color: var(--amber-line); background: var(--amber-bg); color: var(--amber); }
+.sb-block-btn.subtle { color: var(--muted); }
+.sb-block-btn:disabled { opacity: .55; cursor: default; }
+.sb-block-note { font-size: 12px; color: var(--green-d); }
+.sb-block-err { font-size: 12px; color: var(--red); }

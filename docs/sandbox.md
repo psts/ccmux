@@ -63,14 +63,42 @@ shows what this host allows with the command that fixes what it lacks.
       session's `violations.jsonl` (capped to the last 100 entries / 64 KB;
       returns `{"violations":[]}` if no file exists yet, 404 on unknown
       session).
-    - `POST /v1/sessions/{id}/sandbox-allow` accepts `{"host":"example.com:8443"}`
-      or `{"domain":"example.com"}`, validates it, and forwards it over
-      `<id>.srt-ctl.sock` with a 3s timeout (returns 200 `{"ok":true,"allowed":...}`,
-      400 on invalid input, 404 on unknown session, 409 if not running behind
-      `srt`, 502 on socket error; live allows apply to proxy-routed traffic,
-      while new direct loopback TCP bridges apply on next restart).
+    - `POST /v1/sessions/{id}/sandbox-allow` accepts one target:
+      - `{"host":"example.com:8443"}` or `{"domain":"example.com"}` with
+        optional `"persist":true`: validates the target, forwards it live over
+        `<id>.srt-ctl.sock` (3s timeout), and when `persist` is true also
+        appends it to the session's repo `RepoPolicy.AllowedHosts` (rejecting
+        `persist` with 400 on role agents, strict task builders/helpers, or
+        sessions without a workspace).
+      - `{"port":5432,"persist":true}`: validates port `1..65535`, appends it
+        to the repo's `RepoPolicy.AllowedPorts`, and returns
+        `{"ok":true,"allowed":"127.0.0.1:5432","port":5432,"persisted":true,"restartRequired":true}`.
+      - `{"folder":"/opt/cache"}`: validates the absolute path against
+        `RepoPolicy.Validate()` (rejecting `/`, `~/.ssh`, `~/.config/ccmuxd`,
+        `~/.config/ccmux`, `~/go`, `~/.claude`, `~/.claude.json`, `~/.aws`, and
+        `/tmp`), appends it to the repo's `RepoPolicy.ExtraWrite`, and returns
+        `{"ok":true,"allowed":"/opt/cache","persisted":true,"restartRequired":true}`.
+      Returns 400 on invalid input, 404 on unknown session, 409 if not running
+      behind `srt` (for live host/domain calls), 502 on socket error.
     - Both routes stay behind `api/localgate.go` (human-only API token; never
       open to a pane token alone).
+  - **In-chat violation cards and Recent blocks (`threadsandbox.js`, `threadsandboxctl.js`, task #379):**
+    - When viewing an active sandboxed session (`sandboxMode` is `standard` or
+      `strict`), the thread page polls `GET /v1/sessions/{id}/sandbox-violations`
+      and merges proxy/network blocks with file-write blocks detected from
+      recent tool-result errors (`Read-only file system` / `EROFS` / `EACCES`
+      on paths outside the repo/worktree, ignoring noise like `~/.claude.json`),
+      deduped per `(blockType, target)` and excluding locally ignored items.
+    - Renders a compact `Blocked by sandbox` card in the chat stream with
+      1-click actions: `[Allow once]` / `[Allow for this repo]` for network
+      hosts, `[Allow for this repo & restart]` for loopback ports, and
+      `[Allow folder for this repo & restart]` / `[Turn sandbox off for this
+      repo]` for file write blocks, plus `[Ignore]`. Strict builders/helpers
+      only show `[Allow once]` and `[Ignore]` so repo Standard settings are
+      never widened by accident.
+    - The repo `Sandbox…` dialog includes a `Recent blocks` section showing
+      recent violations across the repo's active sandboxed sessions with the
+      same unblock actions.
   - **Startup self-check & readiness:** `srtwrap` runs a startup self-check and
     exits with status 97 (`walls.ExitRefused`) if isolation did not take hold.
     Inner `shellBox` is automatically skipped when `srt` wraps a session.

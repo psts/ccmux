@@ -30,7 +30,7 @@
 
   // The conversation stays at its newest words until the reader scrolls up
   // (threadfollow.js).
-  const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards"), $("key-asks"), $("login-asks")] });
+  const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards"), $("key-asks"), $("login-asks"), $("sandbox-blocks")] });
 
   // The Settings window is the one the lens has (settingsmodal.js and the
   // tab files threads.html loads); it owns the Settings button. This page
@@ -91,6 +91,8 @@
   });
   const Sandbox = window.ccmuxThreadSandboxCtl.create({
     call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q),
+    redraw: () => { if (S.listed) schedule(); },
+    activeStream: () => ({ sessionId: S.sel.kind === "session" && !Past.turns() ? S.sel.id : "", turns: S.stream.turns, roots: roots() }),
     openSettings: () => Settings.open("sandbox"),
     onGlobal: (on) => { S.sandboxGlobalOn = !!on; drawAll(); },
     overlay: () => $("sandbox-overlay"), sheet: () => $("sandbox-sheet"),
@@ -485,6 +487,9 @@
       return;
     }
     if (out.all) afterSnapshot();
+    if (frame && frame.t === "event" && frame.data && frame.data.type === "session.idle") {
+      Sandbox.refreshViolations(session());
+    }
     rememberCommands();
     schedule();
   }
@@ -958,7 +963,8 @@
     for (const [key, rec] of S.drawn) if (!seen.has(key)) { rec.el.remove(); S.drawn.delete(key); }
     drawCards(ctx, past ? [] : S.stream.cards);
     const shownIn = S.sel.kind === "session" && !past ? S.sel.id : "";
-    const asks = KeyAsks.draw($("key-asks"), shownIn) + LoginAsks.draw($("login-asks"), shownIn);
+    const sbBlocks = Sandbox.drawBlocks($("sandbox-blocks"), shownIn ? session() : null, shownIn ? S.stream.turns : [], shownIn ? roots() : []);
+    const asks = KeyAsks.draw($("key-asks"), shownIn) + LoginAsks.draw($("login-asks"), shownIn) + sbBlocks;
     const picked = S.sel.kind !== "none";
     show("empty", !said.length && !S.stream.cards.length && !asks);
     $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
