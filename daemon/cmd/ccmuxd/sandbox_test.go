@@ -17,10 +17,13 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/jobs"
+	"ccmux.dev/ccmuxd/internal/manager"
+	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/runner"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/threads"
+	"ccmux.dev/ccmuxd/internal/tmux"
 	"ccmux.dev/ccmuxd/internal/walls"
 	"ccmux.dev/ccmuxd/internal/wtsweep"
 )
@@ -421,15 +424,23 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 	repo, worktree := gitRepo(t, t.TempDir())
 	paths := runner.Paths{State: "/state/sessions", Runtime: "/run/ccmuxd/s"}
 
-	// Repo sessions, co-workers, and role agents run open in Phase 1.
+	// Role agents still run open in Phase 2.
+	if spec, err := sb.sessionSrtSpec(store.RunnerSession{ID: "s3", Cwd: repo, Kind: store.SessionAgent}, paths); spec != nil || err != nil {
+		t.Errorf("agent session s3 got spec=%+v err=%v", spec, err)
+	}
+	// Regular repo sessions and co-workers default to Standard mode when global Sandbox is on.
 	for _, sess := range []store.RunnerSession{
 		{ID: "s0", Cwd: repo},
 		{ID: "s1", Cwd: repo, Kind: store.SessionLead},
 		{ID: "s2", Cwd: repo, Kind: store.SessionCoworker},
-		{ID: "s3", Cwd: repo, Kind: store.SessionAgent},
 	} {
-		if spec, err := sb.sessionSrtSpec(sess, paths); spec != nil || err != nil {
-			t.Errorf("open session %s got spec=%+v err=%v", sess.ID, spec, err)
+		spec, err := sb.sessionSrtSpec(sess, paths)
+		if err != nil || spec == nil {
+			t.Errorf("standard session %s got spec=%+v err=%v", sess.ID, spec, err)
+			continue
+		}
+		if !slices.Contains(spec.AllowWrite, repo) || !slices.Contains(spec.DenyWrite, filepath.Join(repo, ".git", "hooks")) {
+			t.Errorf("standard session %s paths unexpected: allow=%v deny=%v", sess.ID, spec.AllowWrite, spec.DenyWrite)
 		}
 	}
 
@@ -527,6 +538,171 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 	sb.host.Probe()
 	if _, err := sb.sessionSrtSpec(builder, paths); err == nil || !strings.Contains(err.Error(), "cannot run srt") {
 		t.Fatalf("unready host must fail closed: %v", err)
+	}
+}
+
+func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
+	set, srtOK := on(), true
+	set.ExtraWrite = []string{"/opt/global"}
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+	root := t.TempDir()
+	repo, worktree := gitRepo(t, root)
+	if err := os.WriteFile(filepath.Join(repo, ".env"), []byte("SECRET=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".env.local"), []byte("LOCAL=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(root, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	mgr := manager.New(context.Background(), &tmux.Server{Socket: "unused"}, st)
+	if err := st.SaveWorkspace(&model.Workspace{ID: "ws-repo", Name: "app", RepoPath: repo, Status: model.StatusCold}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveWorkspace(&model.Workspace{ID: "ws-agent", Name: "radar", RepoPath: filepath.Join(root, "radar"), Agent: "radar", Status: model.StatusCold}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateWindow("win-1", "ChartLabs"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetWindowMember("ws-repo", "win-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetWindowMember("ws-agent", "win-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+	agents := agent.NewStore(filepath.Join(root, "agents"))
+	sb.mgr = mgr
+	sb.agents = agents
+	sb.chromePoolURL = "http://127.0.0.1:9222"
+	sb.repoSandbox = st.RepoSandbox
+
+	paths := runner.Paths{State: "/state/sessions", Runtime: "/run/ccmuxd/s"}
+	cw := store.RunnerSession{ID: "cw1", WorkspaceID: "ws-repo", Kind: store.SessionCoworker, Repo: repo, Cwd: repo}
+	expectedShared := filepath.Join(agents.SharedDir("win-1", "ChartLabs"), filepath.Base(repo))
+
+	// 1. Standard mode with repo extras, ports, hosts, chrome-pool, and default readable .env.
+	pol := walls.RepoPolicy{
+		Mode:         walls.RepoModeStandard,
+		ExtraWrite:   []string{"/opt/repo-extra"},
+		AllowedPorts: []int{5432, 3000},
+		AllowedHosts: []string{"db.internal:5432"},
+		DenyRepoEnv:  false,
+	}
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	spec, err := sb.sessionSrtSpec(cw, paths)
+	if err != nil || spec == nil {
+		t.Fatalf("standard coworker spec: %+v %v", spec, err)
+	}
+	for _, want := range []string{repo, filepath.Join(repo, ".git"), filepath.Join(repo, ".ccmux", "docs"), expectedShared, "/opt/repo-extra", "/opt/global"} {
+		if !slices.Contains(spec.AllowWrite, want) {
+			t.Errorf("standard AllowWrite missing %s: %v", want, spec.AllowWrite)
+		}
+	}
+	for _, wantDeny := range []string{filepath.Join(repo, ".git", "hooks"), filepath.Join(repo, ".git", "config")} {
+		if !slices.Contains(spec.DenyWrite, wantDeny) {
+			t.Errorf("standard DenyWrite missing %s: %v", wantDeny, spec.DenyWrite)
+		}
+	}
+	if slices.Contains(spec.DenyRead, filepath.Join(repo, ".env")) {
+		t.Errorf("default DenyRepoEnv=false must leave .env readable: %v", spec.DenyRead)
+	}
+	if !slices.Contains(spec.DenyRead, filepath.Join(sb.home, ".ssh")) || !slices.Contains(spec.DenyRead, privateDir()) {
+		t.Errorf("standard DenyRead must still hide host secrets: %v", spec.DenyRead)
+	}
+	if !slices.Equal(spec.AllowedLoopbackPorts, []int{3000, 5432, 7900, 7901, 9222}) {
+		t.Errorf("standard AllowedLoopbackPorts = %v, want [3000 5432 7900 7901 9222]", spec.AllowedLoopbackPorts)
+	}
+	if !slices.Equal(spec.AllowedHosts, []string{"db.internal:5432"}) {
+		t.Errorf("standard AllowedHosts = %v, want [db.internal:5432]", spec.AllowedHosts)
+	}
+	mode1, sig1, globalOn1, err := sb.SessionSandboxMeta(cw)
+	if err != nil || mode1 != "standard" || sig1 == "" || !globalOn1 {
+		t.Fatalf("meta standard: mode=%q sig=%q globalOn=%v err=%v", mode1, sig1, globalOn1, err)
+	}
+
+	// 2. DenyRepoEnv=true adds .env and .env.local to DenyRead and changes signature.
+	pol.DenyRepoEnv = true
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	specEnv, err := sb.sessionSrtSpec(cw, paths)
+	if err != nil || specEnv == nil {
+		t.Fatalf("standard DenyRepoEnv spec: %+v %v", specEnv, err)
+	}
+	if !slices.Contains(specEnv.DenyRead, filepath.Join(repo, ".env")) || !slices.Contains(specEnv.DenyRead, filepath.Join(repo, ".env.local")) {
+		t.Errorf("DenyRepoEnv=true must hide .env and .env.local: %v", specEnv.DenyRead)
+	}
+	_, sigEnv, _, _ := sb.SessionSandboxMeta(cw)
+	if sigEnv == sig1 {
+		t.Fatalf("toggling DenyRepoEnv must change sandbox signature: %q", sigEnv)
+	}
+
+	// 3. Strict mode for repo session: repo read-only, Strict ports only.
+	pol.Mode = walls.RepoModeStrict
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	strictSpec, err := sb.sessionSrtSpec(cw, paths)
+	if err != nil || strictSpec == nil {
+		t.Fatalf("strict repo session spec: %+v %v", strictSpec, err)
+	}
+	if slices.Contains(strictSpec.AllowWrite, repo) || slices.Contains(strictSpec.AllowWrite, "/opt/repo-extra") {
+		t.Errorf("strict repo session must keep repo read-only and ignore repo extraWrite: %v", strictSpec.AllowWrite)
+	}
+	if !slices.Equal(strictSpec.AllowedLoopbackPorts, []int{7900, 7901}) {
+		t.Errorf("strict repo session ports = %v, want [7900 7901]", strictSpec.AllowedLoopbackPorts)
+	}
+	if len(strictSpec.AllowedHosts) != 0 {
+		t.Errorf("strict repo session must not inherit repo AllowedHosts: %v", strictSpec.AllowedHosts)
+	}
+
+	// 4. Off mode for repo session returns nil, nil; task builders remain Strict!
+	pol.Mode = walls.RepoModeOff
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	if offSpec, err := sb.sessionSrtSpec(cw, paths); offSpec != nil || err != nil {
+		t.Fatalf("repo mode=off must return nil, nil: %+v %v", offSpec, err)
+	}
+	modeOff, sigOff, _, _ := sb.SessionSandboxMeta(cw)
+	if modeOff != "off" || sigOff == sigEnv {
+		t.Fatalf("meta off: mode=%q sig=%q", modeOff, sigOff)
+	}
+	builder := store.RunnerSession{ID: "b1", WorkspaceID: "ws-repo", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
+	builderSpec, err := sb.sessionSrtSpec(builder, paths)
+	if err != nil || builderSpec == nil {
+		t.Fatalf("builder must remain Strict even when repo mode=off: %+v %v", builderSpec, err)
+	}
+	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) {
+		t.Errorf("builder ports must stay Strict: %v", builderSpec.AllowedLoopbackPorts)
+	}
+
+	// 5. Workspace with Agent != "" returns nil, nil even if Kind is empty.
+	agentWsSess := store.RunnerSession{ID: "ag1", WorkspaceID: "ws-agent", Cwd: filepath.Join(root, "radar")}
+	if agSpec, err := sb.sessionSrtSpec(agentWsSess, paths); agSpec != nil || err != nil {
+		t.Fatalf("agent workspace session must stay open: %+v %v", agSpec, err)
+	}
+
+	// 6. Unreadable repo sandbox store fails closed while global sandbox is on.
+	sb.repoSandbox = func(string) (walls.RepoPolicy, bool, error) {
+		return walls.RepoPolicy{}, false, errors.New("sqlite busy")
+	}
+	if _, err := sb.sessionSrtSpec(cw, paths); err == nil || !strings.Contains(err.Error(), "sqlite busy") {
+		t.Fatalf("unreadable repo policy must fail closed: %v", err)
 	}
 }
 

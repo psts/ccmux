@@ -37,6 +37,7 @@ type runnerSupervisor interface {
 	MediaDir(sessionID string) string
 	ViolationsFile(sessionID string) string
 	ControlSocket(sessionID string) string
+	SandboxApplied(sessionID string) (mode, sig string, ok bool)
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
 	SetSDK(sessionID, sdk, model string) error
@@ -91,6 +92,8 @@ type sessionView struct {
 	State        string               `json:"state"`
 	Loadout      *agent.LoadoutRecord `json:"loadout,omitempty"`
 	LoadoutStale bool                 `json:"loadoutStale,omitempty"`
+	SandboxMode  string               `json:"sandboxMode,omitempty"`
+	SandboxStale bool                 `json:"sandboxStale,omitempty"`
 }
 
 // stateUnknown is a session's state when it could not be read.
@@ -104,7 +107,16 @@ func (s *Server) viewOf(sess store.RunnerSession) sessionView {
 // list of sessions.
 func (s *Server) viewWith(snap *loadout.Snapshot, sess store.RunnerSession) sessionView {
 	rec, stale := loadoutOf(snap, sess)
-	return sessionView{RunnerSession: sess, State: s.stateOf(sess.ID), Loadout: rec, LoadoutStale: stale}
+	state := s.stateOf(sess.ID)
+	sbMode, sbStale := s.sessionSandboxView(sess, state)
+	return sessionView{
+		RunnerSession: sess,
+		State:         state,
+		Loadout:       rec,
+		LoadoutStale:  stale,
+		SandboxMode:   sbMode,
+		SandboxStale:  sbStale,
+	}
 }
 
 // stateOf is where a session is now: running, asleep or done, or unknown
@@ -177,7 +189,13 @@ func (s *Server) listRunnerSessions(w http.ResponseWriter, r *http.Request) {
 	for _, sess := range list {
 		views = append(views, s.viewWith(snap, sess))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": views})
+	resp := map[string]any{"sessions": views}
+	if s.sandbox != nil && s.mgr != nil {
+		if set, err := s.mgr.Sandbox(); err == nil {
+			resp["sandboxGlobalOn"] = set.On
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // createRunnerSession: POST /v1/sessions {cwd, name?, model?, workspaceId?,

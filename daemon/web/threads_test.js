@@ -1047,7 +1047,7 @@ test("a right-click on a repo opens its menu, and Skills and plugins its panel; 
   p.$("tree").querySelector(".row").oncontextmenu({ preventDefault: () => { prevented = true; }, clientX: 40, clientY: 80 });
   assert.equal(prevented, true, "the browser's own menu stays shut");
   assert.equal(p.$("caps-menu").classList.contains("hidden"), false);
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Keys…", "Hostnames…", "Move to group›", "No group (Other)", "New group…"], "a repo in the only group can leave it or make a new one");
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "Move to group›", "No group (Other)", "New group…"], "a repo in the only group can leave it or make a new one");
   p.$("caps-menu").querySelector(".ctx-item").click();
   await p.settle();
   assert.equal(p.$("caps-menu").classList.contains("hidden"), true);
@@ -1857,7 +1857,7 @@ test("a repo moves to another group from its menu, after the person says yes, an
   const p = await boot({ ...twoGroups(), confirm: (q) => { asked.push(q); return answer; },
     routes: [[/^PUT \/v1\/workspaces\/ws1\/group$/, (body) => { moved.push(body); return {}; }]] });
   const box = menuOf(p, "app");
-  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Keys…", "Hostnames…", "Move to group›", "dasha", "No group (Other)", "New group…"]);
+  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "Move to group›", "dasha", "No group (Other)", "New group…"]);
   const sub = box.querySelector(".ctx-sub");
   assert.ok(sub.classList.contains("hidden"), "its groups wait behind the arrow");
   itemNamed(box, "Move to group›").click();
@@ -2715,7 +2715,7 @@ test("Hostnames opens from a repo's menu with what listens, maps a port, saves t
     [/^PUT \/v1\/workspaces\/ws1\/hostnames$/, (body) => { saved.push(body); return {}; }],
   ] });
   const box = menuOf(p, "app");
-  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent).slice(0, 5), ["Skills and plugins…", "Nightly memory: …", "Keys…", "Hostnames…", "● app : 3000"], "a saved name opens from the menu");
+  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent).slice(0, 6), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "● app : 3000"], "a saved name opens from the menu");
   itemNamed(box, "● app : 3000").click();
   assert.deepEqual(p.book.opened.at(-1), ["https://app.example.invalid", "_blank"]);
   menuOf(p, "app");
@@ -4172,4 +4172,97 @@ test("Dashboard To-dos card surfaces load errors, Other-group Tasks card is not 
   await p.settle();
   assert.equal(prevented, true);
   assert.ok(p.$("page").classList.contains("todo-mode"), "Enter on card opens To-dos");
+});
+
+test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves changes, and shows Open badge and Restart bar", async () => {
+  const saved = [];
+  const restarted = [];
+  const confirms = [];
+  let failGet = false;
+  let globalOn = false;
+  let policy = { mode: "standard", denyRepoEnv: false, extraWrite: ["/opt/a"], allowedPorts: [5432], allowedHosts: ["db.internal:5432"] };
+  const liveLead = { ...lead, sandboxMode: "off", sandboxStale: true };
+  let currentSessions = [liveLead];
+  const p = await boot({
+    sessions: currentSessions,
+    search: "?s=lead1",
+    confirm: (q) => { confirms.push(q); return true; },
+    routes: [
+      [/^GET \/v1\/sessions$/, () => ({ sessions: currentSessions, sandboxGlobalOn: globalOn })],
+      [/^GET \/v1\/workspaces\/ws1\/memory-tidy$/, () => ({ on: true, running: true, last: null })],
+      [/^GET \/v1\/workspaces\/ws1\/sandbox$/, () => (failGet ? { fail: 500, error: "db error" } : { policy, defaults: { mode: "standard", denyRepoEnv: false, extraWrite: [], allowedPorts: [], allowedHosts: [] }, globalOn, hostReady: true })],
+      [/^PUT \/v1\/workspaces\/ws1\/sandbox$/, (body) => { saved.push(body); policy = body; return { policy, defaults: { mode: "standard", denyRepoEnv: false, extraWrite: [], allowedPorts: [], allowedHosts: [] }, globalOn, hostReady: true }; }],
+      [/^POST \/v1\/sessions\/lead1\/restart$/, () => { restarted.push("lead1"); currentSessions = [{ ...liveLead, sandboxMode: "strict", sandboxStale: false }]; return {}; }],
+    ],
+  });
+
+  // Global sandbox off -> no Open (unsandboxed) badge; stale bar still shows for stale session.
+  assert.equal(p.$("sandbox-badge").classList.contains("hidden"), true);
+  assert.equal(p.$("sandbox-bar").classList.contains("hidden"), false);
+  assert.match(p.$("sandbox-bar-text").textContent, /Sandbox changed/);
+
+  // Open right-click menu -> shows fetched "Sandbox: standard".
+  const openMenu = async () => { p.$("tree").querySelector(".row").oncontextmenu({ preventDefault() {}, clientX: 40, clientY: 80 }); await p.settle(); };
+  await openMenu();
+  const sbMenu = () => p.$("caps-menu").querySelectorAll(".ctx-item")[2];
+  assert.equal(sbMenu().textContent, "Sandbox: standard");
+
+  // Failed read shows "Sandbox: unknown" (never guesses).
+  failGet = true;
+  await openMenu();
+  assert.equal(sbMenu().textContent, "Sandbox: unknown");
+  failGet = false;
+
+  // Clicking opens the Sandbox dialog; global-off note is visible with Open Settings button.
+  await openMenu();
+  sbMenu().click();
+  await p.settle();
+  assert.equal(p.$("sandbox-overlay").classList.contains("hidden"), false);
+  const sheet = p.$("sandbox-sheet");
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "app · sandbox");
+  assert.match(sheet.textContent, /Global Sandbox is off/);
+
+  // Switch to Strict, toggle Hide repo .env files, add a folder/port/host, and Save.
+  const radios = sheet.querySelectorAll(".sb-radio");
+  radios[1].checked = true;
+  radios[1].onchange();
+  const cb = sheet.querySelector(".sb-cb");
+  cb.checked = true;
+  cb.onchange();
+  const inputs = sheet.querySelectorAll(".sb-input");
+  const addBtns = sheet.querySelectorAll(".sb-add-btn");
+  inputs[0].value = "/opt/b"; inputs[0].oninput(); addBtns[0].click();
+  inputs[1].value = "3000"; inputs[1].oninput(); addBtns[1].click();
+  inputs[2].value = "api.example.com"; inputs[2].oninput(); addBtns[2].click();
+  const saveBtn = sheet.querySelectorAll("button").find((b) => b.textContent === "Save");
+  saveBtn.click();
+  await p.settle();
+  assert.equal(saved.length, 1);
+  assert.deepEqual(saved[0], {
+    mode: "strict",
+    denyRepoEnv: true,
+    extraWrite: ["/opt/a", "/opt/b"],
+    allowedPorts: [5432, 3000],
+    allowedHosts: ["db.internal:5432", "api.example.com"],
+  });
+
+  // Escape closes dialog.
+  p.doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  assert.equal(p.$("sandbox-overlay").classList.contains("hidden"), true);
+
+  // When global Sandbox is on and session runs with sandboxMode="off", Open badge appears.
+  globalOn = true;
+  await openMenu();
+  sbMenu().click();
+  await p.settle();
+  assert.equal(p.$("sandbox-badge").classList.contains("hidden"), false);
+  assert.equal(p.$("sandbox-badge").textContent, "Open (unsandboxed)");
+
+  // Clicking Restart on the top bar confirms, restarts, and clears the stale bar and Open badge.
+  p.$("sandbox-restart").click();
+  await p.settle();
+  assert.equal(confirms.length, 1);
+  assert.deepEqual(restarted, ["lead1"]);
+  assert.equal(p.$("sandbox-bar").classList.contains("hidden"), true);
+  assert.equal(p.$("sandbox-badge").classList.contains("hidden"), true);
 });

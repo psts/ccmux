@@ -151,21 +151,33 @@
     const withMemory = isRepo && !target.agent;
     const top = kind === "thread" && deps.threadItems ? deps.threadItems(item.session, target) : [];
     const head = top.length ? [...top, null] : [];
-    const show = (mem) => {
-      const memItem = withMemory ? [[Caps.memoryLabel(mem, Date.now()), mem ? () => toggleMemory(target, mem) : null]] : [];
-      CV.menu(box, [...head, ["Skills and plugins…", pick], ...memItem, ...(own ? own(target) : [])], at, closeMenu);
+    let memState = undefined;
+    let sbState = undefined;
+    const show = () => {
+      const memItem = withMemory ? [[Caps.memoryLabel(memState, Date.now()), memState ? () => toggleMemory(target, memState) : null]] : [];
+      const sbItem = withMemory && deps.sandboxItem ? [deps.sandboxItem(target, sbState)] : [];
+      CV.menu(box, [...head, ["Skills and plugins…", pick], ...memItem, ...sbItem, ...(own ? own(target) : [])], at, closeMenu);
       box.classList.remove("hidden");
       fitMenu(box);
     };
     const mine = (menuNow = {});
-    show(undefined);
+    show();
     if (!withMemory) return;
     deps.call("GET", `/v1/workspaces/${enc(target.id)}/memory-tidy`).then((m) => (m && typeof m.on === "boolean" ? m : null), (e) => {
       // The item reads "unknown"; say why, so a broken switch is not silent.
       console.warn(`threads: nightly memory for ${target.name} could not be read: ${e.message}`);
       return null;
     }).then((mem) => {
-      if (menuNow === mine && !box.classList.contains("hidden")) show(mem);
+      memState = mem;
+      if (menuNow === mine && !box.classList.contains("hidden")) show();
+    });
+    if (!deps.sandboxItem) return;
+    deps.call("GET", `/v1/workspaces/${enc(target.id)}/sandbox`).then((d) => (d && d.policy && typeof d.policy.mode === "string" ? d : null), (e) => {
+      console.warn(`threads: sandbox for ${target.name} could not be read: ${e.message}`);
+      return null;
+    }).then((sb) => {
+      sbState = sb;
+      if (menuNow === mine && !box.classList.contains("hidden")) show();
     });
   }
 

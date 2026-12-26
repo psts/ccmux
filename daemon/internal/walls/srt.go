@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -20,6 +21,7 @@ type SrtSpec struct {
 	AllowRead                 []string            `json:"allowRead,omitempty"`
 	AllowPublicInternet       bool                `json:"allowPublicInternet"`
 	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
+	AllowedHosts              []string            `json:"allowedHosts,omitempty"`
 	AllowedDomains            []string            `json:"allowedDomains,omitempty"`
 	DeniedDomains             []string            `json:"deniedDomains,omitempty"`
 	AllowUnixSockets          []string            `json:"allowUnixSockets,omitempty"`
@@ -61,6 +63,9 @@ func (s *SrtSpec) Normalize() {
 	s.AllowUnixSockets = clean(s.AllowUnixSockets)
 	s.CheckHiddenPaths = clean(s.CheckHiddenPaths)
 	s.AllowedLoopbackPorts = uniquePorts(s.AllowedLoopbackPorts)
+	s.AllowedHosts = uniqueStrings(s.AllowedHosts)
+	s.AllowedDomains = uniqueStrings(s.AllowedDomains)
+	s.DeniedDomains = uniqueStrings(s.DeniedDomains)
 	if s.ControlSocket != "" {
 		s.ControlSocket = filepath.Clean(s.ControlSocket)
 	}
@@ -155,6 +160,24 @@ func uniquePorts(ports []int) []int {
 		}
 	}
 	sort.Ints(out)
+	return out
+}
+
+func uniqueStrings(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(items))
+	out := make([]string, 0, len(items))
+	for _, s := range items {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	sort.Strings(out)
 	return out
 }
 
@@ -273,6 +296,86 @@ func SrtWorktree(worktree string) (allowWrite, denyWrite []string, err error) {
 		filepath.Join(git.Common, "config"),
 	})
 	return allowWrite, denyWrite, nil
+}
+
+// SrtRepoStandardWrite returns the writable paths for a Standard-mode repo
+// session or co-worker: the repo folder itself, its .git folder (when present),
+// <repo>/.ccmux/docs, and the repo's optional window shared/<repo> folder.
+func SrtRepoStandardWrite(repo, sharedRepoDir string) ([]string, error) {
+	out := []string{repo, filepath.Join(repo, ".ccmux", "docs")}
+	if sharedRepoDir != "" {
+		out = append(out, sharedRepoDir)
+	}
+	git, hasGit, err := repoGitIfPresent(repo)
+	if err != nil {
+		return nil, err
+	}
+	if hasGit {
+		out = append(out, git.Common)
+		if git.Dir != git.Common {
+			out = append(out, git.Dir)
+		}
+	}
+	return clean(out), nil
+}
+
+// SrtRepoStandardDenyWrite returns the paths sealed read-only inside a
+// Standard-mode repo: .git/hooks and .git/config (plus worktree pointer files
+// when repo is itself a linked worktree).
+func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
+	git, hasGit, err := repoGitIfPresent(repo)
+	if err != nil {
+		return nil, err
+	}
+	if !hasGit {
+		return clean([]string{
+			filepath.Join(repo, ".git", "hooks"),
+			filepath.Join(repo, ".git", "config"),
+		}), nil
+	}
+	deny := []string{
+		filepath.Join(git.Common, "hooks"),
+		filepath.Join(git.Common, "config"),
+	}
+	if git.Dir != git.Common {
+		deny = append(deny,
+			filepath.Join(repo, ".git"),
+			filepath.Join(git.Dir, "commondir"),
+			filepath.Join(git.Dir, "gitdir"),
+		)
+	}
+	return clean(deny), nil
+}
+
+func repoGitIfPresent(repo string) (Git, bool, error) {
+	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
+		if os.IsNotExist(err) {
+			return Git{}, false, nil
+		}
+		return Git{}, false, err
+	}
+	git, err := GitOf(repo)
+	if err != nil {
+		return Git{}, false, err
+	}
+	return git, true, nil
+}
+
+// SrtRepoEnvDenyRead returns existing .env and .env.* files directly under
+// repo to add to DenyRead when DenyRepoEnv is enabled.
+func SrtRepoEnvDenyRead(repo string) []string {
+	entries, err := os.ReadDir(repo)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".env" || strings.HasPrefix(name, ".env.") {
+			out = append(out, filepath.Join(repo, name))
+		}
+	}
+	return clean(out)
 }
 
 // StrictDenyReadOpts names the host and daemon paths hidden from every Strict

@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -104,6 +103,7 @@ func (s *Server) putSandbox(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "saved, and the units' caps were not updated: "+err.Error())
 		return
 	}
+	s.notifyAllSandboxChanged()
 	s.writeSandbox(w, set.On)
 }
 
@@ -259,112 +259,20 @@ func parseSandboxAllowCmd(host, domain string) (map[string]string, error) {
 		return nil, errors.New("provide either host or domain, not both")
 	}
 	if host != "" {
-		target, ok := validSandboxAllowTarget(host)
+		target, ok := walls.ValidHostTarget(host)
 		if !ok {
 			return nil, errors.New("invalid host")
 		}
 		return map[string]string{"action": "allowHost", "host": target}, nil
 	}
 	if domain != "" {
-		target, ok := validSandboxAllowTarget(domain)
+		target, ok := walls.ValidHostTarget(domain)
 		if !ok {
 			return nil, errors.New("invalid domain")
 		}
 		return map[string]string{"action": "allowDomain", "domain": target}, nil
 	}
 	return nil, errors.New("host or domain is required")
-}
-
-func hasBadTargetChar(raw string) bool {
-	for i := 0; i < len(raw); i++ {
-		if raw[i] <= 0x20 || raw[i] == 0x7f || raw[i] == '/' {
-			return true
-		}
-	}
-	return false
-}
-
-func validSandboxAllowTarget(raw string) (string, bool) {
-	if raw == "" || len(raw) > 255 || strings.Contains(raw, "://") || hasBadTargetChar(raw) {
-		return "", false
-	}
-	if strings.HasPrefix(raw, "[") {
-		return validBracketedIPv6Target(raw)
-	}
-	if strings.Contains(raw, ":") {
-		return validHostPortTarget(raw)
-	}
-	if !validSandboxHostToken(raw) {
-		return "", false
-	}
-	return raw, true
-}
-
-func validHostPortTarget(raw string) (string, bool) {
-	host, port, err := net.SplitHostPort(raw)
-	if err != nil || !validSandboxPort(port) || !validSandboxHostToken(host) {
-		return "", false
-	}
-	return raw, true
-}
-
-func validBracketedIPv6Target(raw string) (string, bool) {
-	closeIdx := strings.IndexByte(raw, ']')
-	if closeIdx < 2 {
-		return "", false
-	}
-	ip := net.ParseIP(raw[1:closeIdx])
-	if ip == nil || ip.To4() != nil {
-		return "", false
-	}
-	rest := raw[closeIdx+1:]
-	if rest == "" {
-		return raw, true
-	}
-	if !strings.HasPrefix(rest, ":") || !validSandboxPort(rest[1:]) {
-		return "", false
-	}
-	return raw, true
-}
-
-func validSandboxPort(port string) bool {
-	if port == "" || strings.HasPrefix(port, "0") {
-		return false
-	}
-	n, err := strconv.Atoi(port)
-	return err == nil && n >= 1 && n <= 65535
-}
-
-func validDomainLabels(s string, minParts int) bool {
-	if strings.Contains(s, "*") {
-		return false
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) < minParts {
-		return false
-	}
-	for _, p := range parts {
-		if p == "" {
-			return false
-		}
-	}
-	return true
-}
-
-func validSandboxHostToken(host string) bool {
-	if host == "" {
-		return false
-	}
-	if host == "localhost" {
-		return true
-	}
-	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
-		return true
-	}
-	if rest, ok := strings.CutPrefix(host, "*."); ok {
-		return validDomainLabels(rest, 2)
-	}
-	return validDomainLabels(host, 2)
 }
 
 func dialSandboxControl(sockPath string) (net.Conn, error) {

@@ -24,6 +24,7 @@
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
     draftSDK: "claude", draftModel: "", draftAdvisor: "", sdks: [], picked: "", later: new Set(), awaitBoot: null, restarted: false,
+    sandboxGlobalOn: false,
     cmds: Cmds.load(storage()), cmdsFrom: null, // each repo's last command list, for its drafts (threadcmds.js)
   };
 
@@ -88,9 +89,17 @@
     call, passkeys: Passkeys, asks: KeyAsks, windowName: (id) => (S.windows.find((w) => w.id === id) || {}).name || "", settings: Settings,
     overlay: () => $("keys-overlay"), sheet: () => $("keys-sheet"),
   });
+  const Sandbox = window.ccmuxThreadSandboxCtl.create({
+    call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q),
+    openSettings: () => Settings.open("sandbox"),
+    onGlobal: (on) => { S.sandboxGlobalOn = !!on; drawAll(); },
+    overlay: () => $("sandbox-overlay"), sheet: () => $("sandbox-sheet"),
+    fail: (text) => { S.error = text; drawAll(); },
+  });
   const Caps = window.ccmuxThreadCapsCtl.create({
     call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q), settings: Settings,
     fail: (text) => { S.error = text; drawAll(); },
+    sandboxItem: (r, data) => Sandbox.menuItem(r, data),
     groupItems: (g) => [...Keys.groupItems(g), ...Side.menuItems(g), ...Groups.groupItems(g)], repoItems: (r) => [...Keys.repoItems(r), ...hostItems(r), ...Groups.repoItems(r)],
     threadItems: (sess) => threadItems(sess),
   });
@@ -251,12 +260,15 @@
   async function loadLists() {
     let failed = "";
     const read = (path, pick) => call("GET", path).then(pick, (e) => { failed = `${path}: ${e.message}`; return null; });
-    const [windows, workspaces, sessions] = await Promise.all([
-      read("/v1/windows", (d) => d.windows || d || []), read("/v1/workspaces", (d) => d || []), read("/v1/sessions", (d) => d.sessions || []),
+    const [windows, workspaces, sessRes] = await Promise.all([
+      read("/v1/windows", (d) => d.windows || d || []), read("/v1/workspaces", (d) => d || []), read("/v1/sessions", (d) => d || {}),
     ]);
     if (windows) S.windows = windows;
     if (workspaces) S.workspaces = workspaces;
-    if (sessions) S.sessions = sessions;
+    if (sessRes) {
+      S.sessions = sessRes.sessions || [];
+      if (typeof sessRes.sandboxGlobalOn === "boolean") S.sandboxGlobalOn = sessRes.sandboxGlobalOn;
+    }
     KeyAsks.mark();
     LoginAsks.mark();
     S.listError = failed;
@@ -265,6 +277,7 @@
     drawAll();
     Side.load();
     Caps.listsChanged();
+    Sandbox.listsChanged();
     KeyAsks.load();
     LoginAsks.load();
     Todo.sessionsChanged();
@@ -727,6 +740,9 @@
     const status = $("state");
     status.className = "status " + state + (sess ? "" : " hidden");
     status.textContent = { starting: "Starting", updating: "Updating" }[state] || Model.stateLabel(state);
+    const openBadge = window.ccmuxThreadSandbox.showOpenBadge(S.sandboxGlobalOn, sess, S.sessions, ws);
+    show("sandbox-badge", openBadge);
+    if (openBadge) $("sandbox-badge").textContent = "Open (unsandboxed)";
     const live = !!sess && sess.state !== "done";
     const agent = !!sess && sess.kind === "agent"; // its base names its model, and its name
     const canPick = !isDash && ((live && !agent) || (S.sel.kind === "draft" && !!ws));
@@ -836,8 +852,13 @@
   // way, and not beside the model's bar, whose Restart now does the same.
   function drawLoadout() {
     const sess = session();
+    const ws = workspace();
     const waiting = S.awaitBoot !== null || !$("model-bar").classList.contains("hidden");
     show("loadout-bar", !!sess && !!sess.loadoutStale && sess.state !== "done" && !waiting);
+    const stale = ws && !ws.agent ? window.ccmuxThreadSandbox.staleSessions(S.sessions, ws.id) : [];
+    const showSb = stale.length > 0 && !waiting && !Tasks.isOpen() && !Todo.isOpen();
+    show("sandbox-bar", showSb);
+    if (showSb) $("sandbox-bar-text").textContent = window.ccmuxThreadSandbox.staleBarText(stale.length);
   }
 
   function drawBars() {
@@ -1610,7 +1631,7 @@
   const editable = (t) => !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
   function onKey(e) {
-    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Keys.escape() || Settings.escape())) return;
+    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Sandbox.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
     if (e.key === "Escape") closeReader(e);
     if (Reader.covers()) return; // a digit would answer a card nobody sees
@@ -1681,6 +1702,7 @@
     $("restart-now").onclick = () => restartNow();
     $("restart-later").onclick = () => restartNow();
     $("loadout-restart").onclick = () => restartNow();
+    $("sandbox-restart").onclick = () => { const ws = workspace(); if (ws) Sandbox.restartStale(ws.id); };
     $("later").onclick = () => { const sess = session(); if (sess) S.later.add(sess.id); drawAll(); };
     $("stop").onclick = () => act((sess) => call("POST", `/v1/sessions/${sess.id}/abort`));
     $("sleep").onclick = () => setWanted("asleep");

@@ -637,3 +637,35 @@ func TestSrtWallRequiresUnitDirAndCleansUpControlSocketAndViolations(t *testing.
 		}
 	}
 }
+
+func TestSupervisorSandboxAppliedTracksModeAndSig(t *testing.T) {
+	w := newWalledRig(t)
+	mode, sig := "standard", "sig-1"
+	w.plan = func(store.RunnerSession) (*walls.Plan, error) { return nil, nil }
+	w.sup.cfg.SrtWrap = func() (string, string, error) { return "/wrap.mjs", "/usr/bin/node", nil }
+	w.sup.cfg.SrtSpec = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		if mode == "off" {
+			return nil, nil
+		}
+		return &walls.SrtSpec{AllowWrite: []string{w.worktree}, AllowPublicInternet: true}, nil
+	}
+	w.sup.cfg.SandboxMeta = func(store.RunnerSession) (string, string, error) {
+		return mode, sig, nil
+	}
+	sess, err := w.sup.Create(NewSession{Cwd: w.worktree})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotMode, gotSig, ok := w.sup.SandboxApplied(sess.ID)
+	if !ok || gotMode != "standard" || gotSig != "sig-1" {
+		t.Fatalf("SandboxApplied = (%q, %q, %v), want (standard, sig-1, true)", gotMode, gotSig, ok)
+	}
+	// Switching to mode=off still stamps SandboxMode/SandboxSig on Spec.
+	mode, sig = "off", "sig-2"
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+	gotMode, gotSig, ok = w.sup.SandboxApplied(sess.ID)
+	if !ok || gotMode != "off" || gotSig != "sig-2" {
+		t.Fatalf("after mode=off, SandboxApplied = (%q, %q, %v), want (off, sig-2, true)", gotMode, gotSig, ok)
+	}
+}

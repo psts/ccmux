@@ -19,9 +19,10 @@ import (
 )
 
 type fakeRunners struct {
-	mediaDir       string          // where MediaDir points every session
-	violationsFile string          // where ViolationsFile points every session
-	controlSocket  string          // where ControlSocket points every session
+	mediaDir       string // where MediaDir points every session
+	violationsFile string // where ViolationsFile points every session
+	controlSocket  string // where ControlSocket points every session
+	sandboxApplied map[string][2]string
 	prompts        []runner.Prompt // what SendPrompt was given
 	created        []runner.NewSession
 	sent           []string
@@ -46,6 +47,12 @@ func (f *fakeRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
 func (f *fakeRunners) MediaDir(string) string       { return f.mediaDir }
 func (f *fakeRunners) ViolationsFile(string) string { return f.violationsFile }
 func (f *fakeRunners) ControlSocket(string) string  { return f.controlSocket }
+func (f *fakeRunners) SandboxApplied(id string) (string, string, bool) {
+	if pair, ok := f.sandboxApplied[id]; ok {
+		return pair[0], pair[1], true
+	}
+	return "", "", false
+}
 
 func (f *fakeRunners) Sleep(id string, fresh bool) error {
 	f.wanted = append(f.wanted, fmt.Sprintf("%s=sleep fresh=%v", id, fresh))

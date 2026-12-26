@@ -87,6 +87,7 @@ export function validateSpec(raw) {
   }
   const spec = {
     allowedLoopbackPorts: assertPortList(raw.allowedLoopbackPorts, "allowedLoopbackPorts"),
+    allowedHosts: assertStringList(raw.allowedHosts, "allowedHosts"),
     allowedDomains: assertStringList(raw.allowedDomains, "allowedDomains"),
     deniedDomains: assertStringList(raw.deniedDomains, "deniedDomains"),
     allowPublicInternet: raw.allowPublicInternet ?? true,
@@ -159,7 +160,7 @@ function buildNetworkConfig(spec) {
     const entry = `127.0.0.1:${port}`;
     if (!allowedDomains.includes(entry)) allowedDomains.push(entry);
   }
-  for (const d of spec.allowedDomains) {
+  for (const d of [...spec.allowedDomains, ...(spec.allowedHosts || [])]) {
     if (!allowedDomains.includes(d)) allowedDomains.push(d);
   }
   const network = {
@@ -295,9 +296,54 @@ export function isBlockedDirectHost(host, localAddresses = defaultLocalAddresses
   return false;
 }
 
+function splitRuleHostPort(rule) {
+  const s = typeof rule === "string" ? rule.trim().toLowerCase() : "";
+  if (!s) return null;
+  if (s.startsWith("[")) {
+    const close = s.indexOf("]");
+    if (close < 2) return null;
+    const host = canonicalHost(s.slice(1, close));
+    const rest = s.slice(close + 1);
+    if (!host) return null;
+    if (!rest) return { host, port: undefined };
+    if (!rest.startsWith(":")) return null;
+    const port = Number(rest.slice(1));
+    return Number.isInteger(port) && port >= 1 && port <= 65535 ? { host, port } : null;
+  }
+  const colon = s.lastIndexOf(":");
+  if (colon !== -1 && s.indexOf(":") === colon) {
+    const port = Number(s.slice(colon + 1));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+    return { host: s.slice(0, colon), port };
+  }
+  return { host: s, port: undefined };
+}
+
+function matchesHostRule(host, port, rule) {
+  const parsed = splitRuleHostPort(rule);
+  if (!parsed) return false;
+  if (parsed.port !== undefined && port !== undefined && Number(port) !== parsed.port) {
+    return false;
+  }
+  if (parsed.host.startsWith("*.")) {
+    const suffix = parsed.host.slice(1); // ".example.com"
+    return host.endsWith(suffix) && host.length > suffix.length;
+  }
+  return canonicalHost(parsed.host) === host;
+}
+
 export function createAskCallback(spec, opts = {}) {
   const getLocal = opts.localAddresses ?? defaultLocalAddresses;
-  return async ({ host }) => {
+  const preseeded = [...(spec.allowedDomains || []), ...(spec.allowedHosts || [])];
+  const denied = spec.deniedDomains || [];
+  return async ({ host, port }) => {
+    const canon = canonicalHost(host);
+    if (canon && denied.some((r) => matchesHostRule(canon, port, r))) {
+      return { allow: false, reason: "domain explicitly denied" };
+    }
+    if (canon && preseeded.some((r) => matchesHostRule(canon, port, r))) {
+      return true;
+    }
     if (!spec.allowPublicInternet) {
       return { allow: false, reason: "public internet disabled" };
     }

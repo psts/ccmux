@@ -50,6 +50,9 @@ type runnerWiring struct {
 	// started before it is restarted at its first idle moment, to pick up
 	// what was installed since (-session-refresh-hour; runner/refresh.go).
 	refreshHour int
+	// chromePoolURL is where chrome-pool listens on loopback, bridged into
+	// Standard-mode co-workers when configured (never Strict builders).
+	chromePoolURL string
 }
 
 // wireRunners starts the session-runner supervisor (internal/runner): Claude
@@ -90,6 +93,9 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	paths := runner.Paths{State: runnerStateDir(), Runtime: filepath.Join(runtimeDir(), "s"), Prefix: prefix, UnitDir: systemdUserDir()}
 	units := runner.Systemctl{}
 	sb := newSandbox(w.mgr)
+	sb.agents = w.agents
+	sb.repoSandbox = w.st.RepoSandbox
+	sb.chromePoolURL = w.chromePoolURL
 	sb.host.SrtScript = w.agents.EnsureSrtWrap
 	sb.sessions, sb.sockets = paths.State, paths.Runtime
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {
@@ -98,10 +104,12 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	}
 	claude, agy := findRunnerBinaries()
 	cfg := runnerConfig(w, claude, agy)
-	// A thread member or a task's builder runs behind srtwrap when the
-	// Sandbox setting is on (sandbox.go), keeping systemd caps in the template.
+	// Task builders, thread helpers, and Standard/Strict repo sessions run
+	// behind srtwrap when the Sandbox setting is on (sandbox.go), keeping
+	// systemd caps in the template.
 	cfg.SrtWrap = w.agents.EnsureSrtWrap
 	cfg.SrtSpec = sb.sessionSrtSpec
+	cfg.SandboxMeta = sb.sessionSandboxMeta
 	cfg.SrtCode = agent.SrtWrapCodeHash()
 	cfg.SrtEnv = func(store.RunnerSession, runner.Paths) map[string]string { return walls.SrtCacheEnv(sb.caches) }
 	// A thread member starts with its thread's brief, and a task's builder

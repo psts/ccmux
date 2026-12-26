@@ -51,6 +51,14 @@ func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) erro
 	if err != nil {
 		return err
 	}
+	if c.SandboxMeta != nil {
+		mode, sig, err := c.SandboxMeta(sess)
+		if err != nil {
+			return err
+		}
+		sp.SandboxMode = mode
+		sp.SandboxSig = sig
+	}
 	if srtSpec != nil {
 		return c.attachSrt(sp, sess, paths, srtSpec)
 	}
@@ -61,6 +69,22 @@ func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) erro
 	sp.Plan = plan
 	sp.Args = walledArgs(sp.Args, sess, paths, *plan)
 	return nil
+}
+
+// SandboxApplied returns the sandbox mode and signature recorded in the
+// session's last written spec, or ok=false when no spec exists yet.
+func (s *Supervisor) SandboxApplied(sessionID string) (mode, sig string, ok bool) {
+	sp, err := ReadSpec(s.paths.SpecFile(sessionID))
+	if err != nil {
+		return "", "", false
+	}
+	if sp.SandboxMode != "" {
+		return sp.SandboxMode, sp.SandboxSig, true
+	}
+	if sp.Srt != nil || sp.Walls != nil {
+		return string(walls.RepoModeStrict), "", true
+	}
+	return string(walls.RepoModeOff), "", true
 }
 
 func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.SrtSpec, error) {

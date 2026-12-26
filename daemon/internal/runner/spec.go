@@ -59,6 +59,11 @@ type Spec struct {
 	// filesystem drop-in; SrtSpec is written atomically to Srt.SpecFile.
 	Srt     *SrtExec       `json:"srt,omitempty"`
 	SrtSpec *walls.SrtSpec `json:"-"`
+	// SandboxMode ("strict", "standard", or "off") and SandboxSig record the
+	// effective sandbox policy applied when this spec was written so the API
+	// can report sandboxMode and sandboxStale on running sessions.
+	SandboxMode string `json:"sandboxMode,omitempty"`
+	SandboxSig  string `json:"sandboxSig,omitempty"`
 }
 
 // Paths are where the runner files live. Specs and state files are kept
@@ -206,6 +211,10 @@ type Config struct {
 	// SrtSpec builds the srt sandbox spec for a walled session. Nil (the func
 	// or its answer) falls back to Walls (or open); an error fails the start.
 	SrtSpec func(sess store.RunnerSession, paths Paths) (*walls.SrtSpec, error)
+	// SandboxMeta returns the effective sandbox mode ("strict", "standard",
+	// or "off") and policy signature recorded on Spec for staleness tracking.
+	// Nil leaves both empty.
+	SandboxMeta func(sess store.RunnerSession) (mode, sig string, err error)
 	// SrtCode names the bundled srt wrapper's code hash (agent.SrtWrapCodeHash)
 	// included in RunsMark for srt-wrapped sessions; "" leaves it out.
 	SrtCode string

@@ -219,7 +219,8 @@ type Server struct {
 	diskHealth func() any
 	// sandbox is the caps and walls of the session and job services
 	// (sandbox.go); nil turns its routes off.
-	sandbox sandboxService
+	sandbox     sandboxService
+	repoSandbox repoSandboxStore
 
 	// focus answers "is anybody at a screen?" for the alert flag and for push.
 	// On a single host that is this daemon's own presence; on a hub it is the
@@ -450,6 +451,7 @@ func (s *Server) Handler() http.Handler {
 	s.threadRoutes(mux)
 	s.choiceRoutes(mux)
 	s.memoryTidyRoutes(mux)
+	s.repoSandboxRoutes(mux)
 	// Base agents: folder-backed role definitions (internal/agent). Per-name
 	// upsert and explicit delete, not a list replace — see putAgent.
 	mux.HandleFunc("GET /v1/agents", s.listAgents)

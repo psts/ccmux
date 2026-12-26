@@ -17,6 +17,7 @@ test("buildRuntimeConfig populates deniedResolvedAddresses, loopback ports, and 
   const spec = validateSpec({
     allowedLoopbackPorts: [7900, 7901, 7900],
     allowedDomains: ["api.github.com", "127.0.0.1:7900"],
+    allowedHosts: ["db.internal:5432", "api.github.com"],
     deniedDomains: ["evil.example"],
     allowUnixSockets: ["/tmp/some.sock"],
     allowWrite: ["/tmp/work", "/tmp/work"],
@@ -29,7 +30,7 @@ test("buildRuntimeConfig populates deniedResolvedAddresses, loopback ports, and 
   for (const cidr of [...DEFAULT_DENIED_RESOLVED_ADDRESSES, "0.0.0.0/8", "::/128", "168.63.129.16/32", "192.0.0.192/32"]) {
     assert.ok(cfg.network.deniedResolvedAddresses.includes(cidr), `missing ${cidr}`);
   }
-  assert.deepEqual(cfg.network.allowedDomains, ["127.0.0.1:7900", "127.0.0.1:7901", "api.github.com"]);
+  assert.deepEqual(cfg.network.allowedDomains, ["127.0.0.1:7900", "127.0.0.1:7901", "api.github.com", "db.internal:5432"]);
   assert.deepEqual(cfg.network.deniedDomains, ["evil.example"]);
   assert.deepEqual(cfg.network.allowUnixSockets, ["/tmp/some.sock"]);
   assert.deepEqual(cfg.filesystem.allowWrite, ["/tmp/work"]);
@@ -137,6 +138,25 @@ test("createAskCallback honors allowPublicInternet and blocks private direct hos
   });
   const deniedPublic = await closedAsk({ host: "api.github.com", port: 443 });
   assert.equal(deniedPublic.allow, false);
+
+  // Pre-seeded allowedHosts and allowedDomains allow explicit targets (including
+  // private hosts/ports and wildcards) while keeping unlisted private IPs and
+  // explicitly denied domains blocked.
+  const seededAsk = createAskCallback(
+    validateSpec({
+      allowPublicInternet: false,
+      allowedHosts: ["10.0.0.5:8080", "*.corp.internal"],
+      allowedDomains: ["api.example.com"],
+      deniedDomains: ["blocked.corp.internal"],
+    }),
+    { localAddresses: () => [] },
+  );
+  assert.equal(await seededAsk({ host: "10.0.0.5", port: 8080 }), true);
+  assert.equal((await seededAsk({ host: "10.0.0.5", port: 9000 })).allow, false);
+  assert.equal(await seededAsk({ host: "db.corp.internal", port: 5432 }), true);
+  assert.equal((await seededAsk({ host: "blocked.corp.internal", port: 443 })).allow, false);
+  assert.equal(await seededAsk({ host: "api.example.com", port: 443 }), true);
+  assert.equal((await seededAsk({ host: "127.0.0.1", port: 5432 })).allow, false);
 });
 
 test("buildDeniedResolvedAddresses fails closed on null and blocks injected local interface IPs", () => {

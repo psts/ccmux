@@ -1,19 +1,25 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 
+	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/api"
 	"ccmux.dev/ccmuxd/internal/jobs"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/runner"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
+	"ccmux.dev/ccmuxd/internal/todos"
 	"ccmux.dev/ccmuxd/internal/walls"
 	"ccmux.dev/ccmuxd/internal/wtsweep"
 )
@@ -35,6 +41,11 @@ type sandbox struct {
 	settings func() (walls.Settings, error)
 	host     *walls.Prober
 	home     string
+	mgr      *manager.Manager
+	agents   *agent.Store
+	// repoSandbox reads per-repo RepoPolicy by main repo path (store.RepoSandbox).
+	repoSandbox func(repoKey string) (walls.RepoPolicy, bool, error)
+	repoKeys    *todos.Keys
 	// templates writes the two unit templates with the caps given; set by
 	// wireRunners once it knows the templates' names.
 	templates func(walls.Caps) error
@@ -47,15 +58,17 @@ type sandbox struct {
 	// own (walls.ApartCaches / walls.SrtCacheEnv).
 	caches string
 	// Addresses bridged into srt-walled runner sessions.
-	localURL, llmProxyURL, hooksSock string
+	localURL, llmProxyURL, hooksSock, chromePoolURL string
 }
 
 func newSandbox(mgr *manager.Manager) *sandbox {
 	home, _ := os.UserHomeDir()
 	sb := &sandbox{
-		home:   home,
-		caches: walledCachesDir(),
-		host:   &walls.Prober{Self: selfExecutable(), Home: home},
+		home:     home,
+		mgr:      mgr,
+		repoKeys: &todos.Keys{},
+		caches:   walledCachesDir(),
+		host:     &walls.Prober{Self: selfExecutable(), Home: home},
 	}
 	if mgr != nil {
 		sb.settings = mgr.Sandbox
@@ -198,40 +211,191 @@ func (s *sandbox) srtOn() (walls.Settings, bool, error) {
 	return set, true, s.host.SrtReady()
 }
 
-// sessionSrtSpec is runner.Config.SrtSpec: Strict srt sandbox for task builders
-// and thread helpers (sess.Role != ""). Repo sessions, co-workers, and role
-// agents return nil (run open under systemd caps only in Phase 1).
-func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (*walls.SrtSpec, error) {
-	if sess.Role == "" {
-		return nil, nil
+type resolvedSessionSandbox struct {
+	mode       walls.RepoMode
+	globalOn   bool
+	isAgent    bool
+	set        walls.Settings
+	policy     walls.RepoPolicy
+	repo       string
+	sharedRepo string
+}
+
+func (s *sandbox) isAgentSession(sess store.RunnerSession) bool {
+	if sess.Kind == store.SessionAgent {
+		return true
 	}
-	set, on, err := s.srtOn()
-	if err != nil || !on {
+	if s.mgr != nil && sess.WorkspaceID != "" {
+		if ws := s.mgr.Workspace(sess.WorkspaceID); ws != nil && ws.Agent != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *sandbox) repoOf(sess store.RunnerSession) string {
+	if sess.Repo != "" {
+		return sess.Repo
+	}
+	if s.mgr != nil && sess.WorkspaceID != "" {
+		if ws := s.mgr.Workspace(sess.WorkspaceID); ws != nil && ws.RepoPath != "" {
+			return ws.RepoPath
+		}
+	}
+	return sess.Cwd
+}
+
+func (s *sandbox) sharedRepoDir(sess store.RunnerSession, repo string) string {
+	if s.agents == nil || s.mgr == nil || sess.WorkspaceID == "" {
+		return ""
+	}
+	bus := s.sharedRepoName(sess.WorkspaceID, repo)
+	if bus == "" {
+		return ""
+	}
+	for _, win := range s.mgr.Windows() {
+		if slices.Contains(win.WorkspaceIDs, sess.WorkspaceID) {
+			return filepath.Join(s.agents.SharedDir(win.ID, win.Name), bus)
+		}
+	}
+	return ""
+}
+
+func (s *sandbox) sharedRepoName(wsID, repo string) string {
+	bus := filepath.Base(repo)
+	if repo == "" {
+		if ws := s.mgr.Workspace(wsID); ws != nil {
+			bus = ws.Name
+		}
+	}
+	if bus == "" || bus == "." || bus == string(filepath.Separator) {
+		return ""
+	}
+	return bus
+}
+
+func (s *sandbox) readRepoPolicy(repo string) (walls.RepoPolicy, error) {
+	if s.repoSandbox == nil {
+		return walls.DefaultRepoPolicy(), nil
+	}
+	if s.repoKeys == nil {
+		s.repoKeys = &todos.Keys{}
+	}
+	key, err := s.repoKeys.Of(repo)
+	if err != nil {
+		return walls.RepoPolicy{}, fmt.Errorf("per-repo sandbox key could not be resolved: %w", err)
+	}
+	p, _, err := s.repoSandbox(key)
+	if err != nil {
+		return walls.RepoPolicy{}, fmt.Errorf("per-repo sandbox policy could not be read: %w", err)
+	}
+	return p, nil
+}
+
+func (s *sandbox) resolveSessionPolicy(sess store.RunnerSession) (resolvedSessionSandbox, error) {
+	set, err := s.settings()
+	if err != nil {
+		return resolvedSessionSandbox{}, fmt.Errorf("the sandbox settings could not be read, so nothing is started on a guess: %w", err)
+	}
+	if s.isAgentSession(sess) {
+		return resolvedSessionSandbox{mode: walls.RepoModeOff, globalOn: set.On, isAgent: true, set: set}, nil
+	}
+	if !set.On {
+		return resolvedSessionSandbox{mode: walls.RepoModeOff, globalOn: false, set: set}, nil
+	}
+	if sess.Role != "" {
+		return resolvedSessionSandbox{mode: walls.RepoModeStrict, globalOn: true, set: set}, nil
+	}
+	repo := s.repoOf(sess)
+	policy, err := s.readRepoPolicy(repo)
+	if err != nil {
+		return resolvedSessionSandbox{}, err
+	}
+	return resolvedSessionSandbox{
+		mode:       policy.Mode,
+		globalOn:   true,
+		set:        set,
+		policy:     policy,
+		repo:       repo,
+		sharedRepo: s.sharedRepoDir(sess, repo),
+	}, nil
+}
+
+func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) string {
+	type sigInput struct {
+		GlobalOn       bool             `json:"globalOn"`
+		Mode           walls.RepoMode   `json:"mode"`
+		GlobalExtra    []string         `json:"globalExtra,omitempty"`
+		Role           string           `json:"role,omitempty"`
+		Policy         walls.RepoPolicy `json:"policy,omitempty"`
+		SharedRepo     string           `json:"sharedRepo,omitempty"`
+		ChromePoolPort int              `json:"chromePoolPort,omitempty"`
+	}
+	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
+	if res.globalOn && res.mode != walls.RepoModeOff {
+		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
+		if sess.Role == "" {
+			in.Policy = res.policy
+			in.SharedRepo = res.sharedRepo
+			if res.mode == walls.RepoModeStandard {
+				if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
+					in.ChromePoolPort = p
+				}
+			}
+		}
+	}
+	b, _ := json.Marshal(in)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:8])
+}
+
+// SessionSandboxMeta implements api.sandboxSessionMeta: returns the effective
+// sandbox mode, policy signature, and globalOn state for a session.
+func (s *sandbox) SessionSandboxMeta(sess store.RunnerSession) (mode, sig string, globalOn bool, err error) {
+	res, err := s.resolveSessionPolicy(sess)
+	if err != nil {
+		return "", "", false, err
+	}
+	if res.isAgent {
+		return string(walls.RepoModeOff), "", res.globalOn, nil
+	}
+	return string(res.mode), s.sandboxSignature(sess, res), res.globalOn, nil
+}
+
+func (s *sandbox) sessionSandboxMeta(sess store.RunnerSession) (mode, sig string, err error) {
+	mode, sig, _, err = s.SessionSandboxMeta(sess)
+	return mode, sig, err
+}
+
+// sessionSrtSpec is runner.Config.SrtSpec:
+//   - Role agents still run open (nil, nil).
+//   - Task builders & thread helpers (sess.Role != "") always run Strict when
+//     global Sandbox is on, never widened by per-repo Standard/Off settings.
+//   - Regular repo sessions & co-workers (sess.Role == "", non-agent) follow
+//     the repo's RepoPolicy (Standard / Strict / Off) when global Sandbox is on.
+func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (*walls.SrtSpec, error) {
+	res, err := s.resolveSessionPolicy(sess)
+	if err != nil || res.isAgent || !res.globalOn || res.mode == walls.RepoModeOff {
+		return nil, err
+	}
+	if err := s.host.SrtReady(); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(s.caches, 0o700); err != nil {
 		return nil, fmt.Errorf("walled caches folder: %w", err)
 	}
-	allowWrite, denyWrite := s.srtHarnessPaths(sess, paths.OwnDir(sess.ID))
-	allowWrite = append(allowWrite, "/tmp", s.caches)
-	allowWrite = append(allowWrite, set.ExtraWrite...)
-	checkWriteDir := paths.OwnDir(sess.ID)
-	if sess.Worktree != "" && sess.Cwd == sess.Worktree {
-		wtWrite, wtDeny, err := walls.SrtWorktree(sess.Worktree)
-		if err != nil {
-			return nil, fmt.Errorf("its worktree cannot be walled: %w", err)
-		}
-		allowWrite = append(allowWrite, wtWrite...)
-		denyWrite = append(denyWrite, wtDeny...)
-		checkWriteDir = sess.Worktree
+	allowWrite, denyWrite, checkWriteDir, err := s.srtSessionPaths(sess, paths, res)
+	if err != nil {
+		return nil, err
 	}
 	ctlSock := paths.ControlSocket(sess.ID)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
-		DenyRead:             s.srtDenyRead(paths, ctlSock),
+		DenyRead:             s.srtSessionDenyRead(sess, paths, ctlSock, res),
 		AllowPublicInternet:  true,
-		AllowedLoopbackPorts: s.srtLoopbackPorts(),
+		AllowedLoopbackPorts: s.srtSessionLoopbackPorts(res),
+		AllowedHosts:         s.srtSessionAllowedHosts(res),
 		AllowUnixSockets:     s.srtUnixSockets(sess, paths),
 		// On Linux, srt's apply-seccomp blocks all socket(AF_UNIX, ...) calls
 		// unconditionally, which breaks serve.mjs listening on WalledSocket and
@@ -248,6 +412,67 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	}
 	spec.Normalize()
 	return spec, nil
+}
+
+func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, res resolvedSessionSandbox) (allowWrite, denyWrite []string, checkWriteDir string, err error) {
+	ownDir := paths.OwnDir(sess.ID)
+	allowWrite, denyWrite = s.srtHarnessPaths(sess, ownDir)
+	allowWrite = append(allowWrite, "/tmp", s.caches)
+	allowWrite = append(allowWrite, res.set.ExtraWrite...)
+	checkWriteDir = ownDir
+	if res.mode == walls.RepoModeStandard {
+		stdW, err := walls.SrtRepoStandardWrite(res.repo, res.sharedRepo)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("its repo cannot be walled: %w", err)
+		}
+		stdD, err := walls.SrtRepoStandardDenyWrite(res.repo)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("its repo cannot be walled: %w", err)
+		}
+		allowWrite = append(allowWrite, stdW...)
+		allowWrite = append(allowWrite, res.policy.ExtraWrite...)
+		denyWrite = append(denyWrite, stdD...)
+		if res.repo != "" {
+			checkWriteDir = res.repo
+		}
+		return allowWrite, denyWrite, checkWriteDir, nil
+	}
+	if sess.Worktree != "" && sess.Cwd == sess.Worktree {
+		wtWrite, wtDeny, err := walls.SrtWorktree(sess.Worktree)
+		if err != nil {
+			return nil, nil, "", fmt.Errorf("its worktree cannot be walled: %w", err)
+		}
+		allowWrite = append(allowWrite, wtWrite...)
+		denyWrite = append(denyWrite, wtDeny...)
+		checkWriteDir = sess.Worktree
+	}
+	return allowWrite, denyWrite, checkWriteDir, nil
+}
+
+func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Paths, ctlSock string, res resolvedSessionSandbox) []string {
+	deny := s.srtDenyRead(paths, ctlSock)
+	if sess.Role == "" && res.policy.DenyRepoEnv && res.repo != "" {
+		deny = append(deny, walls.SrtRepoEnvDenyRead(res.repo)...)
+	}
+	return deny
+}
+
+func (s *sandbox) srtSessionLoopbackPorts(res resolvedSessionSandbox) []int {
+	ports := s.srtLoopbackPorts()
+	if res.mode != walls.RepoModeStandard {
+		return ports
+	}
+	if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
+		ports = append(ports, p)
+	}
+	return append(ports, res.policy.AllowedPorts...)
+}
+
+func (s *sandbox) srtSessionAllowedHosts(res resolvedSessionSandbox) []string {
+	if res.mode != walls.RepoModeStandard || len(res.policy.AllowedHosts) == 0 {
+		return nil
+	}
+	return append([]string(nil), res.policy.AllowedHosts...)
 }
 
 func (s *sandbox) srtDenyRead(paths runner.Paths, ctlSock string) []string {

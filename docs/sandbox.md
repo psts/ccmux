@@ -12,14 +12,15 @@ shows what this host allows with the command that fixes what it lacks.
   rewrites the templates and reloads systemd, which **applies it to the
   running units at once** (seen live), a deploy included. So keep the
   defaults loose: they stop a runaway, nothing else.
-- **Walls for runner sessions use `srtwrap` (tasks #373-#375); jobs still use a
-  systemd drop-in file.** For walled runner sessions (task builders and thread
-  helpers, both Claude and Antigravity), the supervisor writes a `0600` JSON
-  spec (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs
-  the bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`,
-  built on `@anthropic-ai/sandbox-runtime`) instead of a legacy systemd
-  filesystem drop-in (replacing any legacy drop-in with a minimal
-  `PrivateTmp=yes` drop-in while keeping caps in the unit template).
+- **Walls for runner sessions use `srtwrap` (tasks #373-#375, #378); jobs still
+  use a systemd drop-in file.** For walled runner sessions (task builders,
+  thread helpers, and Standard/Strict repo sessions and co-workers, both Claude
+  and Antigravity), the supervisor writes a `0600` JSON spec
+  (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs the
+  bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`, built
+  on `@anthropic-ai/sandbox-runtime`) instead of a legacy systemd filesystem
+  drop-in (replacing any legacy drop-in with a minimal `PrivateTmp=yes` drop-in
+  while keeping caps in the unit template).
   - **Filesystem & secrets:** `allowWrite`/`denyWrite` restrict writes to the
     session's worktree, per-session state/cache folders, and `/tmp`, while
     `denyRead` hides host secrets (`~/.ssh`, `~/.config/ccmuxd`,
@@ -80,10 +81,56 @@ shows what this host allows with the command that fixes what it lacks.
     (`~/.config/systemd/user/<unit>.d/50-ccmux-walls.conf`) until Phase 3
     migrates them. A test that names a unit prefix must remove what is left of
     these.
-- **Only task and thread work is walled:** sessions with a role (a thread's
-  lead and helpers, a task's builders) and the merge and tidy-up jobs. A
-  repo's own session, a person's plain session and a role agent run under
-  the caps only.
+- **Per-repo sandbox policy and Standard vs Strict modes (task #378):**
+  When global Sandbox is on (`Settings > Sandbox`), each repo's interactive
+  sessions and co-workers (`sess.Role == ""`, non-agent) follow its saved
+  `walls.RepoPolicy` in SQLite (`repo_sandbox` table, keyed by main repo path
+  via `todos.Keys`):
+  - **Schema (`walls.RepoPolicy`):** `{mode: "standard"|"strict"|"off",
+    extraWrite: [...], allowedPorts: [...], allowedHosts: [...], denyRepoEnv:
+    bool}`. Defaults to `mode: "standard"` with empty lists and `denyRepoEnv:
+    false`. Validation (`walls.ErrBadSettings`) rejects invalid modes,
+    out-of-range ports (`1..65535`), invalid host tokens, non-absolute paths,
+    and protected paths (`/`, `$HOME`, `~/.ssh`, `~/.config`, `~/.config/ccmux`,
+    `~/.config/ccmuxd`, `~/go`, `~/.claude`, `~/.claude.json`, `~/.aws`,
+    `/tmp`). Unreadable policy rows fail closed while global Sandbox is on;
+    defaults are never guessed on DB error.
+  - **Standard (default for repo sessions & co-workers):** Repo folder, `.git`
+    (with `.git/hooks` and `.git/config` sealed read-only in `denyWrite`),
+    `<repo>/.ccmux/docs`, the window's `shared/<repo>` folder, repo
+    `extraWrite`, global `extraWrite`, `/tmp`, walled caches, and harness state
+    dirs are writable. Host secrets (`SrtStrictDenyRead`: `~/.ssh`, `private/`,
+    `config/`, `~/.claude/.credentials.json`, host sockets) stay denied.
+    Loopback bridges include `ccmuxd` (`7900`), `ccmux-llm-proxy` (`7901`),
+    `chrome-pool`'s local port (when configured), and repo `allowedPorts`. Repo
+    `allowedHosts` are seeded into `srtwrap`'s startup allowlist
+    (`srtwrap/config.mjs`). Repo `.env` / `.env.*` stay readable by default,
+    and are added to `denyRead` when `denyRepoEnv` is true.
+  - **Strict:** Task builders and thread helpers (`sess.Role != ""`) ALWAYS run
+    Strict when global Sandbox is on and are never widened by a repo's
+    `standard` or `off` setting. A regular repo session whose repo mode is
+    `strict` keeps the repo read-only (worktrees only), bridges only `7900` and
+    `7901` (no `chrome-pool` or repo extra ports/hosts/folders).
+  - **Off:** Interactive repo sessions and co-workers run open under systemd
+    caps only (`sessionSrtSpec` returns `nil, nil`). Role agents (`Kind ==
+    "agent"` or `ws.Agent != ""`) also remain open for now.
+  - **API-token-only workspace routes (`api/reposandbox.go`):**
+    - `GET /v1/workspaces/{id}/sandbox` -> `{policy, defaults, globalOn, hostReady}`
+    - `PUT /v1/workspaces/{id}/sandbox` -> validates and saves `RepoPolicy`,
+      notifies lenses, returns the updated view.
+    - Both stay behind `api/localgate.go` (human-only API token; never open to
+      pane tokens) and reject role agent workspaces with 400.
+  - **Applied state & UI (`runner.Spec`, `GET /v1/sessions`, `threadsandbox.js`):**
+    Each session spec records `SandboxMode` and `SandboxSig` (hash of effective
+    global + repo inputs), exposed on `GET /v1/sessions` as `sandboxMode`,
+    `sandboxStale`, and top-level `sandboxGlobalOn`. The repo right-click menu
+    shows `Sandbox: <mode>` (or `unknown` if unreadable) next to Nightly memory
+    and opens the repo `Sandbox…` dialog; the header shows an `Open
+    (unsandboxed)` badge when global Sandbox is on and a repo session runs
+    `off`, and a `Sandbox changed · Restart` bar when any running session in
+    the repo is stale.
+- **Jobs and role agents:** Merge and tidy-up jobs still use systemd drop-ins;
+  role agents run under caps only until a later phase wires their `srt` specs.
 - **`ProtectSystem=strict` leaves `/home`, `/root` and `/run/user`
   writable** (seen live on systemd 255): `ProtectHome=read-only` is what
   closes home, and both are always written together.
