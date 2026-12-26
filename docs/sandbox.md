@@ -12,27 +12,62 @@ shows what this host allows with the command that fixes what it lacks.
   rewrites the templates and reloads systemd, which **applies it to the
   running units at once** (seen live), a deploy included. So keep the
   defaults loose: they stop a runaway, nothing else.
-- **Walls for runner sessions use `srtwrap` (task #374); jobs still use a
+- **Walls for runner sessions use `srtwrap` (tasks #373-#375); jobs still use a
   systemd drop-in file.** For walled runner sessions (task builders and thread
   helpers, both Claude and Antigravity), the supervisor writes a `0600` JSON
   spec (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs
-  the bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`)
-  instead of writing a systemd filesystem drop-in (removing any leftover
-  drop-in while keeping caps in the unit template). `srtwrap` isolates
-  filesystem writes (`allowWrite`/`denyWrite`), hides host secrets and Unix
-  sockets (`denyRead`), blocks private/LAN/Tailscale IPs while allowing public
-  internet, bridges explicit loopback ports (`LocalURL`, `LLMProxyURL`,
-  `chrome-pool`), logs violations to `<state>/<id>.own/violations.jsonl`, keeps
-  `<runtime>/<id>.d/srt-ctl.sock` host-side only (in `denyRead`, never in
-  `allowUnixSockets`), disables inner `shellBox`, and exits with status 97
-  (`walls.ExitRefused`) if its startup self-check fails. On Linux,
-  `allowAllUnixSockets` is enabled so `serve.mjs` can listen on its runner
-  socket and hooks can reach `hooks.sock`, while `denyRead` hides every
-  sensitive host socket. `walls.Prober` (`POST /v1/sandbox/check`) verifies
-  `srt` readiness alongside `bwrap` and `socat`. Merge and tidy-up jobs still
-  use a per-unit systemd drop-in (`~/.config/systemd/user/<unit>.d/50-ccmux-walls.conf`)
-  until Phase 3 migrates them. A test that names a unit prefix must remove
-  what is left of these.
+  the bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`,
+  built on `@anthropic-ai/sandbox-runtime`) instead of writing a systemd
+  filesystem drop-in (removing any leftover drop-in while keeping caps in the
+  unit template).
+  - **Filesystem & secrets:** `allowWrite`/`denyWrite` restrict writes to the
+    session's worktree, per-session state/cache folders, and `/tmp`, while
+    `denyRead` hides host secrets (`~/.ssh`, `~/.config/ccmuxd`,
+    `<runtime>/private` API token, `~/.claude/.credentials.json`, and sensitive
+    host Unix sockets). On Linux, `allowAllUnixSockets` is enabled so
+    `serve.mjs` can listen on its runner socket and hooks can reach
+    `hooks.sock`, while `denyRead` hides every sensitive host socket.
+  - **Network model:** Open public internet (`askCallback` allows public hosts)
+    paired with `deniedResolvedAddresses` blocking private, LAN, loopback, and
+    Tailscale ranges (`127.0.0.0/8`, `10.0.0.0/8`, `172.16.0.0/12`,
+    `192.168.0.0/16`, `100.64.0.0/10`, `169.254.0.0/16`, `::1/128`, `fc00::/7`,
+    `fe80::/10`).
+  - **Loopback bridge:** Inside the sandbox, `srtwrap` runs `socat` forwarders
+    only for explicit host loopback ports (`LocalURL` on `7900` for the peers
+    bus and `with-keys`, `LLMProxyURL` on `7901` for `ccmux-llm-proxy`, and
+    `chrome-pool` when configured). Unbridged host loopback ports stay blocked.
+  - **Host-side control socket:** `srtwrap` listens on
+    `<runtime>/<id>.d/srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
+    `0600`) on the host side only (listed in `denyRead`, never in
+    `allowUnixSockets`). It accepts newline-delimited JSON commands
+    (`{"action":"allowHost","host":...}` / `{"action":"allowDomain","domain":...}`)
+    to apply live network allow rules without restarting the session.
+  - **Violation telemetry:** Blocked proxy connections and Linux seccomp write
+    violations (filtered by `ignoreViolations`) append JSONL records
+    (`{at, kind, target, reason}`) to `<state>/<id>.own/violations.jsonl`
+    (`runner.Paths.ViolationsFile(id)`, mode `0600`).
+  - **Session sandbox API (API-token gated):**
+    - `GET /v1/sessions/{id}/sandbox-violations` reads the tail of the
+      session's `violations.jsonl` (capped to the last 100 entries / 64 KB;
+      returns `{"violations":[]}` if no file exists yet, 404 on unknown
+      session).
+    - `POST /v1/sessions/{id}/sandbox-allow` accepts `{"host":"127.0.0.1:5432"}`
+      or `{"domain":"example.com"}`, validates it, and forwards it over
+      `srt-ctl.sock` with a 3s timeout (returns 200 `{"ok":true,"allowed":...}`,
+      400 on invalid input, 404 on unknown session, 409 if not running behind
+      `srt`, 502 on socket error).
+    - Both routes stay behind `api/localgate.go` (human-only API token; never
+      open to a pane token alone).
+  - **Startup self-check & readiness:** `srtwrap` runs a startup self-check and
+    exits with status 97 (`walls.ExitRefused`) if isolation did not take hold.
+    Inner `shellBox` is automatically skipped when `srt` wraps a session.
+    `walls.Prober` (`POST /v1/sandbox/check`) verifies `srt` readiness
+    alongside `bwrap` and `socat`, and Settings > Sandbox surfaces `host.srt`
+    and `host.srtWhy`.
+  - Merge and tidy-up jobs still use a per-unit systemd drop-in
+    (`~/.config/systemd/user/<unit>.d/50-ccmux-walls.conf`) until Phase 3
+    migrates them. A test that names a unit prefix must remove what is left of
+    these.
 - **Only task and thread work is walled:** sessions with a role (a thread's
   lead and helpers, a task's builders) and the merge and tidy-up jobs. A
   repo's own session, a person's plain session and a role agent run under
@@ -121,11 +156,11 @@ shows what this host allows with the command that fixes what it lacks.
   (systemd restarts a crashed session on the spec that is on disk). The file
   follows the session when it becomes walled or open (`moveState`).
 - **Claude Code's own sandbox for shell commands is a second switch, off by
-  default** (`claudeserve/shellbox.mjs`, `--shell-box-write`). Seen live: a
-  sandboxed command has a network of its own, so it reaches no loopback
-  address (not a builder's dev servers, not this daemon) and only the hosts
-  the person's Claude settings allow. Switched on where bubblewrap or socat
-  is missing, walled sessions do not start, and say why.
+  default** (`claudeserve/shellbox.mjs`, `--shell-box-write`). When `srt` wraps
+  a session, inner `shellBox` is automatically skipped (avoiding nested
+  bubblewrap). Where it runs on its own, a sandboxed command has a network of
+  its own, so it reaches no loopback address (not a builder's dev servers, not
+  this daemon) and only the hosts the person's Claude settings allow.
 - **The user's bus is hidden** (`InaccessiblePaths`, `sandbox.go` `userBus`),
   and the self-check tries a real connection to it: through it
   `systemd-run --user` ran a command outside the walls (seen live).
@@ -138,15 +173,12 @@ shows what this host allows with the command that fixes what it lacks.
   session outside the walls over the bus (and start one with
   `spawn_if_missing`: since task #199 that is the repo's main session on the
   thread page, not a terminal Claude); it reads as a peer's message, not a
-  person's, and the other Claude decides. It writes `~/.claude/projects` (its repo's memory is
-  shared with the repo's own session, by Claude Code's design, and so are
-  other sessions' conversations there). It keeps its network, and home is
-  readable: what the person can push or log in to with the keys in home, it
-  can too (`git push`, `ssh localhost`, a docker socket), and from another
-  tailnet machine it reaches with them the daemon does not ask for the
-  token. It reaches every loopback port: dev servers, databases, and the
-  chat port of an agent on another harness (opencode and the like), which
-  takes a prompt with no token and is not walled.
+  person's, and the other Claude decides. It writes `~/.claude/projects` (its
+  repo's memory is shared with the repo's own session, by Claude Code's design,
+  and so are other sessions' conversations there). `srt`-wrapped runner
+  sessions block private/LAN/Tailscale IPs and unbridged loopback ports (and
+  hide `~/.ssh`), whereas merge jobs still use systemd drop-ins and keep full
+  network access until Phase 3 migrates them.
 - **Claude Code cannot save `~/.claude.json` from behind walls** (it writes
   through a lock folder and a temp file in home; traced live). The turn
   works; what it would have saved there is dropped.

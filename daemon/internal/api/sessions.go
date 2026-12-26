@@ -35,6 +35,8 @@ type runnerSupervisor interface {
 	SendAs(sessionID, promptID, text, sender string) (string, error)
 	SendPrompt(sessionID string, p runner.Prompt) (string, error)
 	MediaDir(sessionID string) string
+	ViolationsFile(sessionID string) string
+	ControlSocket(sessionID string) string
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
 	SetSDK(sessionID, sdk, model string) error
@@ -149,6 +151,8 @@ func (s *Server) sessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/sessions/{id}/images", s.uploadRunnerImage)
 	mux.HandleFunc("POST /v1/sessions/{id}/attachments", s.uploadRunnerFile) // sessionattach.go
 	mux.HandleFunc("GET /v1/sessions/{id}/media/{name}", s.runnerMedia)
+	mux.HandleFunc("GET /v1/sessions/{id}/sandbox-violations", s.sessionSandboxViolations)
+	mux.HandleFunc("POST /v1/sessions/{id}/sandbox-allow", s.sessionSandboxAllow)
 }
 
 func (s *Server) runnersReady(w http.ResponseWriter) bool {

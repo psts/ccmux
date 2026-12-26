@@ -563,6 +563,16 @@ func (s *Supervisor) Runner(sessionID string) *Client {
 // MediaDir is where a session's images are kept (Paths.MediaDir).
 func (s *Supervisor) MediaDir(sessionID string) string { return s.paths.MediaDir(sessionID) }
 
+// ViolationsFile is where srtwrap logs sandbox violation events for a session (Paths.ViolationsFile).
+func (s *Supervisor) ViolationsFile(sessionID string) string {
+	return s.paths.ViolationsFile(sessionID)
+}
+
+// ControlSocket is srtwrap's host-side control socket for a session (Paths.ControlSocket).
+func (s *Supervisor) ControlSocket(sessionID string) string {
+	return s.paths.ControlSocket(sessionID)
+}
+
 // ErrSessionDone is a prompt for a session that has ended: nothing would
 // ever deliver it.
 var ErrSessionDone = errors.New("this session has ended; start a new one")

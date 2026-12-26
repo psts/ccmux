@@ -1,11 +1,15 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -149,5 +153,176 @@ func TestSandbox_UnreadableSettingsAreAnErrorNeverTheDefaults(t *testing.T) {
 	code, _, body := sandboxCall(t, s, "GET", "/v1/sandbox", "")
 	if code != http.StatusServiceUnavailable {
 		t.Fatalf("a page that showed \"off\" and saved would switch the walls off: %d %s", code, body)
+	}
+}
+
+func sandboxSessionServer(t *testing.T, violationsFile, controlSocket string) *Server {
+	t.Helper()
+	s := settingsServer(t)
+	sup := &fakeRunners{violationsFile: violationsFile, controlSocket: controlSocket}
+	s.SetRunners(sup, fakeRunnerRows{})
+	return s
+}
+
+func TestSessionSandboxViolations_EmptyMissingAnd404(t *testing.T) {
+	s := sandboxSessionServer(t, filepath.Join(t.TempDir(), "missing.jsonl"), "")
+
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/sessions/unknown/sandbox-violations", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: want 404, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/sessions/s1/sandbox-violations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("missing file: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Violations []sandboxViolation `json:"violations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if out.Violations == nil || len(out.Violations) != 0 {
+		t.Fatalf("want empty non-nil list, got %#v", out.Violations)
+	}
+}
+
+func TestSessionSandboxViolations_ReadsTailAndCapsEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "violations.jsonl")
+	var buf strings.Builder
+	buf.WriteString("not-json-line\n")
+	for i := 0; i < 120; i++ {
+		fmt.Fprintf(&buf, `{"at":"2026-12-26T10:00:%02dZ","kind":"network","target":"127.0.0.1:%d","reason":"blocked"}`+"\n", i%60, 5000+i)
+	}
+	if err := os.WriteFile(path, []byte(buf.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := sandboxSessionServer(t, path, "")
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/sessions/s1/sandbox-violations", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Violations []sandboxViolation `json:"violations"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Violations) != maxViolationEntries {
+		t.Fatalf("want %d violations, got %d", maxViolationEntries, len(out.Violations))
+	}
+	if out.Violations[0].Target != "127.0.0.1:5020" || out.Violations[len(out.Violations)-1].Target != "127.0.0.1:5119" {
+		t.Fatalf("unexpected tail bounds: first=%+v last=%+v", out.Violations[0], out.Violations[len(out.Violations)-1])
+	}
+}
+
+func startFakeControlSocket(t *testing.T, replyFn func(cmd map[string]string) map[string]any) (string, <-chan map[string]string) {
+	t.Helper()
+	sock := filepath.Join(t.TempDir(), "srt-ctl.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	gotCh := make(chan map[string]string, 4)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				line, err := bufio.NewReader(c).ReadBytes('\n')
+				if err != nil {
+					return
+				}
+				var cmd map[string]string
+				_ = json.Unmarshal(bytes.TrimSpace(line), &cmd)
+				gotCh <- cmd
+				b, _ := json.Marshal(replyFn(cmd))
+				_, _ = c.Write(append(b, '\n'))
+			}(conn)
+		}
+	}()
+	return sock, gotCh
+}
+
+func TestSessionSandboxAllow_LiveSocketValidationAndErrors(t *testing.T) {
+	sock, gotCh := startFakeControlSocket(t, func(cmd map[string]string) map[string]any {
+		if cmd["action"] == "allowHost" {
+			return map[string]any{"ok": true, "allowed": cmd["host"]}
+		}
+		if cmd["action"] == "allowDomain" {
+			return map[string]any{"ok": true, "allowed": cmd["domain"]}
+		}
+		return map[string]any{"ok": false, "error": "unexpected action"}
+	})
+	s := sandboxSessionServer(t, "", sock)
+
+	// Allow host
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/s1/sandbox-allow", strings.NewReader(`{"host":"127.0.0.1:5432"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allowHost: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if cmd := <-gotCh; cmd["action"] != "allowHost" || cmd["host"] != "127.0.0.1:5432" {
+		t.Fatalf("unexpected control cmd: %+v", cmd)
+	}
+
+	// Allow domain
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/s1/sandbox-allow", strings.NewReader(`{"domain":"example.com"}`)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("allowDomain: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if cmd := <-gotCh; cmd["action"] != "allowDomain" || cmd["domain"] != "example.com" {
+		t.Fatalf("unexpected control cmd: %+v", cmd)
+	}
+
+	// Validation errors -> 400
+	for name, body := range map[string]string{
+		"empty":         `{}`,
+		"both":          `{"host":"127.0.0.1:5432","domain":"example.com"}`,
+		"scheme":        `{"domain":"https://example.com"}`,
+		"bad port":      `{"host":"127.0.0.1:99999"}`,
+		"path":          `{"domain":"example.com/foo"}`,
+		"bare wildcard": `{"domain":"*"}`,
+	} {
+		rec = httptest.NewRecorder()
+		s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/s1/sandbox-allow", strings.NewReader(body)))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d %s", name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Unknown session -> 404
+	rec = httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/nope/sandbox-allow", strings.NewReader(`{"domain":"example.com"}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unknown session: want 404, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Session not running behind srt (no control socket) -> 409
+	sNoSrt := sandboxSessionServer(t, "", filepath.Join(t.TempDir(), "missing.sock"))
+	rec = httptest.NewRecorder()
+	sNoSrt.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/s1/sandbox-allow", strings.NewReader(`{"domain":"example.com"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("no control socket: want 409, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Socket exists but refuses connections -> 502
+	staleSock := filepath.Join(t.TempDir(), "stale.sock")
+	if err := os.WriteFile(staleSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sBadSock := sandboxSessionServer(t, "", staleSock)
+	rec = httptest.NewRecorder()
+	sBadSock.Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/v1/sessions/s1/sandbox-allow", strings.NewReader(`{"domain":"example.com"}`)))
+	if rec.Code != http.StatusBadGateway {
+		t.Fatalf("stale socket: want 502, got %d %s", rec.Code, rec.Body.String())
 	}
 }

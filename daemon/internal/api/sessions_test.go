@@ -19,19 +19,21 @@ import (
 )
 
 type fakeRunners struct {
-	mediaDir    string          // where MediaDir points every session
-	prompts     []runner.Prompt // what SendPrompt was given
-	created     []runner.NewSession
-	sent        []string
-	sentAs      []string // "session|prompt id|sender|text"
-	replies     []runner.CardReply
-	wanted      []string
-	models      []string
-	advisors    []string
-	efforts     []string
-	restarts    int
-	startedOver []string // session ids StartOver was asked for
-	rewinds     []string // "session to dry" of each going back
+	mediaDir       string          // where MediaDir points every session
+	violationsFile string          // where ViolationsFile points every session
+	controlSocket  string          // where ControlSocket points every session
+	prompts        []runner.Prompt // what SendPrompt was given
+	created        []runner.NewSession
+	sent           []string
+	sentAs         []string // "session|prompt id|sender|text"
+	replies        []runner.CardReply
+	wanted         []string
+	models         []string
+	advisors       []string
+	efforts        []string
+	restarts       int
+	startedOver    []string // session ids StartOver was asked for
+	rewinds        []string // "session to dry" of each going back
 	// livenessErr, when set, is what asking where a session is fails with.
 	livenessErr error
 }
@@ -41,7 +43,9 @@ func (f *fakeRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
 	return store.RunnerSession{ID: "s1", Cwd: n.Cwd, Wanted: store.SessionRunning, WorkspaceID: n.WorkspaceID, PaneID: "pane-of-s1"}, nil
 }
 
-func (f *fakeRunners) MediaDir(string) string { return f.mediaDir }
+func (f *fakeRunners) MediaDir(string) string       { return f.mediaDir }
+func (f *fakeRunners) ViolationsFile(string) string { return f.violationsFile }
+func (f *fakeRunners) ControlSocket(string) string  { return f.controlSocket }
 
 func (f *fakeRunners) Sleep(id string, fresh bool) error {
 	f.wanted = append(f.wanted, fmt.Sprintf("%s=sleep fresh=%v", id, fresh))

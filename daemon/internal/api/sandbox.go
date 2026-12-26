@@ -1,8 +1,17 @@
 package api
 
 import (
+	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/walls"
 )
@@ -95,4 +104,300 @@ func (s *Server) putSandbox(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeSandbox(w, set.On)
+}
+
+const (
+	maxViolationBytes     = 64 * 1024
+	maxViolationEntries   = 100
+	sandboxControlTimeout = 3 * time.Second
+	maxControlReplyBytes  = 16 * 1024
+)
+
+var errSandboxNoControl = errors.New("session is not running behind srt")
+
+type sandboxViolation struct {
+	At     string `json:"at"`
+	Kind   string `json:"kind"`
+	Target string `json:"target"`
+	Reason string `json:"reason"`
+}
+
+// sessionSandboxViolations: GET /v1/sessions/{id}/sandbox-violations returns
+// the tail of a session's srtwrap violations.jsonl log. Gated by the daemon
+// API token (never open to pane tokens).
+func (s *Server) sessionSandboxViolations(w http.ResponseWriter, r *http.Request) {
+	if !s.runnersReady(w) {
+		return
+	}
+	sess, err := s.runnerRows.RunnerSession(r.PathValue("id"))
+	if err != nil || sess == nil {
+		writeRunnerError(w, orNoRunner(err))
+		return
+	}
+	list, err := readSandboxViolations(s.runners.ViolationsFile(sess.ID))
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"violations": list})
+}
+
+func readSandboxViolations(path string) ([]sandboxViolation, error) {
+	if path == "" {
+		return []sandboxViolation{}, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return []sandboxViolation{}, nil
+		}
+		return nil, err
+	}
+	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	dropFirst := false
+	if info.Size() > maxViolationBytes {
+		if _, err := f.Seek(info.Size()-maxViolationBytes, io.SeekStart); err != nil {
+			return nil, err
+		}
+		dropFirst = true
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxViolationBytes))
+	if err != nil {
+		return nil, err
+	}
+	return parseViolationLines(data, dropFirst), nil
+}
+
+func parseViolationLines(data []byte, dropFirst bool) []sandboxViolation {
+	if dropFirst {
+		if idx := bytes.IndexByte(data, '\n'); idx >= 0 {
+			data = data[idx+1:]
+		} else {
+			return []sandboxViolation{}
+		}
+	}
+	out := []sandboxViolation{}
+	for _, raw := range bytes.Split(data, []byte("\n")) {
+		line := bytes.TrimSpace(raw)
+		if len(line) == 0 {
+			continue
+		}
+		var ev sandboxViolation
+		if json.Unmarshal(line, &ev) != nil || ev.Target == "" {
+			continue
+		}
+		out = append(out, ev)
+	}
+	if len(out) > maxViolationEntries {
+		out = out[len(out)-maxViolationEntries:]
+	}
+	return out
+}
+
+// sessionSandboxAllow: POST /v1/sessions/{id}/sandbox-allow sends a live
+// allowHost or allowDomain command over the session's host-side srt-ctl.sock.
+// Gated by the daemon API token (human-only; never open to pane tokens).
+func (s *Server) sessionSandboxAllow(w http.ResponseWriter, r *http.Request) {
+	if !s.runnersReady(w) {
+		return
+	}
+	sess, err := s.runnerRows.RunnerSession(r.PathValue("id"))
+	if err != nil || sess == nil {
+		writeRunnerError(w, orNoRunner(err))
+		return
+	}
+	var in struct {
+		Host   string `json:"host"`
+		Domain string `json:"domain"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	cmd, err := parseSandboxAllowCmd(in.Host, in.Domain)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	allowed, err := sendSandboxControl(s.runners.ControlSocket(sess.ID), cmd)
+	if err != nil {
+		status := http.StatusBadGateway
+		if errors.Is(err, errSandboxNoControl) {
+			status = http.StatusConflict
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "allowed": allowed})
+}
+
+func parseSandboxAllowCmd(host, domain string) (map[string]string, error) {
+	host = strings.TrimSpace(host)
+	domain = strings.TrimSpace(domain)
+	if host != "" && domain != "" {
+		return nil, errors.New("provide either host or domain, not both")
+	}
+	if host != "" {
+		target, ok := validSandboxAllowTarget(host)
+		if !ok {
+			return nil, errors.New("invalid host")
+		}
+		return map[string]string{"action": "allowHost", "host": target}, nil
+	}
+	if domain != "" {
+		target, ok := validSandboxAllowTarget(domain)
+		if !ok {
+			return nil, errors.New("invalid domain")
+		}
+		return map[string]string{"action": "allowDomain", "domain": target}, nil
+	}
+	return nil, errors.New("host or domain is required")
+}
+
+func hasBadTargetChar(raw string) bool {
+	for i := 0; i < len(raw); i++ {
+		if raw[i] <= 0x20 || raw[i] == 0x7f || raw[i] == '/' {
+			return true
+		}
+	}
+	return false
+}
+
+func validSandboxAllowTarget(raw string) (string, bool) {
+	if raw == "" || len(raw) > 255 || strings.Contains(raw, "://") || hasBadTargetChar(raw) {
+		return "", false
+	}
+	if strings.HasPrefix(raw, "[") {
+		return validBracketedIPv6Target(raw)
+	}
+	if strings.Contains(raw, ":") {
+		return validHostPortTarget(raw)
+	}
+	if !validSandboxHostToken(raw) {
+		return "", false
+	}
+	return raw, true
+}
+
+func validHostPortTarget(raw string) (string, bool) {
+	host, port, err := net.SplitHostPort(raw)
+	if err != nil || !validSandboxPort(port) || !validSandboxHostToken(host) {
+		return "", false
+	}
+	return raw, true
+}
+
+func validBracketedIPv6Target(raw string) (string, bool) {
+	closeIdx := strings.IndexByte(raw, ']')
+	if closeIdx < 2 {
+		return "", false
+	}
+	ip := net.ParseIP(raw[1:closeIdx])
+	if ip == nil || ip.To4() != nil {
+		return "", false
+	}
+	rest := raw[closeIdx+1:]
+	if rest == "" {
+		return raw, true
+	}
+	if !strings.HasPrefix(rest, ":") || !validSandboxPort(rest[1:]) {
+		return "", false
+	}
+	return raw, true
+}
+
+func validSandboxPort(port string) bool {
+	if port == "" || strings.HasPrefix(port, "0") {
+		return false
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && n >= 1 && n <= 65535
+}
+
+func validDomainLabels(s string, minParts int) bool {
+	if strings.Contains(s, "*") {
+		return false
+	}
+	parts := strings.Split(s, ".")
+	if len(parts) < minParts {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+	}
+	return true
+}
+
+func validSandboxHostToken(host string) bool {
+	if host == "" {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil {
+		return true
+	}
+	if rest, ok := strings.CutPrefix(host, "*."); ok {
+		return validDomainLabels(rest, 2)
+	}
+	return validDomainLabels(host, 2)
+}
+
+func dialSandboxControl(sockPath string) (net.Conn, error) {
+	if sockPath == "" {
+		return nil, errSandboxNoControl
+	}
+	if _, err := os.Stat(sockPath); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, errSandboxNoControl
+		}
+		return nil, err
+	}
+	return net.DialTimeout("unix", sockPath, sandboxControlTimeout)
+}
+
+func decodeSandboxControlReply(line []byte) (string, error) {
+	var reply struct {
+		OK      bool   `json:"ok"`
+		Allowed string `json:"allowed"`
+		Error   string `json:"error"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(line), &reply); err != nil {
+		return "", err
+	}
+	if reply.OK {
+		return reply.Allowed, nil
+	}
+	if reply.Error == "" {
+		return "", errors.New("sandbox control rejected request")
+	}
+	return "", errors.New(reply.Error)
+}
+
+func sendSandboxControl(sockPath string, cmd map[string]string) (string, error) {
+	conn, err := dialSandboxControl(sockPath)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(sandboxControlTimeout))
+	payload, err := json.Marshal(cmd)
+	if err != nil {
+		return "", err
+	}
+	if _, err := conn.Write(append(payload, '\n')); err != nil {
+		return "", err
+	}
+	line, err := bufio.NewReader(io.LimitReader(conn, maxControlReplyBytes)).ReadBytes('\n')
+	if err != nil {
+		return "", err
+	}
+	return decodeSandboxControlReply(line)
 }

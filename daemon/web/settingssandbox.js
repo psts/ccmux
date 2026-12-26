@@ -17,8 +17,9 @@
     return [
       { ok: !!host.caps, text: host.caps ? "Caps work: memory, CPU and process limits hold." : "Caps do not hold" + why(host.capsWhy) },
       { ok: !!host.walls, text: host.walls ? "Walls work: a trial unit ran behind them." : "Walls do not work here" + why(host.wallsWhy) },
-      { ok: !!host.bwrap, text: host.bwrap ? "bubblewrap works (Claude Code's own sandbox needs it)." : "bubblewrap does not work" + why(host.bwrapWhy) },
-      { ok: !!host.socat, text: host.socat ? "socat is installed (Claude Code's own sandbox needs it)." : "socat is not installed." },
+      { ok: !!host.srt, text: host.srt ? "srt sandbox wrapper is ready." : "srt sandbox wrapper is not ready" + why(host.srtWhy) },
+      { ok: !!host.bwrap, text: host.bwrap ? "bubblewrap works (the srt sandbox needs it)." : "bubblewrap does not work" + why(host.bwrapWhy) },
+      { ok: !!host.socat, text: host.socat ? "socat is installed (the srt sandbox needs it)." : "socat is not installed." },
     ];
   }
 
@@ -43,8 +44,10 @@
   function verdict(settings, host) {
     if (!settings || !host) return "";
     if (!settings.on) return "Off: task and thread work runs under the caps only, and can write wherever you can.";
+    const srtReady = !!(host.bwrap && host.socat && host.srt);
     if (!host.walls) return "On, and this host cannot wall a unit: task and thread work will not start until the host is fixed (below) or this is switched off.";
-    if (settings.shellBox && !(host.bwrap && host.socat)) return "On, and the sandbox for shell commands is on too, which this host cannot run: walled sessions will not start until that is fixed or switched off.";
+    if (!srtReady) return "On, and this host cannot run the srt sandbox (needs bubblewrap, socat and the srt wrapper): walled sessions will not start until the host is fixed (below) or this is switched off.";
+    if (settings.shellBox) return "On: each builder, thread member and merge writes only in its own worktree and the caches. Claude Code's separate inner shell sandbox is skipped while srt wraps the session. Applies from each one's next start.";
     return "On: each builder, thread member and merge writes only in its own worktree and the caches. Applies from each one's next start.";
   }
 
@@ -62,7 +65,7 @@
       `<label class="sandbox-switch" for="sandbox-on"><input id="sandbox-on" type="checkbox">Wall task and thread work into its worktree</label>` +
       `<label class="sandbox-switch" for="sandbox-shell"><input id="sandbox-shell" type="checkbox">Also run their shell commands in Claude Code's own sandbox</label>` +
       `<p id="sandbox-verdict" class="hint setting-hint"></p>` +
-      `<p class="hint setting-hint">The second switch costs something: a sandboxed command reaches no loopback address (not a builder's own dev servers) and only the hosts your Claude settings allow (sandbox.network.allowedDomains).</p>` +
+      `<p class="hint setting-hint">The second switch is automatically skipped when srt wraps a session (nested bubblewrap is not needed); where it runs on its own, a sandboxed command reaches no loopback address and only the hosts your Claude settings allow (sandbox.network.allowedDomains).</p>` +
       `<label class="setting-label">Caps, for every session and job</label>` +
       num("sandbox-mem", "Memory, percent of the machine") +
       num("sandbox-cpu", "CPU, cores") +
