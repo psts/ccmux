@@ -467,7 +467,8 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	if err != nil {
 		return nil, err
 	}
-	unixSocks := appendNonEmpty(s.srtUnixSockets(sess, paths), sshSock)
+	sshAgentSocks := s.sshAgentSocketsForSpec(sshSock)
+	unixSocks := append(s.srtUnixSockets(sess, paths), sshAgentSocks...)
 	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
@@ -477,6 +478,7 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		AllowPublicInternet:  true,
 		GitHubPush:           res.mode == walls.RepoModeStandard && sess.Role == "",
 		AllowSSHAgent:        sshSock != "",
+		SSHAgentSockets:      sshAgentSocks,
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),
@@ -509,11 +511,11 @@ func (s *sandbox) prepareSrtStart() error {
 	return nil
 }
 
-func appendNonEmpty(list []string, item string) []string {
-	if item == "" {
-		return list
+func (s *sandbox) sshAgentSocketsForSpec(sshSock string) []string {
+	if sshSock == "" {
+		return nil
 	}
-	return append(list, item)
+	return walls.SrtSSHAuthSockPaths(sshSock)
 }
 
 func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, res resolvedSessionSandbox) (allowWrite, denyWrite []string, checkWriteDir string, err error) {
@@ -819,9 +821,7 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 		checks = append(checks, filepath.Join(s.home, ".ssh"))
 	}
 	if sshOptIn != walls.SSHOptInAgent {
-		if sock := walls.SrtSSHAuthSock(s.hostSSHAuthSock()); sock != "" {
-			checks = append(checks, sock)
-		}
+		checks = append(checks, walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())...)
 	}
 	return checks
 }

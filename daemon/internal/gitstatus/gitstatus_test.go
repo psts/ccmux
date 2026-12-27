@@ -270,3 +270,87 @@ func TestPollEnvSkipsOptionalLocks(t *testing.T) {
 		t.Fatalf("poll env lacks the no-lock switch or drops the daemon's own env")
 	}
 }
+
+// TestFull_NeutralizesFiltersFsmonitorAndNestedSubmodules proves host-side
+// polling cannot execute repo-controlled fsmonitor, clean filters, or nested
+// 160000 gitlink submodule filters.
+func TestFull_NeutralizesFiltersFsmonitorAndNestedSubmodules(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	runGit := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return string(out)
+	}
+	writeTestFile := func(dir, name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	repo := t.TempDir()
+	runGit(repo, "init", "-b", "main")
+	runGit(repo, "config", "user.email", "t@example.com")
+	runGit(repo, "config", "user.name", "Test")
+
+	markerDir := t.TempDir()
+	fsMarker := filepath.Join(markerDir, "fsmonitor-ran")
+	filterMarker := filepath.Join(markerDir, "filter-ran")
+	subMarker := filepath.Join(markerDir, "sub-filter-ran")
+
+	// Configure host-command traps on the main repo.
+	runGit(repo, "config", "core.fsmonitor", "touch "+fsMarker)
+	runGit(repo, "config", "filter.pwn.clean", "sh -c 'touch "+filterMarker+"; cat'")
+	writeTestFile(repo, ".gitattributes", "*.txt filter=pwn\n")
+	writeTestFile(repo, "a.txt", "hello\n")
+	runGit(repo, "add", ".gitattributes", "a.txt")
+	runGit(repo, "commit", "-m", "add filtered file")
+	// Make a.txt stat-dirty so git status would invoke clean filter if not neutralized.
+	writeTestFile(repo, "a.txt", "hello-modified\n")
+
+	// Plant a nested repository with its own clean filter and stage it as a 160000 gitlink.
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(sub, "init", "-b", "main")
+	runGit(sub, "config", "user.email", "t@example.com")
+	runGit(sub, "config", "user.name", "Test")
+	runGit(sub, "config", "filter.subpwn.clean", "sh -c 'touch "+subMarker+"; cat'")
+	writeTestFile(sub, ".gitattributes", "* filter=subpwn\n")
+	writeTestFile(sub, "f", "v1\n")
+	runGit(sub, "add", ".")
+	runGit(sub, "commit", "-m", "sub")
+	writeTestFile(sub, "f", "v2\n")
+	subSHA := strings.TrimSpace(runGit(sub, "rev-parse", "HEAD"))
+	runGit(repo, "update-index", "--add", "--cacheinfo", "160000,"+subSHA+",sub")
+
+	// Clean any marker touched during test setup commits before testing Full().
+	_ = os.Remove(fsMarker)
+	_ = os.Remove(filterMarker)
+	_ = os.Remove(subMarker)
+
+	st, err := Full(context.Background(), repo, "")
+	if err != nil {
+		t.Fatalf("Full: %v", err)
+	}
+	if !st.IsGitRepo {
+		t.Fatal("expected IsGitRepo=true")
+	}
+	for name, path := range map[string]string{
+		"core.fsmonitor":   fsMarker,
+		"filter.pwn.clean": filterMarker,
+		"nested sub clean": subMarker,
+	} {
+		if _, err := os.Stat(path); err == nil {
+			t.Fatalf("%s executed during gitstatus.Full!", name)
+		}
+	}
+}

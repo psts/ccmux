@@ -52,7 +52,8 @@ type Status struct {
 // none/unresolved). A non-repo returns {IsGitRepo:false}; a transient exec
 // failure returns an error so the caller keeps its previous status.
 func Full(ctx context.Context, repoPath, defaultBranch string) (*Status, error) {
-	out, code, err := run(ctx, repoPath, "status", "--porcelain=v2", "--branch")
+	statusArgs := append(neutralizeFilterFlags(ctx, repoPath), "status", "--porcelain=v2", "--branch", "--ignore-submodules=all")
+	out, code, err := run(ctx, repoPath, statusArgs...)
 	if code == 128 {
 		return &Status{}, nil // genuinely not a git repo
 	}
@@ -70,8 +71,8 @@ func Full(ctx context.Context, repoPath, defaultBranch string) (*Status, error) 
 	shortDefault := strings.TrimPrefix(defaultBranch, "origin/")
 	st.DefaultBranch = shortDefault
 	st.DefaultRef = defaultBranch
-	if defaultBranch != "" && st.Branch != shortDefault {
-		if out, code, _ := run(ctx, repoPath, "rev-list", "--count", "--left-right", defaultBranch+"...HEAD"); code == 0 {
+	if defaultBranch != "" && st.Branch != shortDefault && !strings.HasPrefix(defaultBranch, "-") {
+		if out, code, _ := run(ctx, repoPath, "rev-list", "--count", "--left-right", defaultBranch+"...HEAD", "--"); code == 0 {
 			fields := strings.Fields(out)
 			if len(fields) == 2 {
 				st.BehindDefault, _ = strconv.Atoi(fields[0])
@@ -223,11 +224,33 @@ func appendFile(bucket *[]File, f File) {
 func pollEnv() []string { return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0") }
 
 // safeGitFlags prevents host-side git polling from executing repo-controlled
-// fsmonitor or hook commands if a workspace's .git directory is tampered with.
+// fsmonitor, hook, or submodule commands if a workspace's .git is tampered with.
 var safeGitFlags = []string{
 	"-c", "core.fsmonitor=false",
 	"-c", "core.hooksPath=/dev/null",
 	"-c", "protocol.ext.allow=never",
+	"-c", "status.submoduleSummary=false",
+	"-c", "diff.ignoreSubmodules=all",
+}
+
+// neutralizeFilterFlags discovers any filter.<name>.(clean|smudge|process)
+// entries in repoPath's git config (git config never runs filters) and returns
+// `-c <key>=` overrides so `git status` cannot execute repo-defined filters.
+func neutralizeFilterFlags(ctx context.Context, repoPath string) []string {
+	out, code, err := run(ctx, repoPath, "config", "--name-only", "-z", "--get-regexp", `^filter\..*\.(clean|smudge|process)$`)
+	if err != nil || code != 0 || out == "" {
+		return nil
+	}
+	seen := map[string]bool{}
+	var flags []string
+	for _, key := range strings.Split(out, "\x00") {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		flags = append(flags, "-c", key+"=")
+	}
+	return flags
 }
 
 // run executes git in dir with a hard timeout, returning stdout and the exit

@@ -118,6 +118,9 @@ func (s *sandbox) cleanupPaneSandbox(paneID string) {
 			log.Printf("sandbox: remove %s: %v", p, err)
 		}
 	}
+	if err := os.RemoveAll(filepath.Join(pp.ownDir, "tmp")); err != nil {
+		log.Printf("sandbox: remove %s: %v", filepath.Join(pp.ownDir, "tmp"), err)
+	}
 }
 
 func (s *sandbox) ensurePaneDirs(pp paneSandboxPaths) error {
@@ -175,10 +178,8 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 	if err != nil {
 		return nil, err
 	}
-	unixSocks := s.paneUnixSockets()
-	if sshSock != "" {
-		unixSocks = append(unixSocks, sshSock)
-	}
+	sshAgentSocks := s.sshAgentSocketsForSpec(sshSock)
+	unixSocks := append(s.paneUnixSockets(), sshAgentSocks...)
 	allowRead := append([]string{pp.ownDir}, sshAllowRead...)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
@@ -188,6 +189,7 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 		AllowPublicInternet:  true,
 		GitHubPush:           res.mode == walls.RepoModeStandard,
 		AllowSSHAgent:        sshSock != "",
+		SSHAgentSockets:      sshAgentSocks,
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),

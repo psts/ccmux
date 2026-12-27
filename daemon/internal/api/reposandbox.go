@@ -202,6 +202,19 @@ func (s *Server) sessionRepoSandboxTarget(w http.ResponseWriter, sess *store.Run
 	return ws, key, true
 }
 
+func (s *Server) checkRepoAllowsPersist(w http.ResponseWriter, key string) bool {
+	policy, _, err := s.repoSandbox.RepoSandbox(key)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if policy.Mode == walls.RepoModeStrict {
+		writeError(w, http.StatusBadRequest, "this repo runs in strict sandbox mode, which ignores per-repo allowlists; switch the repo to Standard mode to save exceptions")
+		return false
+	}
+	return true
+}
+
 func (s *Server) saveRepoSandboxMutation(w http.ResponseWriter, ws *model.Workspace, key string, mutate func(*walls.RepoPolicy)) bool {
 	policy, _, err := s.repoSandbox.RepoSandbox(key)
 	if err != nil {

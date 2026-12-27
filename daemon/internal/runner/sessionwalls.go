@@ -195,18 +195,31 @@ func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 }
 
 func srtDropInText(spec *walls.SrtSpec) string {
-	if spec == nil || !spec.AllowSSHAgent {
+	if spec == nil || !spec.AllowSSHAgent || len(spec.SSHAgentSockets) == 0 {
 		return srtTmpDropIn
 	}
 	var b strings.Builder
 	b.WriteString(srtTmpDropIn)
-	for _, sock := range spec.AllowUnixSockets {
+	for _, sock := range spec.SSHAgentSockets {
 		clean := filepath.Clean(sock)
-		if strings.HasPrefix(clean, "/tmp/") && !strings.ContainsAny(clean, "\r\n") {
-			fmt.Fprintf(&b, "BindReadOnlyPaths=%s\n", clean)
+		if !isSafeTmpBindPath(clean) {
+			continue
 		}
+		fmt.Fprintf(&b, "BindReadOnlyPaths=%s\n", clean)
 	}
 	return b.String()
+}
+
+func isSafeTmpBindPath(clean string) bool {
+	if !strings.HasPrefix(clean, "/tmp/") {
+		return false
+	}
+	for _, r := range clean {
+		if r <= 0x20 || r == 0x7f || r == ':' || r == '"' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Supervisor) ensureWalledDirs(sessionID string) error {

@@ -327,7 +327,7 @@ func (s *Server) allowSandboxHost(w http.ResponseWriter, sess *store.RunnerSessi
 	if persist {
 		var ok bool
 		ws, key, ok = s.sessionRepoSandboxTarget(w, sess)
-		if !ok {
+		if !ok || !s.checkRepoAllowsPersist(w, key) {
 			return
 		}
 	}

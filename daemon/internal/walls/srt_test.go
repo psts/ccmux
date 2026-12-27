@@ -385,4 +385,20 @@ func TestSrtApplySSHOptIn(t *testing.T) {
 	if gotSock != "" || len(gotROAllow) != 0 || slices.Contains(gotRO, sshDir) || !slices.Contains(gotRO, customSock) {
 		t.Fatalf("readonly: deny=%v allow=%v sock=%q", gotRO, gotROAllow, gotSock)
 	}
+
+	// 4. Symlinked SSH_AUTH_SOCK: both symlink path and resolved real target
+	// must be denied when opt-in is off, and both unmasked under "agent".
+	symLinkSock := filepath.Join(t.TempDir(), "agent-link.sock")
+	if err := os.Symlink(customSock, symLinkSock); err != nil {
+		t.Fatal(err)
+	}
+	gotSymOff, _, gotSymOffSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInOff, symLinkSock)
+	if gotSymOffSock != "" || !slices.Contains(gotSymOff, symLinkSock) || !slices.Contains(gotSymOff, customSock) {
+		t.Fatalf("symlink off must deny both link and target: deny=%v sock=%q", gotSymOff, gotSymOffSock)
+	}
+	realParent := filepath.Dir(customSock)
+	gotSymAgent, gotSymAllow, gotSymAgentSock := SrtApplySSHOptIn([]string{sshDir, realParent}, home, SSHOptInAgent, symLinkSock)
+	if gotSymAgentSock != symLinkSock || !slices.Contains(gotSymAllow, customSock) {
+		t.Fatalf("symlink agent: sock=%q allow=%v deny=%v", gotSymAgentSock, gotSymAllow, gotSymAgent)
+	}
 }

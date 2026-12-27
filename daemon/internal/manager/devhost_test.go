@@ -582,4 +582,13 @@ func TestTargetStateResolvesDevMuxAndHostFallback(t *testing.T) {
 	if got := m.ResolveWorkspaceTarget("w1", livePort); got != (devhost.Target{Port: livePort}) {
 		t.Fatalf("host-pane precedence target = %+v, want {Port:%d}", got, livePort)
 	}
+
+	// 4. Unmapped port or unknown workspace fails closed (IsHeld=true) even when
+	// the workspace has an active dev-mux.sock.
+	if got := m.ResolveWorkspaceTarget("w1", livePort+1); !got.IsHeld() {
+		t.Fatalf("unmapped port target = %+v, want held/refused", got)
+	}
+	if got := m.ResolveWorkspaceTarget("no-such-ws", livePort); !got.IsHeld() {
+		t.Fatalf("unknown workspace target = %+v, want held/refused", got)
+	}
 }

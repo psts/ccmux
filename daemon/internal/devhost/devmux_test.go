@@ -334,7 +334,24 @@ func TestHandler_RealNodeDevMux(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := DialDevMux(context.Background(), symPath, livePort); err == nil {
-		t.Fatal("DialDevMux followed symlink, want refusal")
+		t.Fatal("DialDevMux followed symlink at final component, want refusal")
+	}
+	// Symlinked parent directory must also be refused (not bypassed by trailing slash).
+	symDirParent := t.TempDir()
+	symDir := filepath.Join(symDirParent, "linked-dir")
+	if err := os.Symlink(sockDir, symDir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DialDevMux(context.Background(), filepath.Join(symDir, "dev-mux.sock"), livePort); err == nil {
+		t.Fatal("DialDevMux followed symlinked parent directory, want refusal")
+	}
+	// Regular file must be refused as non-socket.
+	regFile := filepath.Join(sockDir, "regular.file")
+	if err := os.WriteFile(regFile, []byte("hi"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DialDevMux(context.Background(), regFile, livePort); err == nil {
+		t.Fatal("DialDevMux accepted regular file, want refusal")
 	}
 }
 

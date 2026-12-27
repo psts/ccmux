@@ -30,6 +30,7 @@ type SrtSpec struct {
 	AllowPublicInternet       bool                `json:"allowPublicInternet"`
 	GitHubPush                bool                `json:"githubPush,omitempty"`
 	AllowSSHAgent             bool                `json:"allowSSHAgent,omitempty"`
+	SSHAgentSockets           []string            `json:"sshAgentSockets,omitempty"`
 	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
 	LoopbackPortMaps          []LoopbackPortMap   `json:"loopbackPortMaps,omitempty"`
 	AllowedHosts              []string            `json:"allowedHosts,omitempty"`
@@ -433,6 +434,7 @@ func SrtWorktree(worktree string) (allowWrite, denyWrite []string, err error) {
 		filepath.Join(worktree, ".git"),
 		filepath.Join(git.Dir, "commondir"),
 		filepath.Join(git.Dir, "gitdir"),
+		filepath.Join(git.Dir, "config.worktree"),
 		filepath.Join(git.Common, "hooks"),
 		filepath.Join(git.Common, "config"),
 	})
@@ -475,6 +477,7 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 			filepath.Join(repo, ".git", "config"),
 			filepath.Join(repo, ".git", "config.worktree"),
 			filepath.Join(repo, ".git", "modules"),
+			filepath.Join(repo, ".git", "worktrees"),
 		}), nil
 	}
 	hooks := filepath.Join(git.Common, "hooks")
@@ -486,6 +489,7 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 		filepath.Join(git.Common, "config"),
 		filepath.Join(git.Common, "config.worktree"),
 		filepath.Join(git.Common, "modules"),
+		filepath.Join(git.Common, "worktrees"),
 	}
 	if git.Dir != git.Common {
 		deny = append(deny,
@@ -592,52 +596,84 @@ func SrtSSHAuthSock(raw string) string {
 	return p
 }
 
+// SrtSSHAuthSockPaths returns both the cleaned host SSH_AUTH_SOCK path and its
+// symlink-resolved real path (when different) so symlinked agent sockets are
+// both hidden when opt-in is off and reachable when opt-in is "agent".
+func SrtSSHAuthSockPaths(raw string) []string {
+	p := SrtSSHAuthSock(raw)
+	if p == "" {
+		return nil
+	}
+	out := []string{p}
+	if resolved, err := filepath.EvalSymlinks(p); err == nil {
+		rc := filepath.Clean(resolved)
+		if rc != "" && rc != p {
+			out = append(out, rc)
+		}
+	}
+	return out
+}
+
 // SrtApplySSHOptIn adjusts a base denyRead list for Standard-mode per-repo
 // remote-SSH opt-in.
-//   - When sshOptIn != "agent", any host SSH_AUTH_SOCK socket is explicitly
-//     added to denyRead so non-default agent paths cannot be reached.
+//   - When sshOptIn != "agent", any host SSH_AUTH_SOCK socket (and its
+//     symlink-resolved target) is explicitly added to denyRead.
 //   - Under "agent", ~/.ssh is replaced by SrtSSHAgentDenyRead (leaving only
-//     config and known_hosts readable), and a valid host SSH_AUTH_SOCK is
-//     unmasked and returned in allowRead when a parent dir stays in denyRead.
+//     config and known_hosts readable), and a valid host SSH_AUTH_SOCK (plus
+//     resolved target) is unmasked and returned in allowRead when a parent dir
+//     stays in denyRead.
 //   - Under "readonly", ~/.ssh is removed from denyRead (remaining read-only
 //     under bwrap, never writable) while SSH_AUTH_SOCK stays denied.
 func SrtApplySSHOptIn(denyRead []string, home, sshOptIn, sshAuthSock string) (deny, allowRead []string, sock string) {
-	hostSock := SrtSSHAuthSock(sshAuthSock)
+	hostSocks := SrtSSHAuthSockPaths(sshAuthSock)
 	if home == "" || (sshOptIn != SSHOptInAgent && sshOptIn != SSHOptInReadOnly) {
-		return appendNonEmptyPath(denyRead, hostSock), nil, ""
+		return appendNonEmptyPaths(denyRead, hostSocks), nil, ""
 	}
 	sshDir := filepath.Clean(filepath.Join(home, ".ssh"))
-	if sshOptIn == SSHOptInAgent {
-		sock = hostSock
+	drop := []string{sshDir}
+	if sshOptIn == SSHOptInAgent && len(hostSocks) > 0 {
+		sock = hostSocks[0]
+		drop = append(drop, hostSocks...)
 	}
-	out := filterOutPaths(denyRead, sshDir, sock)
+	out := filterOutSet(denyRead, drop)
 	if sshOptIn == SSHOptInAgent {
 		out = append(out, SrtSSHAgentDenyRead(home)...)
-	} else if hostSock != "" {
-		out = append(out, hostSock)
+	} else {
+		out = append(out, hostSocks...)
 	}
 	deny = clean(out)
-	if sock != "" && pathUnderAny(sock, deny) {
-		allowRead = []string{sock}
+	if sock != "" {
+		for _, hs := range hostSocks {
+			if pathUnderAny(hs, deny) {
+				allowRead = append(allowRead, hs)
+			}
+		}
+		allowRead = clean(allowRead)
 	}
 	return deny, allowRead, sock
 }
 
-func appendNonEmptyPath(list []string, p string) []string {
-	if p == "" {
+func appendNonEmptyPaths(list, extra []string) []string {
+	if len(extra) == 0 {
 		return list
 	}
-	return clean(append(append([]string(nil), list...), p))
+	out := append([]string(nil), list...)
+	return clean(append(out, extra...))
 }
 
-func filterOutPaths(list []string, dropA, dropB string) []string {
+func filterOutSet(list, drop []string) []string {
+	skip := make(map[string]bool, len(drop))
+	for _, d := range drop {
+		if d != "" {
+			skip[filepath.Clean(d)] = true
+		}
+	}
 	out := make([]string, 0, len(list))
 	for _, p := range list {
 		cp := filepath.Clean(p)
-		if cp == dropA || (dropB != "" && cp == dropB) {
-			continue
+		if !skip[cp] {
+			out = append(out, cp)
 		}
-		out = append(out, cp)
 	}
 	return out
 }

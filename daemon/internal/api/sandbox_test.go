@@ -487,6 +487,25 @@ func TestSessionSandboxAllow_PersistHostPortFolderAndGuards(t *testing.T) {
 		}
 	}
 
+	// 4b. Strict-mode repo rejects persist=true BEFORE touching srt-ctl.sock.
+	strictPolicy := walls.RepoPolicy{Mode: walls.RepoModeStrict}
+	if err := st.SetRepoSandbox(repo, strictPolicy); err != nil {
+		t.Fatal(err)
+	}
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"domain":"should-not-widen.example","persist":true}`, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("strict repo persist=true: want 400, got %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case cmd := <-gotCh:
+		t.Fatalf("strict repo persist=true sent live control command before rejecting: %+v", cmd)
+	default:
+	}
+	// Restore Standard mode for token gate check below.
+	if err := st.SetRepoSandbox(repo, view.Policy); err != nil {
+		t.Fatal(err)
+	}
+
 	// 5. API token gate: local caller without daemon API token is refused.
 	s.SetAPIToken("daemon-secret-token")
 	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"folder":"/opt/a"}`, nil)

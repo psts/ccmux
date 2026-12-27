@@ -588,3 +588,38 @@ func TestSupervisorDevMuxSocketLifecycleAndOrdering(t *testing.T) {
 		t.Fatal("expected SandboxChanged to fire on start/stop/unwall")
 	}
 }
+
+func TestSrtDropInTextOnlyBindsSafeTmpSSHAgentSockets(t *testing.T) {
+	spec := &walls.SrtSpec{
+		AllowSSHAgent: true,
+		AllowUnixSockets: []string{
+			"/tmp/ccmuxd-1000/s/s1.d/runner.sock",
+			"/tmp/ccmuxd-1000/s/s1.d/dev-mux.sock",
+			"/tmp/ssh-abc/agent.1",
+		},
+		SSHAgentSockets: []string{
+			"/tmp/ssh-abc/agent.1",
+			"/run/user/1000/openssh_agent",
+			"/tmp/evil\nProtectSystem=no",
+			"/tmp/bad:colon",
+			"/tmp/has space",
+		},
+	}
+	got := srtDropInText(spec)
+	if !strings.Contains(got, "PrivateTmp=yes\n") {
+		t.Fatalf("missing PrivateTmp=yes: %q", got)
+	}
+	if !strings.Contains(got, "BindReadOnlyPaths=/tmp/ssh-abc/agent.1\n") {
+		t.Fatalf("missing safe /tmp ssh agent bind: %q", got)
+	}
+	for _, forbidden := range []string{"runner.sock", "dev-mux.sock", "openssh_agent", "ProtectSystem=no", "bad:colon", "has space"} {
+		if strings.Contains(got, forbidden) {
+			t.Fatalf("drop-in unexpectedly contained %q: %q", forbidden, got)
+		}
+	}
+	// When AllowSSHAgent is false, no BindReadOnlyPaths are emitted.
+	spec.AllowSSHAgent = false
+	if got := srtDropInText(spec); got != srtTmpDropIn {
+		t.Fatalf("AllowSSHAgent=false drop-in = %q, want %q", got, srtTmpDropIn)
+	}
+}

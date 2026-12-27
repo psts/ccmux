@@ -124,27 +124,32 @@ func (m *Manager) ResolveWorkspaceTarget(wsID string, port int) devhost.Target {
 	if cached, ok := m.lookupCachedTarget(wsID, port); ok {
 		return cached
 	}
-	routePort, heldBy, held := m.workspacePortState(wsID, port)
+	routePort, heldBy, held, found := m.workspacePortState(wsID, port)
+	if !found {
+		target := devhost.Target{}
+		m.storeCachedTarget(wsID, port, target)
+		return target
+	}
 	sockets := m.workspaceDevMux(wsID)
 	target := resolvePortTarget(port, routePort, heldBy, held, sockets)
 	m.storeCachedTarget(wsID, port, target)
 	return target
 }
 
-func (m *Manager) workspacePortState(wsID string, port int) (routePort int, heldBy string, held map[int]bool) {
+func (m *Manager) workspacePortState(wsID string, port int) (routePort int, heldBy string, held map[int]bool, found bool) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	e := m.byID[wsID]
 	if e == nil {
-		return 0, "", nil
+		return 0, "", nil, false
 	}
 	held = listenerPorts(e.ws)
 	for _, h := range e.ws.Hostnames {
 		if h.Port == port {
-			return h.RoutePort(), h.HeldBy, held
+			return h.RoutePort(), h.HeldBy, held, true
 		}
 	}
-	return 0, "", nil
+	return 0, "", nil, false
 }
 
 type hostnameStamp struct {
