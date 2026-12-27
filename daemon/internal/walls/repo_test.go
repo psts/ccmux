@@ -10,7 +10,7 @@ import (
 
 func TestDefaultRepoPolicy(t *testing.T) {
 	p := DefaultRepoPolicy()
-	if p.Mode != RepoModeStandard || p.DenyRepoEnv {
+	if p.Mode != RepoModeStandard || p.DenyRepoEnv || p.SSHOptIn != SSHOptInOff {
 		t.Fatalf("unexpected defaults: %+v", p)
 	}
 	if p.ExtraWrite == nil || p.AllowedPorts == nil || p.AllowedHosts == nil {
@@ -29,10 +29,14 @@ func TestRepoPolicyNormalizeAndValidate(t *testing.T) {
 		AllowedPorts: []int{5432, 3000, 5432},
 		AllowedHosts: []string{" API.Example.com ", "*.internal.test", "api.example.com", " "},
 		DenyRepoEnv:  true,
+		SSHOptIn:     " AGENT ",
 	}
 	p.Normalize()
 	if p.Mode != RepoModeStrict {
 		t.Fatalf("Mode = %q, want strict", p.Mode)
+	}
+	if p.SSHOptIn != SSHOptInAgent {
+		t.Fatalf("SSHOptIn = %q, want agent", p.SSHOptIn)
 	}
 	if !slices.Equal(p.ExtraWrite, []string{"/opt/a", "/opt/b"}) {
 		t.Fatalf("ExtraWrite = %v", p.ExtraWrite)
@@ -126,6 +130,21 @@ func TestRepoPolicyValidateRejectsBadInputs(t *testing.T) {
 	okHosts.AllowedHosts = []string{"example.com", "*.example.com", "example.com:8443", "127.0.0.1:5432", "localhost:3000", "[::1]:8080"}
 	if err := okHosts.ValidateForHome(home); err != nil {
 		t.Fatalf("valid hosts rejected: %v", err)
+	}
+
+	for _, badSSH := range []string{"off", "rw", "full", "keys", "yes"} {
+		p := DefaultRepoPolicy()
+		p.SSHOptIn = badSSH
+		if err := p.ValidateForHome(home); !errors.Is(err, ErrBadSettings) {
+			t.Errorf("SSHOptIn %q: want ErrBadSettings, got %v", badSSH, err)
+		}
+	}
+	for _, okSSH := range []string{SSHOptInOff, SSHOptInAgent, SSHOptInReadOnly} {
+		p := DefaultRepoPolicy()
+		p.SSHOptIn = okSSH
+		if err := p.ValidateForHome(home); err != nil {
+			t.Errorf("SSHOptIn %q rejected: %v", okSSH, err)
+		}
 	}
 }
 

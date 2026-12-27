@@ -975,7 +975,10 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .sb-mode-desc { font-size: 12px; color: var(--muted); line-height: 1.4; }
 .sb-toggle { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line2); background: var(--card); cursor: pointer; }
 .sb-sec { display: flex; flex-direction: column; gap: 6px; }
+.sb-label-row { display: flex; align-items: center; gap: 8px; }
 .sb-label { font-size: 12.5px; font-weight: 600; color: var(--fg2); }
+.sb-ssh-pill { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--amber-bg); border: 1px solid var(--amber-line); color: var(--amber); }
+.sb-ssh-warn { margin-top: 4px; font-size: 11.5px; line-height: 1.4; color: var(--amber); }
 .sb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .sb-empty { font-size: 12px; color: var(--muted); padding: 2px 0; }
 .sb-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; border-radius: 6px; background: var(--soft); border: 1px solid var(--line); }

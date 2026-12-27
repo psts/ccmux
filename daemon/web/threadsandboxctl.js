@@ -443,6 +443,34 @@
       return add(row, cb, copy);
     }
 
+    function sshPicker() {
+      const sec = el("div", "sb-sec");
+      const badge = SB.sshBadgeText(st.draft.sshOptIn);
+      const head = add(el("div", "sb-label-row"),
+        el("div", "sb-label", "Remote SSH"),
+        badge ? el("span", "sb-ssh-pill", badge) : null);
+      add(sec, head);
+      const box = el("div", "sb-modes");
+      for (const m of SB.SSH_MODES) {
+        const active = (st.draft.sshOptIn || "") === m.id;
+        const row = el("label", "sb-mode" + (active ? " on" : ""));
+        const radio = el("input", "sb-radio");
+        Object.assign(radio, { type: "radio", name: "sb-ssh", value: m.id, checked: active });
+        radio.onchange = () => { st.draft.sshOptIn = m.id; st.note = ""; draw(); };
+        const copy = add(el("span", "sb-mode-copy"),
+          el("span", "sb-mode-name", m.label),
+          el("span", "sb-mode-desc", m.summary),
+          m.warning && active ? el("span", "sb-ssh-warn", m.warning) : null);
+        add(row, radio, copy);
+        add(box, row);
+      }
+      add(sec, box);
+      if (st.draft.sshOptIn && st.draft.mode !== "standard") {
+        add(sec, el("div", "sb-empty", "Applies to Standard sessions only. Strict mode, task builders, and helpers always hide ~/.ssh."));
+      }
+      return sec;
+    }
+
     function draw() {
       const sheet = d.sheet();
       sheet.textContent = "";
@@ -467,6 +495,7 @@
       add(body,
         modePicker(),
         envToggle(),
+        sshPicker(),
         listSection("Extra writable folders", "/home/you/.cargo", "extraWrite", "folderInput", SB.validateFolder, false),
         listSection("Allowed local ports", "5432", "allowedPorts", "portInput", SB.validatePort, true),
         listSection("Allowed hosts", "db.internal:5432 or *.example.com", "allowedHosts", "hostInput", SB.validateHost, false),

@@ -25,13 +25,41 @@
 
   const VALID_MODES = new Set(MODES.map((m) => m.id));
 
+  const SSH_MODES = [
+    {
+      id: "",
+      label: "Off (default)",
+      summary: "All of ~/.ssh and host SSH agents stay hidden.",
+    },
+    {
+      id: "agent",
+      label: "SSH agent only (recommended)",
+      summary: "Forwards SSH_AUTH_SOCK and exposes read-only ~/.ssh/config and known_hosts. Private keys stay hidden.",
+    },
+    {
+      id: "readonly",
+      label: "Read-only ~/.ssh",
+      summary: "Exposes ~/.ssh read-only to Standard sessions (never writable).",
+      warning: "Warning: Standard sessions in this repo can read your SSH private keys. Prefer SSH agent only or host-managed SSH tunnels when possible.",
+    },
+  ];
+
+  const VALID_SSH_MODES = new Set(SSH_MODES.map((m) => m.id));
+
+  function sshBadgeText(sshOptIn) {
+    if (sshOptIn === "agent") return "SSH agent";
+    if (sshOptIn === "readonly") return "SSH ~/.ssh (ro)";
+    return "";
+  }
+
   // menuLabel formats the repo right-click menu entry. Never guesses a mode
   // when the daemon answer is missing or failed.
   function menuLabel(data) {
     if (data === undefined) return "Sandbox: …";
     const mode = data && data.policy && typeof data.policy.mode === "string" ? data.policy.mode : "";
     if (!VALID_MODES.has(mode)) return "Sandbox: unknown";
-    return `Sandbox: ${mode}`;
+    const ssh = mode === "standard" && data.policy ? sshBadgeText(data.policy.sshOptIn) : "";
+    return ssh ? `Sandbox: ${mode} · ${ssh}` : `Sandbox: ${mode}`;
   }
 
   // draftFrom builds an editable dialog state from a GET /v1/workspaces/{id}/sandbox response.
@@ -40,6 +68,7 @@
     return {
       mode: VALID_MODES.has(p.mode) ? p.mode : "standard",
       denyRepoEnv: !!p.denyRepoEnv,
+      sshOptIn: VALID_SSH_MODES.has(p.sshOptIn) ? p.sshOptIn : "",
       extraWrite: Array.isArray(p.extraWrite) ? [...p.extraWrite] : [],
       allowedPorts: Array.isArray(p.allowedPorts) ? [...p.allowedPorts] : [],
       allowedHosts: Array.isArray(p.allowedHosts) ? [...p.allowedHosts] : [],
@@ -94,6 +123,7 @@
     return {
       mode: draft.mode,
       denyRepoEnv: !!draft.denyRepoEnv,
+      sshOptIn: VALID_SSH_MODES.has(draft.sshOptIn) ? draft.sshOptIn : "",
       extraWrite: [...(draft.extraWrite || [])],
       allowedPorts: [...(draft.allowedPorts || [])],
       allowedHosts: [...(draft.allowedHosts || [])],
@@ -341,6 +371,8 @@
 
   const api = {
     MODES,
+    SSH_MODES,
+    sshBadgeText,
     menuLabel,
     draftFrom,
     validateFolder,

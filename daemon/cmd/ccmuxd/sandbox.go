@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -78,6 +77,8 @@ type sandbox struct {
 	// siblingBridge forwards ephemeral host loopback ports to same-window
 	// sibling workspaces (whether unsandboxed or behind their own dev-mux.sock).
 	siblingBridge *devhost.Forwarder
+	// sshAuthSock returns the host's SSH_AUTH_SOCK path (defaults to os.Getenv).
+	sshAuthSock func() string
 }
 
 func newSandbox(mgr *manager.Manager) *sandbox {
@@ -351,6 +352,23 @@ type siblingSig struct {
 	HostPort int    `json:"hostPort,omitempty"`
 }
 
+func (s *sandbox) hostSSHAuthSock() string {
+	if s.sshAuthSock != nil {
+		return s.sshAuthSock()
+	}
+	return os.Getenv("SSH_AUTH_SOCK")
+}
+
+// effectiveSSHOptIn returns the active per-repo SSH opt-in ("agent" or
+// "readonly") for Standard-mode interactive sessions only. Strict repo mode,
+// task builders, and thread helpers always return "" (all of ~/.ssh denied).
+func (s *sandbox) effectiveSSHOptIn(sess store.RunnerSession, res resolvedSessionSandbox) string {
+	if res.mode != walls.RepoModeStandard || sess.Role != "" {
+		return walls.SSHOptInOff
+	}
+	return res.policy.SSHOptIn
+}
+
 func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) string {
 	type sigInput struct {
 		GlobalOn       bool             `json:"globalOn"`
@@ -362,6 +380,7 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 		ChromePoolPort int              `json:"chromePoolPort,omitempty"`
 		SiblingPorts   []siblingSig     `json:"siblingPorts,omitempty"`
 		TunnelPorts    []int            `json:"tunnelPorts,omitempty"`
+		SSHAuthSock    string           `json:"sshAuthSock,omitempty"`
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
@@ -375,6 +394,9 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 					in.ChromePoolPort = p
 				}
 				in.SiblingPorts = s.siblingSignature(sess, res)
+				if res.policy.SSHOptIn == walls.SSHOptInAgent {
+					in.SSHAuthSock = walls.SrtSSHAuthSock(s.hostSSHAuthSock())
+				}
 			}
 		}
 	}
@@ -440,17 +462,23 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		return nil, err
 	}
 	ctlSock := paths.ControlSocket(sess.ID)
+	sshOptIn := s.effectiveSSHOptIn(sess, res)
+	denyRead, sshSock := s.srtSessionDenyRead(sess, paths, ctlSock, res, sshOptIn)
+	unixSocks := s.srtUnixSockets(sess, paths)
+	if sshSock != "" {
+		unixSocks = append(unixSocks, sshSock)
+	}
 	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
-		DenyRead:             s.srtSessionDenyRead(sess, paths, ctlSock, res),
+		DenyRead:             denyRead,
 		AllowPublicInternet:  true,
 		GitHubPush:           res.mode == walls.RepoModeStandard && sess.Role == "",
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),
-		AllowUnixSockets:     s.srtUnixSockets(sess, paths),
+		AllowUnixSockets:     unixSocks,
 		// On Linux, srt's apply-seccomp blocks all socket(AF_UNIX, ...) calls
 		// unconditionally, which breaks serve.mjs listening on WalledSocket and
 		// hooks connecting to hooksSock. Keep Unix socket creation allowed and
@@ -463,7 +491,7 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		ViolationLog:        paths.ViolationsFile(sess.ID),
 		CheckWriteDir:       checkWriteDir,
 		CheckReadOnlyDir:    s.home,
-		CheckHiddenPaths:    s.srtHiddenChecks(ctlSock),
+		CheckHiddenPaths:    s.srtHiddenChecks(ctlSock, sshOptIn),
 	}
 	spec.Normalize()
 	return spec, nil
@@ -472,6 +500,9 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, res resolvedSessionSandbox) (allowWrite, denyWrite []string, checkWriteDir string, err error) {
 	ownDir := paths.OwnDir(sess.ID)
 	allowWrite, denyWrite = s.srtHarnessPaths(sess, ownDir)
+	if s.home != "" {
+		denyWrite = append(denyWrite, filepath.Join(s.home, ".ssh"))
+	}
 	allowWrite = append(allowWrite, "/tmp", s.caches)
 	allowWrite = append(allowWrite, res.set.ExtraWrite...)
 	checkWriteDir = ownDir
@@ -504,12 +535,12 @@ func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, 
 	return allowWrite, denyWrite, checkWriteDir, nil
 }
 
-func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Paths, ctlSock string, res resolvedSessionSandbox) []string {
+func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Paths, ctlSock string, res resolvedSessionSandbox, sshOptIn string) ([]string, string) {
 	deny := s.srtDenyRead(paths, ctlSock)
 	if sess.Role == "" && res.policy.DenyRepoEnv && res.repo != "" {
 		deny = append(deny, walls.SrtRepoEnvDenyRead(res.repo)...)
 	}
-	return deny
+	return walls.SrtApplySSHOptIn(deny, s.home, sshOptIn, s.hostSSHAuthSock())
 }
 
 func (s *sandbox) srtSessionBaseLoopbackPorts(res resolvedSessionSandbox) []int {
@@ -742,10 +773,9 @@ func (s *sandbox) srtUnixSockets(sess store.RunnerSession, paths runner.Paths) [
 	return out
 }
 
-func (s *sandbox) srtHiddenChecks(ctlSock string) []string {
+func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 	uid := os.Getuid()
-	return []string{
-		filepath.Join(s.home, ".ssh"),
+	checks := []string{
 		privateDir(),
 		configDir(),
 		filepath.Join(s.home, ".claude", ".credentials.json"),
@@ -753,49 +783,16 @@ func (s *sandbox) srtHiddenChecks(ctlSock string) []string {
 		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", uid)),
 		fmt.Sprintf("/run/user/%d/bus", uid),
 	}
-}
-
-// sessionWalls is runner.Config.Walls: a thread member or a task's builder
-// is walled into its worktree, plus what Claude Code writes under home. A
-// member that only reads yet (it is still in its repo's own folder) gets
-// no worktree: its repo stays read-only, as its fence has it.
-func (s *sandbox) sessionWalls(sess store.RunnerSession) (*walls.Plan, error) {
-	if sess.Role == "" {
-		return nil, nil
+	switch sshOptIn {
+	case walls.SSHOptInReadOnly:
+		// ~/.ssh is intentionally exposed read-only for this repo's Standard sessions.
+	case walls.SSHOptInAgent:
+		// Verify private key files inside ~/.ssh remain hidden while config/known_hosts are readable.
+		checks = append(checks, walls.SrtSSHAgentDenyRead(s.home)...)
+	default:
+		checks = append(checks, filepath.Join(s.home, ".ssh"))
 	}
-	set, on, err := s.on()
-	if err != nil || !on {
-		return nil, err
-	}
-	plan, err := s.base(set)
-	if err != nil {
-		return nil, err
-	}
-	s.addSDKHomeWalls(plan, sess)
-	hide(plan, s.jobs)
-	// Claude Code's own sandbox around its shell commands too, when the
-	// person asked for it. A host that lacks what it needs starts nothing:
-	// asked for and silently left out is the one thing walls never are.
-	if plan.ShellBox = set.ShellBox; set.ShellBox && !s.host.Last().ClaudeSandbox() {
-		return nil, errors.New("the sandbox for shell commands is on, and this host lacks what it needs (bubblewrap that works, and socat). " + walls.Fix)
-	}
-	if sess.Worktree == "" || sess.Cwd != sess.Worktree {
-		return plan, nil
-	}
-	if err := plan.WorktreeWalls(sess.Worktree); err != nil {
-		return nil, fmt.Errorf("its worktree cannot be walled: %w", err)
-	}
-	return plan, nil
-}
-
-func (s *sandbox) addSDKHomeWalls(plan *walls.Plan, sess store.RunnerSession) {
-	if sess.SDKName() != store.SDKAntigravity {
-		return
-	}
-	if err := walls.MakeAntigravityFolders(s.home); err != nil {
-		log.Printf("sandbox: a folder Antigravity needs behind walls could not be made: %v", err)
-	}
-	plan.AntigravityHome(s.home)
+	return checks
 }
 
 // jobWalls is jobs.Manager.Walls: a merge or a tidy-up is walled into the

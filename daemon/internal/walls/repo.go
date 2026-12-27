@@ -21,6 +21,15 @@ const (
 	RepoModeOff      RepoMode = "off"
 )
 
+// SSHOptIn selects optional remote-SSH access for a repo's Standard-mode
+// sessions (never applied to Strict repo mode, task builders, or thread
+// helpers).
+const (
+	SSHOptInOff      = ""
+	SSHOptInAgent    = "agent"
+	SSHOptInReadOnly = "readonly"
+)
+
 // RepoPolicy holds per-repo sandbox settings keyed by the repo's main folder.
 type RepoPolicy struct {
 	Mode         RepoMode `json:"mode"`
@@ -28,6 +37,7 @@ type RepoPolicy struct {
 	AllowedPorts []int    `json:"allowedPorts"`
 	AllowedHosts []string `json:"allowedHosts"`
 	DenyRepoEnv  bool     `json:"denyRepoEnv"`
+	SSHOptIn     string   `json:"sshOptIn"`
 }
 
 const (
@@ -44,6 +54,7 @@ func DefaultRepoPolicy() RepoPolicy {
 		AllowedPorts: []int{},
 		AllowedHosts: []string{},
 		DenyRepoEnv:  false,
+		SSHOptIn:     SSHOptInOff,
 	}
 }
 
@@ -55,6 +66,7 @@ func (p *RepoPolicy) Normalize() {
 	p.ExtraWrite = normalizeExtraPaths(p.ExtraWrite)
 	p.AllowedPorts = normalizePorts(p.AllowedPorts)
 	p.AllowedHosts = normalizeHosts(p.AllowedHosts)
+	p.SSHOptIn = strings.ToLower(strings.TrimSpace(p.SSHOptIn))
 }
 
 func normalizeExtraPaths(raw []string) []string {
@@ -123,7 +135,19 @@ func (p RepoPolicy) ValidateForHome(home string) error {
 	if err := validateRepoPorts(p.AllowedPorts); err != nil {
 		return err
 	}
-	return validateRepoHosts(p.AllowedHosts)
+	if err := validateRepoHosts(p.AllowedHosts); err != nil {
+		return err
+	}
+	return validateRepoSSHOptIn(p.SSHOptIn)
+}
+
+func validateRepoSSHOptIn(opt string) error {
+	switch opt {
+	case SSHOptInOff, SSHOptInAgent, SSHOptInReadOnly:
+		return nil
+	default:
+		return badRepoSetting("sshOptIn %q must be \"\", \"agent\", or \"readonly\"", opt)
+	}
 }
 
 func badRepoSetting(format string, args ...any) error {

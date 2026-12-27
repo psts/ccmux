@@ -49,14 +49,8 @@ type Spec struct {
 	// SDK names which runner backend this spec starts ("claude" when empty,
 	// or "antigravity"). Used to detect cross-SDK restarts.
 	SDK string `json:"sdk,omitempty"`
-	// Walls is what a walled session's runner checks before it starts
-	// (walls.Check), and Plan the walls themselves, which the supervisor
-	// writes as the unit's drop-in file (sessionwalls.go). Both nil for a
-	// session that runs open or under Srt.
-	Walls *walls.Expect `json:"walls,omitempty"`
-	Plan  *walls.Plan   `json:"-"`
-	// Srt wraps a walled session through srtwrap instead of a systemd
-	// filesystem drop-in; SrtSpec is written atomically to Srt.SpecFile.
+	// Srt wraps a walled session through srtwrap; SrtSpec is written
+	// atomically to Srt.SpecFile. Nil for a session that runs open.
 	Srt     *SrtExec       `json:"srt,omitempty"`
 	SrtSpec *walls.SrtSpec `json:"-"`
 	// SandboxMode ("strict", "standard", or "off") and SandboxSig record the
@@ -205,16 +199,11 @@ type Config struct {
 	// is now (agent.go). Nil on a daemon with no agents: an agent's session
 	// then fails its start, and says so.
 	Agent func(store.RunnerSession) (AgentStart, error)
-	// Walls is the walls a session starts behind, asked at every start: nil
-	// (the func, or its answer) for one that runs open, an error for one
-	// that must not start at all (the sandbox is on and this host cannot
-	// wall it). The runner's own folders are added to the answer here.
-	Walls func(store.RunnerSession) (*walls.Plan, error)
 	// SrtWrap installs the bundled srt sandbox wrapper and names its entry
 	// script and node binary.
 	SrtWrap func() (script, node string, err error)
 	// SrtSpec builds the srt sandbox spec for a walled session. Nil (the func
-	// or its answer) falls back to Walls (or open); an error fails the start.
+	// or its answer) runs the session open; an error fails the start.
 	SrtSpec func(sess store.RunnerSession, paths Paths) (*walls.SrtSpec, error)
 	// SandboxMeta returns the effective sandbox mode ("strict", "standard",
 	// or "off") and policy signature recorded on Spec for staleness tracking.
@@ -623,20 +612,14 @@ func ReadSpec(path string) (Spec, error) {
 }
 
 // Exec is the runner-exec verb: it reads the spec and replaces this
-// process with the runner, so systemd supervises the runner itself. A
-// walled session's walls are proved first (walls.Check for legacy drop-ins;
-// srtwrap's own self-check for sp.Srt): the error of one that is not behind
-// them is a walls.ErrNoWalls, which the verb turns into exit status
+// process with the runner (or srtwrap when sp.Srt != nil), so systemd
+// supervises the runner itself. Missing or incomplete srt launcher metadata
+// returns walls.ErrNoWalls, which the verb turns into exit status
 // walls.ExitRefused, and nothing of the session runs.
 func Exec(specPath string) error {
 	sp, err := ReadSpec(specPath)
 	if err != nil {
 		return err
-	}
-	if sp.Walls != nil {
-		if err := walls.Check(*sp.Walls); err != nil {
-			return err
-		}
 	}
 	bin, argv, err := execCommand(sp)
 	if err != nil {

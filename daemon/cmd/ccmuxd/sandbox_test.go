@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -101,93 +102,6 @@ func on() walls.Settings {
 	return s
 }
 
-func TestOnlyTaskAndThreadWorkIsWalled(t *testing.T) {
-	set, host := on(), true
-	sb := testSandbox(t, &set, &host)
-	repo, worktree := gitRepo(t, t.TempDir())
-	for name, sess := range map[string]store.RunnerSession{
-		"a person's own session": {Cwd: repo},
-		"a repo's own session":   {Cwd: repo, Kind: store.SessionLead},
-		"a repo's co-worker":     {Cwd: repo, Kind: store.SessionCoworker},
-		"a role agent":           {Cwd: repo, Kind: store.SessionAgent},
-	} {
-		if plan, err := sb.sessionWalls(sess); plan != nil || err != nil {
-			t.Errorf("%s works in the person's own folders and runs open: %+v %v", name, plan, err)
-		}
-	}
-	for _, role := range []string{store.RoleBuilder, store.RoleHelper, store.RoleLead} {
-		plan, err := sb.sessionWalls(store.RunnerSession{Role: role, Repo: repo, Worktree: worktree, Cwd: worktree})
-		if err != nil || plan == nil {
-			t.Fatalf("a %s is walled: %v", role, err)
-		}
-		if !slices.Contains(plan.Write, worktree) || slices.Contains(plan.Write, repo) || slices.Contains(plan.Write, filepath.Join(repo, ".git")) {
-			t.Errorf("a %s writes its worktree, not its repo: %v", role, plan.Write)
-		}
-	}
-}
-
-func TestAWalledSessionsPlan(t *testing.T) {
-	set, host := on(), true
-	set.ExtraWrite = []string{"/opt/cache"}
-	sb := testSandbox(t, &set, &host)
-	repo, worktree := gitRepo(t, t.TempDir())
-	plan, err := sb.sessionWalls(store.RunnerSession{Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree})
-	if err != nil {
-		t.Fatal(err)
-	}
-	claude := filepath.Join(sb.home, ".claude")
-	for _, want := range []string{filepath.Join(claude, "projects"), "/opt/cache"} {
-		if !slices.Contains(plan.Caches, want) {
-			t.Errorf("not opened: %s (%v)", want, plan.Caches)
-		}
-	}
-	// The caches are the walled units' own, in the place of the person's:
-	// those hold what the person's other sessions run and build from. One
-	// that is not on this host (~/.npm here) is not made up.
-	apart := map[string]string{}
-	for _, a := range plan.Apart {
-		apart[a.To] = a.From
-	}
-	for _, cache := range []string{filepath.Join(sb.home, ".cache"), filepath.Join(sb.home, "go", "pkg", "mod")} {
-		from := apart[cache]
-		if from == "" || !strings.HasPrefix(from, sb.caches+string(filepath.Separator)) {
-			t.Errorf("%s must be a folder of the walled units' own: %q", cache, from)
-		}
-		if _, err := os.Stat(from); err != nil {
-			t.Errorf("and it is made before the start: %v", err)
-		}
-	}
-	if len(plan.Apart) != 2 {
-		t.Errorf("only the caches that are there: %+v", plan.Apart)
-	}
-	// Claude Code's own folder and its state file with the rest: what is
-	// written there runs in the person's next session, outside the walls.
-	for _, never := range []string{sb.home, filepath.Join(sb.home, ".cache"), filepath.Join(sb.home, "go", "pkg", "mod"), filepath.Join(sb.home, "go"), filepath.Join(sb.home, "go", "bin"), filepath.Join(sb.home, ".config"), claude, filepath.Join(sb.home, ".claude.json"), filepath.Join(claude, "hooks"), filepath.Join(claude, "settings.json")} {
-		if slices.Contains(plan.Caches, never) || slices.Contains(plan.Write, never) {
-			t.Errorf("%s must stay closed", never)
-		}
-	}
-	for _, sealed := range []string{filepath.Join(claude, "settings.json"), filepath.Join(claude, "hooks"), filepath.Join(sb.home, ".claude.json")} {
-		if !slices.Contains(plan.Sealed, sealed) {
-			t.Errorf("%s is sealed, and the unit's check tries it: %v", sealed, plan.Sealed)
-		}
-	}
-	for _, own := range []string{"shell-snapshots", "session-env", "sessions"} {
-		if !slices.Contains(plan.Private, filepath.Join(claude, own)) {
-			t.Errorf("%s is sourced or read by the session that owns it, so each walled unit has its own: %v", own, plan.Private)
-		}
-	}
-	if !slices.Contains(plan.Outside, sb.home) || !slices.Contains(plan.Outside, claude) {
-		t.Errorf("home and Claude Code's folder are what the check tries a write on: %v", plan.Outside)
-	}
-	if plan.NoNetwork || plan.ShellBox {
-		t.Errorf("a session keeps its network, and has no shell sandbox unless asked: %+v", plan)
-	}
-	if len(plan.Hidden) < 2 || !strings.HasSuffix(plan.Hidden[0], "/bus") {
-		t.Errorf("the user's bus is hidden, or `systemd-run --user` is the way out: %v", plan.Hidden)
-	}
-}
-
 // What opens a door outside the walls to whoever reads it is hidden from
 // every walled unit: the API token's folder, the daemon's config folder
 // (the bus's secret, the accounts' keys), and the other kind of unit's
@@ -197,46 +111,22 @@ func TestTheDaemonsSecretsAreHiddenFromEveryWalledUnit(t *testing.T) {
 	sb := testSandbox(t, &set, &host)
 	sb.sessions, sb.sockets, sb.jobs = "/state/sessions", "/run/ccmuxd/s", "/state/jobs"
 	repo, worktree := gitRepo(t, t.TempDir())
-	session, err := sb.sessionWalls(store.RunnerSession{Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree})
-	if err != nil {
-		t.Fatal(err)
-	}
 	job, err := sb.jobWalls(jobs.New{Kind: taskq.MergeKind, Input: taskq.LandInput{Work: []taskq.Work{{RepoPath: repo, Worktree: worktree}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for name, plan := range map[string]*walls.Plan{"a session": session, "a job": job} {
-		for _, secret := range []string{privateDir(), configDir(), filepath.Dir(apiTokenFile())} {
-			if !slices.Contains(plan.Hidden, secret) {
-				t.Errorf("%s can read %s: %v", name, secret, plan.Hidden)
-			}
+	for _, secret := range []string{privateDir(), configDir(), filepath.Dir(apiTokenFile())} {
+		if !slices.Contains(job.Hidden, secret) {
+			t.Errorf("a job can read %s: %v", secret, job.Hidden)
 		}
-	}
-	if !slices.Contains(session.Hidden, "/state/jobs") {
-		t.Errorf("a session sees the jobs' specs, which carry the daemon's environment: %v", session.Hidden)
 	}
 	for _, theirs := range []string{"/state/sessions", "/run/ccmuxd/s"} {
 		if !slices.Contains(job.Hidden, theirs) {
 			t.Errorf("a job sees %s: a session's spec carries its bus token, and its socket takes a prompt: %v", theirs, job.Hidden)
 		}
 	}
-	// A session's own kind of folder is not hidden from it whole: it sees
-	// its own part (runner.Config.plan).
-	if slices.Contains(session.Hidden, "/state/sessions") || slices.Contains(job.Hidden, "/state/jobs") {
-		t.Error("a unit must still find its own spec")
-	}
-}
-
-func TestAMemberThatOnlyReadsYetGetsNoWorktree(t *testing.T) {
-	set, host := on(), true
-	sb := testSandbox(t, &set, &host)
-	repo, _ := gitRepo(t, t.TempDir())
-	plan, err := sb.sessionWalls(store.RunnerSession{Role: store.RoleLead, Repo: repo, Cwd: repo, ReadOnly: true})
-	if err != nil || plan == nil {
-		t.Fatalf("walled: %v", err)
-	}
-	if len(plan.Write) != 0 {
-		t.Fatalf("its repo stays read-only, as its fence has it: %v", plan.Write)
+	if slices.Contains(job.Hidden, "/state/jobs") {
+		t.Error("a job must still find its own spec")
 	}
 }
 
@@ -244,12 +134,13 @@ func TestTheSettingDecidesAndIsNeverGuessed(t *testing.T) {
 	set, host := walls.Defaults(), true
 	sb := testSandbox(t, &set, &host)
 	repo, worktree := gitRepo(t, t.TempDir())
-	builder := store.RunnerSession{Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
-	if plan, err := sb.sessionWalls(builder); plan != nil || err != nil {
-		t.Fatalf("off: no walls: %+v %v", plan, err)
+	paths := runner.Paths{State: "/state/sessions", Runtime: "/run/ccmuxd/s"}
+	builder := store.RunnerSession{ID: "b1", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
+	if spec, err := sb.sessionSrtSpec(builder, paths); spec != nil || err != nil {
+		t.Fatalf("off: no walls: %+v %v", spec, err)
 	}
 	sb.settings = func() (walls.Settings, error) { return walls.Settings{}, errors.New("database is locked") }
-	if _, err := sb.sessionWalls(builder); err == nil || !strings.Contains(err.Error(), "database is locked") {
+	if _, err := sb.sessionSrtSpec(builder, paths); err == nil || !strings.Contains(err.Error(), "database is locked") {
 		t.Fatalf("settings that cannot be read start nothing: a guess of \"off\" would run it open: %v", err)
 	}
 	if _, err := sb.jobWalls(jobs.New{Kind: taskq.MergeKind, Input: taskq.LandInput{}}); err == nil {
@@ -261,30 +152,14 @@ func TestAHostThatCannotWallRefusesTheStartAndSaysWhatToDo(t *testing.T) {
 	set, host := on(), false
 	sb := testSandbox(t, &set, &host)
 	repo, worktree := gitRepo(t, t.TempDir())
-	_, err := sb.sessionWalls(store.RunnerSession{Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree})
-	if err == nil || !strings.Contains(err.Error(), "does not wall a unit") || !strings.Contains(err.Error(), "Settings > Sandbox") {
+	paths := runner.Paths{State: "/state/sessions", Runtime: "/run/ccmuxd/s"}
+	_, err := sb.sessionSrtSpec(store.RunnerSession{ID: "b1", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}, paths)
+	if err == nil || !strings.Contains(err.Error(), "this host cannot run srt") || !strings.Contains(err.Error(), "Settings > Sandbox") {
 		t.Fatalf("session: %v", err)
 	}
 	_, err = sb.jobWalls(jobs.New{Kind: taskq.MergeKind, Input: taskq.LandInput{Work: []taskq.Work{{RepoPath: repo, Worktree: worktree}}}})
 	if err == nil || !strings.Contains(err.Error(), "does not wall a unit") {
 		t.Fatalf("job: %v", err)
-	}
-}
-
-func TestTheShellSandboxIsItsOwnSwitchAndNeedsItsTools(t *testing.T) {
-	set, host := on(), true
-	set.ShellBox = true
-	sb := testSandbox(t, &set, &host)
-	repo, worktree := gitRepo(t, t.TempDir())
-	builder := store.RunnerSession{Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
-	sb.host.Probe()
-	can := sb.host.Last().ClaudeSandbox()
-	plan, err := sb.sessionWalls(builder)
-	switch {
-	case can && (err != nil || plan == nil || !plan.ShellBox):
-		t.Fatalf("asked for on a host that can: %+v %v", plan, err)
-	case !can && (err == nil || !strings.Contains(err.Error(), "sandbox for shell commands")):
-		t.Fatalf("asked for on a host that cannot must refuse the start, never leave it out silently: %v", err)
 	}
 }
 
@@ -1356,5 +1231,152 @@ func TestSessionSrtSpecBridgesAuthorizedTunnels(t *testing.T) {
 	}
 	if sigBefore == sigAfter {
 		t.Fatalf("sandbox signature did not change when authorized tunnels changed: %s", sigBefore)
+	}
+}
+
+func TestSessionSrtSSHOptIn(t *testing.T) {
+	set, srtOK := on(), true
+	sb := testSrtSandbox(t, &set, &srtOK)
+	root := t.TempDir()
+	repo, wt := gitRepo(t, root)
+
+	sshDir := filepath.Join(sb.home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"config", "known_hosts", "id_ed25519", "sand_key"} {
+		if err := os.WriteFile(filepath.Join(sshDir, name), []byte("secret"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sockPath := filepath.Join(t.TempDir(), "ssh-agent.sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	sb.sshAuthSock = func() string { return sockPath }
+
+	st, err := store.Open(filepath.Join(root, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb.repoSandbox = st.RepoSandbox
+
+	paths := runner.Paths{State: "/state/sessions", Runtime: "/run/ccmuxd/s"}
+	stdSess := store.RunnerSession{ID: "s-std", Kind: store.SessionCoworker, Repo: repo, Cwd: repo}
+	builder := store.RunnerSession{ID: "s-bld", Role: store.RoleBuilder, Repo: repo, Worktree: wt, Cwd: wt}
+	helper := store.RunnerSession{ID: "s-hlp", Role: store.RoleHelper, Repo: repo, Worktree: wt, Cwd: wt}
+
+	// 1. Default ("") denies all of ~/.ssh and checks ~/.ssh hidden.
+	pol := walls.DefaultRepoPolicy()
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	specOff, err := sb.sessionSrtSpec(stdSess, paths)
+	if err != nil || specOff == nil {
+		t.Fatalf("off spec: %+v %v", specOff, err)
+	}
+	if !slices.Contains(specOff.DenyRead, sshDir) || !slices.Contains(specOff.CheckHiddenPaths, sshDir) {
+		t.Fatalf("default must deny and check ~/.ssh: deny=%v check=%v", specOff.DenyRead, specOff.CheckHiddenPaths)
+	}
+	if slices.Contains(specOff.AllowUnixSockets, sockPath) {
+		t.Fatalf("default must not forward SSH_AUTH_SOCK: %v", specOff.AllowUnixSockets)
+	}
+	if !slices.Contains(specOff.DenyWrite, sshDir) || slices.Contains(specOff.AllowWrite, sshDir) {
+		t.Fatalf("~/.ssh must never be writable: allow=%v deny=%v", specOff.AllowWrite, specOff.DenyWrite)
+	}
+	_, sigOff, _, _ := sb.SessionSandboxMeta(stdSess)
+
+	// 2. "agent": hides private keys in ~/.ssh while leaving config/known_hosts
+	// readable, forwards SSH_AUTH_SOCK, and verifies private keys stay hidden.
+	pol.SSHOptIn = walls.SSHOptInAgent
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	specAgent, err := sb.sessionSrtSpec(stdSess, paths)
+	if err != nil || specAgent == nil {
+		t.Fatalf("agent spec: %+v %v", specAgent, err)
+	}
+	if slices.Contains(specAgent.DenyRead, sshDir) || slices.Contains(specAgent.CheckHiddenPaths, sshDir) {
+		t.Fatalf("agent must not hide whole ~/.ssh dir: deny=%v check=%v", specAgent.DenyRead, specAgent.CheckHiddenPaths)
+	}
+	for _, key := range []string{filepath.Join(sshDir, "id_ed25519"), filepath.Join(sshDir, "sand_key"), filepath.Join(sshDir, "id_rsa")} {
+		if !slices.Contains(specAgent.DenyRead, key) || !slices.Contains(specAgent.CheckHiddenPaths, key) {
+			t.Errorf("agent must deny and check private key %s: deny=%v check=%v", key, specAgent.DenyRead, specAgent.CheckHiddenPaths)
+		}
+	}
+	for _, pub := range []string{filepath.Join(sshDir, "config"), filepath.Join(sshDir, "known_hosts")} {
+		if slices.Contains(specAgent.DenyRead, pub) || slices.Contains(specAgent.CheckHiddenPaths, pub) {
+			t.Errorf("agent must leave %s readable: deny=%v check=%v", pub, specAgent.DenyRead, specAgent.CheckHiddenPaths)
+		}
+	}
+	if !slices.Contains(specAgent.AllowUnixSockets, sockPath) {
+		t.Fatalf("agent must forward SSH_AUTH_SOCK: %v", specAgent.AllowUnixSockets)
+	}
+	if !slices.Contains(specAgent.DenyWrite, sshDir) || slices.Contains(specAgent.AllowWrite, sshDir) {
+		t.Fatalf("agent must never expose ~/.ssh writable: allow=%v deny=%v", specAgent.AllowWrite, specAgent.DenyWrite)
+	}
+	_, sigAgent, _, _ := sb.SessionSandboxMeta(stdSess)
+	if sigAgent == sigOff {
+		t.Fatalf("changing SSHOptIn to agent must change sandbox signature: %q", sigAgent)
+	}
+
+	// 3. "readonly": excludes ~/.ssh from DenyRead and CheckHiddenPaths on
+	// Standard sessions only, never writable, never forwards SSH_AUTH_SOCK.
+	pol.SSHOptIn = walls.SSHOptInReadOnly
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	specRO, err := sb.sessionSrtSpec(stdSess, paths)
+	if err != nil || specRO == nil {
+		t.Fatalf("readonly spec: %+v %v", specRO, err)
+	}
+	if slices.Contains(specRO.DenyRead, sshDir) || slices.Contains(specRO.CheckHiddenPaths, sshDir) {
+		t.Fatalf("readonly must allow reading ~/.ssh: deny=%v check=%v", specRO.DenyRead, specRO.CheckHiddenPaths)
+	}
+	if slices.Contains(specRO.AllowUnixSockets, sockPath) {
+		t.Fatalf("readonly must not forward SSH_AUTH_SOCK: %v", specRO.AllowUnixSockets)
+	}
+	if !slices.Contains(specRO.DenyWrite, sshDir) || slices.Contains(specRO.AllowWrite, sshDir) {
+		t.Fatalf("readonly must never expose ~/.ssh writable: allow=%v deny=%v", specRO.AllowWrite, specRO.DenyWrite)
+	}
+
+	// 4. Strict task builders, helpers, and Strict repo mode ALWAYS ignore
+	// SSHOptIn (both "agent" and "readonly") and deny all of ~/.ssh.
+	for _, opt := range []string{walls.SSHOptInAgent, walls.SSHOptInReadOnly} {
+		pol.Mode = walls.RepoModeStandard
+		pol.SSHOptIn = opt
+		if err := st.SetRepoSandbox(repo, pol); err != nil {
+			t.Fatal(err)
+		}
+		for _, roleSess := range []store.RunnerSession{builder, helper} {
+			sp, err := sb.sessionSrtSpec(roleSess, paths)
+			if err != nil || sp == nil {
+				t.Fatalf("role %s spec (%s): %+v %v", roleSess.Role, opt, sp, err)
+			}
+			if !slices.Contains(sp.DenyRead, sshDir) || !slices.Contains(sp.CheckHiddenPaths, sshDir) {
+				t.Errorf("role %s must ignore sshOptIn=%q and deny ~/.ssh: deny=%v check=%v", roleSess.Role, opt, sp.DenyRead, sp.CheckHiddenPaths)
+			}
+			if slices.Contains(sp.AllowUnixSockets, sockPath) {
+				t.Errorf("role %s must never forward SSH_AUTH_SOCK: %v", roleSess.Role, sp.AllowUnixSockets)
+			}
+		}
+
+		pol.Mode = walls.RepoModeStrict
+		if err := st.SetRepoSandbox(repo, pol); err != nil {
+			t.Fatal(err)
+		}
+		spStrict, err := sb.sessionSrtSpec(stdSess, paths)
+		if err != nil || spStrict == nil {
+			t.Fatalf("strict repo spec (%s): %+v %v", opt, spStrict, err)
+		}
+		if !slices.Contains(spStrict.DenyRead, sshDir) || !slices.Contains(spStrict.CheckHiddenPaths, sshDir) {
+			t.Errorf("strict repo mode must ignore sshOptIn=%q and deny ~/.ssh: deny=%v check=%v", opt, spStrict.DenyRead, spStrict.CheckHiddenPaths)
+		}
+		if slices.Contains(spStrict.AllowUnixSockets, sockPath) {
+			t.Errorf("strict repo mode must never forward SSH_AUTH_SOCK: %v", spStrict.AllowUnixSockets)
+		}
 	}
 }

@@ -9,8 +9,11 @@ test("menuLabel shows fetched mode and never guesses on missing or failed reads"
   assert.equal(SB.menuLabel({}), "Sandbox: unknown");
   assert.equal(SB.menuLabel({ policy: { mode: "bogus" } }), "Sandbox: unknown");
   assert.equal(SB.menuLabel({ policy: { mode: "standard" } }), "Sandbox: standard");
-  assert.equal(SB.menuLabel({ policy: { mode: "strict" } }), "Sandbox: strict");
-  assert.equal(SB.menuLabel({ policy: { mode: "off" } }), "Sandbox: off");
+  assert.equal(SB.menuLabel({ policy: { mode: "standard", sshOptIn: "" } }), "Sandbox: standard");
+  assert.equal(SB.menuLabel({ policy: { mode: "standard", sshOptIn: "agent" } }), "Sandbox: standard · SSH agent");
+  assert.equal(SB.menuLabel({ policy: { mode: "standard", sshOptIn: "readonly" } }), "Sandbox: standard · SSH ~/.ssh (ro)");
+  assert.equal(SB.menuLabel({ policy: { mode: "strict", sshOptIn: "agent" } }), "Sandbox: strict");
+  assert.equal(SB.menuLabel({ policy: { mode: "off", sshOptIn: "readonly" } }), "Sandbox: off");
 });
 
 test("validators accept clean folders, ports, and hosts and reject bad inputs", () => {
@@ -36,17 +39,20 @@ test("validators accept clean folders, ports, and hosts and reject bad inputs", 
 
 test("draftFrom, buildPayload, and globalNote preserve settings cleanly", () => {
   const draft = SB.draftFrom({
-    policy: { mode: "strict", denyRepoEnv: true, extraWrite: ["/opt/a"], allowedPorts: [3000], allowedHosts: ["api.test"] },
+    policy: { mode: "strict", denyRepoEnv: true, sshOptIn: "agent", extraWrite: ["/opt/a"], allowedPorts: [3000], allowedHosts: ["api.test"] },
     globalOn: false,
     hostReady: true,
   });
   assert.deepEqual(SB.buildPayload(draft), {
     mode: "strict",
     denyRepoEnv: true,
+    sshOptIn: "agent",
     extraWrite: ["/opt/a"],
     allowedPorts: [3000],
     allowedHosts: ["api.test"],
   });
+  assert.equal(SB.draftFrom({ policy: { mode: "standard", sshOptIn: "bogus" } }).sshOptIn, "");
+  assert.equal(SB.buildPayload({ mode: "standard", sshOptIn: "readonly" }).sshOptIn, "readonly");
   assert.match(SB.globalNote({ globalOn: false, hostReady: true }), /Global Sandbox is off/);
   assert.match(SB.globalNote({ globalOn: true, hostReady: false }), /not ready for srt/);
   assert.equal(SB.globalNote({ globalOn: true, hostReady: true }), "");

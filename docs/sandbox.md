@@ -12,15 +12,17 @@ shows what this host allows with the command that fixes what it lacks.
   rewrites the templates and reloads systemd, which **applies it to the
   running units at once** (seen live), a deploy included. So keep the
   defaults loose: they stop a runaway, nothing else.
-- **Walls for runner sessions use `srtwrap` (tasks #373-#375, #378); jobs still
-  use a systemd drop-in file.** For walled runner sessions (task builders,
-  thread helpers, and Standard/Strict repo sessions and co-workers, both Claude
-  and Antigravity), the supervisor writes a `0600` JSON spec
+- **Walls for runner sessions use `srtwrap` (tasks #373-#375, #378, #383);
+  jobs still use a systemd drop-in file.** For walled runner sessions (task
+  builders, thread helpers, and Standard/Strict repo sessions and co-workers,
+  both Claude and Antigravity), the supervisor writes a `0600` JSON spec
   (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs the
   bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`, built
-  on `@anthropic-ai/sandbox-runtime`) instead of a legacy systemd filesystem
-  drop-in (replacing any legacy drop-in with a minimal `PrivateTmp=yes` drop-in
-  while keeping caps in the unit template).
+  on `@anthropic-ai/sandbox-runtime`). The legacy session-side systemd
+  filesystem drop-in wiring (`runner.Config.Walls`, `runner.Spec.Walls`,
+  `sandbox.sessionWalls`) has been retired (task #383); walled runner units
+  keep only a minimal `PrivateTmp=yes` drop-in plus caps in the unit template,
+  while `walls.Plan` and `sandbox.jobWalls` remain intact for jobs.
   - **Filesystem & secrets:** `allowWrite`/`denyWrite` restrict writes to the
     session's worktree, per-session state/cache folders, and `/tmp`, while
     `denyRead` hides host secrets (`~/.ssh`, `~/.config/ccmuxd`,
@@ -171,13 +173,32 @@ shows what this host allows with the command that fixes what it lacks.
   via `todos.Keys`):
   - **Schema (`walls.RepoPolicy`):** `{mode: "standard"|"strict"|"off",
     extraWrite: [...], allowedPorts: [...], allowedHosts: [...], denyRepoEnv:
-    bool}`. Defaults to `mode: "standard"` with empty lists and `denyRepoEnv:
-    false`. Validation (`walls.ErrBadSettings`) rejects invalid modes,
-    out-of-range ports (`1..65535`), invalid host tokens, non-absolute paths,
-    and protected paths (`/`, `$HOME`, `~/.ssh`, `~/.config`, `~/.config/ccmux`,
-    `~/.config/ccmuxd`, `~/go`, `~/.claude`, `~/.claude.json`, `~/.aws`,
-    `/tmp`). Unreadable policy rows fail closed while global Sandbox is on;
-    defaults are never guessed on DB error.
+    bool, sshOptIn: ""|"agent"|"readonly"}`. Defaults to `mode: "standard"`
+    with empty lists, `denyRepoEnv: false`, and `sshOptIn: ""` (all of `~/.ssh`
+    denied). Validation (`walls.ErrBadSettings`) rejects invalid modes,
+    invalid `sshOptIn` values, out-of-range ports (`1..65535`), invalid host
+    tokens, non-absolute paths, and protected paths (`/`, `$HOME`, `~/.ssh`,
+    `~/.config`, `~/.config/ccmux`, `~/.config/ccmuxd`, `~/go`, `~/.claude`,
+    `~/.claude.json`, `~/.aws`, `/tmp`). Unreadable policy rows fail closed
+    while global Sandbox is on; defaults are never guessed on DB error.
+  - **Per-repo remote-SSH opt-in (task #383):** For repos that run commands on
+    remote boxes, `RepoPolicy.SSHOptIn` (configured in the repo `Sandbox…`
+    dialog) applies to **Standard-mode** repo sessions and co-workers only
+    (`sess.Role == ""`, `mode == "standard"`). Strict task builders, thread
+    helpers, and Strict-mode repo sessions always ignore `sshOptIn` and deny
+    all of `~/.ssh`; `~/.ssh` is also sealed in `denyWrite` and is never
+    writable.
+    - `""` (default): all of `~/.ssh` and host SSH agent sockets stay in
+      `denyRead` and `checkHiddenPaths`.
+    - `"agent"` (recommended): forwards a valid host `SSH_AUTH_SOCK` Unix
+      socket via `allowUnixSockets` (unmasking it from `denyRead`), exposes
+      read-only `~/.ssh/config` and `~/.ssh/known_hosts`, and denies every
+      other entry in `~/.ssh` plus standard private key names
+      (`walls.SrtSSHAgentDenyRead`), verifying private keys stay hidden in
+      `checkHiddenPaths`.
+    - `"readonly"` (explicit fallback): removes `~/.ssh` from `denyRead` and
+      `checkHiddenPaths` (remaining read-only under `bwrap`, never writable)
+      with a clear warning in the `Sandbox…` dialog.
   - **Standard (default for repo sessions & co-workers):** Repo folder, `.git`
     (with `.git/hooks` and `.git/config` sealed read-only in `denyWrite`),
     `<repo>/.ccmux/docs`, the window's `shared/<repo>` folder, repo

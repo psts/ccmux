@@ -518,6 +518,93 @@ func SrtRepoEnvDenyRead(repo string) []string {
 	return clean(out)
 }
 
+var sshPrivateKeyNames = []string{
+	"id_rsa",
+	"id_ed25519",
+	"id_ecdsa",
+	"id_dsa",
+	"id_xmss",
+	"id_ed25519_sk",
+	"id_ecdsa_sk",
+	"identity",
+	"authorized_keys",
+}
+
+// SrtSSHAgentDenyRead returns the paths inside ~/.ssh that must remain denied
+// under sshOptIn="agent": every entry in ~/.ssh except config and known_hosts,
+// plus standard private key names as defense in depth. If ~/.ssh cannot be
+// read for a reason other than not existing, it fails closed by denying all of
+// ~/.ssh.
+func SrtSSHAgentDenyRead(home string) []string {
+	if home == "" {
+		return nil
+	}
+	sshDir := filepath.Clean(filepath.Join(home, ".ssh"))
+	deny := make([]string, 0, len(sshPrivateKeyNames))
+	for _, name := range sshPrivateKeyNames {
+		deny = append(deny, filepath.Join(sshDir, name))
+	}
+	entries, err := os.ReadDir(sshDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return clean(deny)
+		}
+		return []string{sshDir}
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "config" || name == "known_hosts" {
+			continue
+		}
+		deny = append(deny, filepath.Join(sshDir, name))
+	}
+	return clean(deny)
+}
+
+// SrtSSHAuthSock validates a host SSH_AUTH_SOCK path for forwarding into a
+// Standard session with sshOptIn="agent". Returns the cleaned path when it is
+// an existing Unix domain socket, or "" otherwise.
+func SrtSSHAuthSock(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.ContainsRune(raw, '\x00') || !filepath.IsAbs(raw) {
+		return ""
+	}
+	p := filepath.Clean(raw)
+	fi, err := os.Stat(p)
+	if err != nil || fi.Mode()&os.ModeSocket == 0 {
+		return ""
+	}
+	return p
+}
+
+// SrtApplySSHOptIn adjusts a base denyRead list for Standard-mode per-repo
+// remote-SSH opt-in. Under "agent", ~/.ssh is replaced by SrtSSHAgentDenyRead
+// (leaving only config and known_hosts readable) and a valid host SSH_AUTH_SOCK
+// is unmasked and returned for AllowUnixSockets. Under "readonly", ~/.ssh is
+// removed from denyRead (remaining read-only under bwrap, never writable).
+func SrtApplySSHOptIn(denyRead []string, home, sshOptIn, sshAuthSock string) ([]string, string) {
+	if home == "" || (sshOptIn != SSHOptInAgent && sshOptIn != SSHOptInReadOnly) {
+		return denyRead, ""
+	}
+	sshDir := filepath.Clean(filepath.Join(home, ".ssh"))
+	sock := ""
+	if sshOptIn == SSHOptInAgent {
+		sock = SrtSSHAuthSock(sshAuthSock)
+	}
+	out := make([]string, 0, len(denyRead)+len(sshPrivateKeyNames))
+	for _, p := range denyRead {
+		cp := filepath.Clean(p)
+		if cp == sshDir || (sock != "" && cp == sock) {
+			continue
+		}
+		out = append(out, cp)
+	}
+	if sshOptIn == SSHOptInAgent {
+		out = append(out, SrtSSHAgentDenyRead(home)...)
+	}
+	return clean(out), sock
+}
+
 // StrictDenyReadOpts names the host and daemon paths hidden from every Strict
 // srt session (task builders and thread helpers).
 type StrictDenyReadOpts struct {

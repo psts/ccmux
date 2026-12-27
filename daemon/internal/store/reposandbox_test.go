@@ -32,6 +32,7 @@ func TestRepoSandboxRoundTripAndErrors(t *testing.T) {
 		AllowedPorts: []int{5432, 3000, 5432},
 		AllowedHosts: []string{"API.Example.com", "db.internal:5432"},
 		DenyRepoEnv:  true,
+		SSHOptIn:     " AGENT ",
 	}
 	if err := st.SetRepoSandbox("/repos/app", want); err != nil {
 		t.Fatalf("SetRepoSandbox: %v", err)
@@ -40,7 +41,7 @@ func TestRepoSandboxRoundTripAndErrors(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("read back: got=%+v found=%v err=%v", got, found, err)
 	}
-	if got.Mode != walls.RepoModeStandard || !got.DenyRepoEnv ||
+	if got.Mode != walls.RepoModeStandard || !got.DenyRepoEnv || got.SSHOptIn != walls.SSHOptInAgent ||
 		!slices.Equal(got.ExtraWrite, []string{"/opt/a", "/opt/b"}) ||
 		!slices.Equal(got.AllowedPorts, []int{3000, 5432}) ||
 		!slices.Equal(got.AllowedHosts, []string{"api.example.com", "db.internal:5432"}) {

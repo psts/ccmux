@@ -167,24 +167,30 @@ func panePolicyWalled(res resolvedSessionSandbox) bool {
 
 func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths, res resolvedSessionSandbox, allowWrite, denyWrite []string, checkWriteDir string) *walls.SrtSpec {
 	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
+	sshOptIn := s.effectiveSSHOptIn(sess, res)
+	denyRead, sshSock := s.paneDenyRead(pp, res, sshOptIn)
+	unixSocks := s.paneUnixSockets()
+	if sshSock != "" {
+		unixSocks = append(unixSocks, sshSock)
+	}
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
 		AllowRead:            []string{pp.ownDir},
-		DenyRead:             s.paneDenyRead(pp, res),
+		DenyRead:             denyRead,
 		AllowPublicInternet:  true,
 		GitHubPush:           res.mode == walls.RepoModeStandard,
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),
-		AllowUnixSockets:     s.paneUnixSockets(),
+		AllowUnixSockets:     unixSocks,
 		AllowAllUnixSockets:  runtime.GOOS == "linux",
 		IgnoreViolations:     walls.SrtIgnoreViolations(s.home),
 		ControlSocket:        pp.ctlSock,
 		ViolationLog:         pp.violFile,
 		CheckWriteDir:        checkWriteDir,
 		CheckReadOnlyDir:     s.home,
-		CheckHiddenPaths:     s.srtHiddenChecks(pp.ctlSock),
+		CheckHiddenPaths:     s.srtHiddenChecks(pp.ctlSock, sshOptIn),
 	}
 	spec.Normalize()
 	return spec
@@ -192,6 +198,9 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 
 func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSandbox) (allowWrite, denyWrite []string, env map[string]string, checkWriteDir string, err error) {
 	allowWrite, denyWrite, env = s.paneHarnessSrt(harnessName, ownDir)
+	if s.home != "" {
+		denyWrite = append(denyWrite, filepath.Join(s.home, ".ssh"))
+	}
 	for _, dir := range allowWrite {
 		if strings.HasPrefix(dir, ownDir+string(filepath.Separator)) {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -239,7 +248,7 @@ func (s *sandbox) paneHarnessSrt(harnessName, ownDir string) (allowWrite, denyWr
 	}
 }
 
-func (s *sandbox) paneDenyRead(pp paneSandboxPaths, res resolvedSessionSandbox) []string {
+func (s *sandbox) paneDenyRead(pp paneSandboxPaths, res resolvedSessionSandbox, sshOptIn string) ([]string, string) {
 	deny := walls.SrtStrictDenyRead(walls.StrictDenyReadOpts{
 		Home:          s.home,
 		UID:           os.Getuid(),
@@ -255,7 +264,7 @@ func (s *sandbox) paneDenyRead(pp paneSandboxPaths, res resolvedSessionSandbox) 
 	if res.policy.DenyRepoEnv && res.repo != "" {
 		deny = append(deny, walls.SrtRepoEnvDenyRead(res.repo)...)
 	}
-	return deny
+	return walls.SrtApplySSHOptIn(deny, s.home, sshOptIn, s.hostSSHAuthSock())
 }
 
 func (s *sandbox) paneUnixSockets() []string {

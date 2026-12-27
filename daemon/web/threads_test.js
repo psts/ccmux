@@ -4222,13 +4222,21 @@ test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves 
   assert.equal(sheet.querySelector(".sheet-title").textContent, "app · sandbox");
   assert.match(sheet.textContent, /Global Sandbox is off/);
 
-  // Switch to Strict, toggle Hide repo .env files, add a folder/port/host, and Save.
+  // Switch to Strict, toggle Hide repo .env files, select Remote SSH agent, add a folder/port/host, and Save.
   const radios = sheet.querySelectorAll(".sb-radio");
   radios[1].checked = true;
   radios[1].onchange();
   const cb = sheet.querySelector(".sb-cb");
   cb.checked = true;
   cb.onchange();
+  // Select Read-only ~/.ssh first to verify warning note renders, then switch to SSH agent only.
+  const sshReadonly = sheet.querySelectorAll(".sb-radio").find((r) => r.name === "sb-ssh" && r.value === "readonly");
+  sshReadonly.checked = true;
+  sshReadonly.onchange();
+  assert.match(sheet.textContent, /can read your SSH private keys/);
+  const sshAgent = sheet.querySelectorAll(".sb-radio").find((r) => r.name === "sb-ssh" && r.value === "agent");
+  sshAgent.checked = true;
+  sshAgent.onchange();
   const inputs = sheet.querySelectorAll(".sb-input");
   const addBtns = sheet.querySelectorAll(".sb-add-btn");
   inputs[0].value = "/opt/b"; inputs[0].oninput(); addBtns[0].click();
@@ -4241,6 +4249,7 @@ test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves 
   assert.deepEqual(saved[0], {
     mode: "strict",
     denyRepoEnv: true,
+    sshOptIn: "agent",
     extraWrite: ["/opt/a", "/opt/b"],
     allowedPorts: [5432, 3000],
     allowedHosts: ["db.internal:5432", "api.example.com"],

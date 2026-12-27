@@ -12,41 +12,13 @@ import (
 	"ccmux.dev/ccmuxd/internal/walls"
 )
 
-// A walled session. Its walls are a drop-in file for its own unit, written
-// at every start from what the Sandbox setting says then (Config.Walls),
-// and its spec says what its runner must find when it checks them
-// (Spec.Walls, Exec). A session that runs open has neither, and a drop-in
-// from an earlier start is removed.
+// A walled session runs behind srtwrap (Config.SrtSpec) with a minimal
+// PrivateTmp=yes systemd drop-in while keeping resource caps in the unit
+// template. A session that runs open has neither, and any drop-in or sandbox
+// spec from an earlier start is removed.
 
-// plan is the walls a session starts behind, with the runner's own
-// folders added. Nil for a session that runs open.
-//
-// The two folders every session shares are not opened: the session sees
-// its own part of each and nothing else (walls.Own). Of State that is its
-// own folder (its state file, and the folders that stand in for what
-// Claude Code shares between sessions), its images' folder, and to read,
-// its spec, its brief and its loadout. Of Runtime it is the folder its
-// socket is made in. The rest is other sessions': their specs carry the
-// token each acts on the bus with, and their sockets take a prompt from
-// whoever connects.
-func (c Config) plan(sess store.RunnerSession, paths Paths) (*walls.Plan, error) {
-	if c.Walls == nil {
-		return nil, nil
-	}
-	plan, err := c.Walls(sess)
-	if err != nil || plan == nil {
-		return nil, err
-	}
-	id := sess.ID
-	plan.Own = append(plan.Own,
-		walls.Own{Dir: paths.State, Write: []string{paths.OwnDir(id), paths.MediaDir(id)}, Read: []string{paths.SpecFile(id), paths.BriefFile(id), paths.LoadoutFile(id)}},
-		walls.Own{Dir: paths.Runtime, Write: []string{paths.SocketDir(id)}})
-	plan.PrivateRoot = paths.OwnDir(id)
-	return plan, nil
-}
-
-// applyWalls attaches either srtwrap (preferred when Config.SrtSpec returns a
-// spec) or legacy systemd drop-in walls (Config.Walls) to sp.
+// applyWalls attaches srtwrap (when Config.SrtSpec returns a spec) and records
+// effective sandbox metadata on sp.
 func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) error {
 	srtSpec, err := c.srtSpec(sess, paths, *sp)
 	if err != nil {
@@ -63,12 +35,6 @@ func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) erro
 	if srtSpec != nil {
 		return c.attachSrt(sp, sess, paths, srtSpec)
 	}
-	plan, err := c.plan(sess, paths)
-	if err != nil || plan == nil {
-		return err
-	}
-	sp.Plan = plan
-	sp.Args = walledArgs(sp.Args, sess, paths, *plan)
 	return nil
 }
 
@@ -82,7 +48,7 @@ func (s *Supervisor) SandboxApplied(sessionID string) (mode, sig string, ok bool
 	if sp.SandboxMode != "" {
 		return sp.SandboxMode, sp.SandboxSig, true
 	}
-	if sp.Srt != nil || sp.Walls != nil {
+	if sp.Srt != nil {
 		return string(walls.RepoModeStrict), "", true
 	}
 	return string(walls.RepoModeOff), "", true
@@ -157,25 +123,6 @@ func walledPaths(args []string, sess store.RunnerSession, paths Paths) []string 
 	return out
 }
 
-// walledArgs are a walled session's flags: its runner keeps its state file
-// in the session's own folder and listens in its own socket folder, and,
-// when the plan asks for it, runs its shell commands in Claude Code's own
-// sandbox, opened onto the same folders as the walls
-// (claudeserve/shellbox.mjs).
-func walledArgs(args []string, sess store.RunnerSession, paths Paths, plan walls.Plan) []string {
-	out := walledPaths(args, sess, paths)
-	if !plan.ShellBox {
-		return out
-	}
-	if sess.SDKName() == store.SDKAntigravity {
-		return append(out, "--sandbox", "1")
-	}
-	for _, dir := range plan.Open() {
-		out = append(out, "--shell-box-write", dir)
-	}
-	return out
-}
-
 // stateArg is the state file a spec's runner keeps, "" for none.
 func stateArg(sp Spec) string {
 	for i := 0; i+1 < len(sp.Args); i += 2 {
@@ -186,9 +133,9 @@ func stateArg(sp Spec) string {
 	return ""
 }
 
-// wall makes a session's unit what its new spec says: behind sp.Plan's
-// walls, or open. It runs before the spec is written, so the spec on disk
-// is still the last start's.
+// wall makes a session's unit what its new spec says: behind srtwrap (with a
+// minimal PrivateTmp=yes drop-in), or open. It runs before the spec is
+// written, so the spec on disk is still the last start's.
 //
 // The state file follows the session across its walls: the last start's
 // spec says where the runner kept it, and when the session is walled now
@@ -207,18 +154,12 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 			return fmt.Errorf("session runner: old sandbox socket was not removed: %w", err)
 		}
 	}
-	text, err := s.wallText(sess, sp)
-	if err != nil {
-		return err
-	}
 	if err := s.moveState(sess, *sp); err != nil {
 		return err
 	}
-	if sp.Plan == nil {
-		// It starts open: its socket is beside the others' again.
-		s.dropSocketDir(sess.ID)
-	}
-	return s.setDropIn(sess.ID, text, sp.Plan != nil)
+	// It starts open: its socket is beside the others' again.
+	s.dropSocketDir(sess.ID)
+	return s.setDropIn(sess.ID, "", false)
 }
 
 // srtTmpDropIn gives each srt-walled systemd unit its own private /tmp so
@@ -297,31 +238,6 @@ func writeSandboxFile(path string, spec *walls.SrtSpec) error {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// wallText is the drop-in text of a session's plan, "" for one that runs
-// open. For a walled one it makes the runner's own folders (systemd wants
-// every folder the walls open to be there) and writes into sp what the
-// runner must find when it checks.
-func (s *Supervisor) wallText(sess store.RunnerSession, sp *Spec) (string, error) {
-	if sp.Plan == nil {
-		return "", nil
-	}
-	if err := s.ensureWalledDirs(sess.ID); err != nil {
-		return "", err
-	}
-	if err := sp.Plan.MakePrivate(); err != nil {
-		return "", fmt.Errorf("session runner: %w", err)
-	}
-	if err := sp.Plan.Validate(); err != nil {
-		return "", fmt.Errorf("session runner: it cannot be walled: %w", err)
-	}
-	ns, err := walls.MountNS()
-	if err != nil {
-		return "", fmt.Errorf("session runner: the daemon's mount namespace was not read: %w", err)
-	}
-	sp.Walls = sp.Plan.Expect(ns)
-	return sp.Plan.DropIn(), nil
 }
 
 // moveState moves the state file from where the last start's runner kept
