@@ -46,9 +46,11 @@ type Reader struct {
 	CanUseKeys bool  `json:"canUseKeys,omitempty"`
 	Keys       []Key `json:"keys,omitempty"`
 	// Logins are the saved site logins the reader may use now (logins.go).
-	Logins      []Login `json:"logins,omitempty"`
-	DocsDir     string  `json:"docsDir,omitempty"`
-	DocsTracked bool    `json:"docsTracked,omitempty"`
+	Logins []Login `json:"logins,omitempty"`
+	// Tunnels are the active host-managed SSH tunnels granted to this session (tunnels.go).
+	Tunnels     []Tunnel `json:"tunnels,omitempty"`
+	DocsDir     string   `json:"docsDir,omitempty"`
+	DocsTracked bool     `json:"docsTracked,omitempty"`
 }
 
 // Key is one API key the reader may use: what it is called and what it is
@@ -74,12 +76,12 @@ type Agent struct {
 // agents. Empty when there is nothing to say, so a caller outside any window
 // appends nothing.
 func Paragraph(r Reader, sessions []Session, shared string, agents []Agent) string {
-	return sessionsParagraph(r, sessions) + partnersParagraph(r, true) + docsParagraph(r, true) + keysParagraph(r, true) + loginsParagraph(r) + sharedParagraph(r, shared) + agentsParagraph(agents)
+	return sessionsParagraph(r, sessions) + partnersParagraph(r, true) + docsParagraph(r, true) + keysParagraph(r, true) + loginsParagraph(r) + tunnelsParagraph(r, true) + sharedParagraph(r, shared) + agentsParagraph(agents)
 }
 
 // Section is the list_peers footer: the same lists, tool-shaped.
 func Section(r Reader, sessions []Session, shared string, agents []Agent) string {
-	return sessionsSection(r, sessions) + partnersSection(r) + docsSection(r) + keysSection(r) + loginsSection(r) + sharedSection(shared) + agentsSection(agents)
+	return sessionsSection(r, sessions) + partnersSection(r) + docsSection(r) + keysSection(r) + loginsSection(r) + tunnelsSection(r) + sharedSection(shared) + agentsSection(agents)
 }
 
 func sharedParagraph(r Reader, dir string) string {

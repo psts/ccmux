@@ -24,6 +24,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/threads"
+	"ccmux.dev/ccmuxd/internal/tunnels"
 	"ccmux.dev/ccmuxd/internal/walls"
 )
 
@@ -54,6 +55,9 @@ type runnerWiring struct {
 	// chromePoolURL is where chrome-pool listens on loopback, bridged into
 	// Standard-mode co-workers when configured (never Strict builders).
 	chromePoolURL string
+	// tunnels supervises host-managed SSH port-forwarding tunnels whose local
+	// ports are bridged into authorized sandboxed sessions.
+	tunnels *tunnels.Manager
 }
 
 // wireRunners starts the session-runner supervisor (internal/runner): Claude
@@ -97,6 +101,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	sb.agents = w.agents
 	sb.repoSandbox = w.st.RepoSandbox
 	sb.chromePoolURL = w.chromePoolURL
+	sb.tunnels = w.tunnels
 	sb.siblingBridge = devhost.NewForwarder(w.mgr.ResolveWorkspaceTarget)
 	go func() {
 		<-ctx.Done()

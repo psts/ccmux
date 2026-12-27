@@ -25,6 +25,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/threads"
 	"ccmux.dev/ccmuxd/internal/tmux"
+	"ccmux.dev/ccmuxd/internal/tunnels"
 	"ccmux.dev/ccmuxd/internal/walls"
 	"ccmux.dev/ccmuxd/internal/wtsweep"
 )
@@ -1225,5 +1226,135 @@ func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T)
 	sb.host.Probe()
 	if got, err := sb.paneSrtCommand(ws, pCodex, "codex"); err == nil || got != "" {
 		t.Fatalf("unready host must fail closed: got=(%q, %v)", got, err)
+	}
+}
+
+type fakeTunnelLister struct {
+	list []tunnels.ActiveTunnel
+}
+
+func (f *fakeTunnelLister) AllowedFor(repoKey, windowID string) []tunnels.ActiveTunnel {
+	var out []tunnels.ActiveTunnel
+	for _, item := range f.list {
+		if item.Tunnel.Matches(repoKey, windowID) {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func TestSessionSrtSpecBridgesAuthorizedTunnels(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+
+	repo, wt := gitRepo(t, dir)
+	otherRepo := filepath.Join(dir, "other")
+	if err := os.MkdirAll(otherRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateWindow("win-1", "Main"); err != nil {
+		t.Fatal(err)
+	}
+	wsApp := &model.Workspace{ID: "ws-app", Name: "app", RepoPath: repo, Status: model.StatusLive}
+	wsOther := &model.Workspace{ID: "ws-other", Name: "other", RepoPath: otherRepo, Status: model.StatusLive}
+	for _, ws := range []*model.Workspace{wsApp, wsOther} {
+		if err := st.SaveWorkspace(ws); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.SetWindowMember("ws-app", "win-1"); err != nil {
+		t.Fatal(err)
+	}
+	mgr := manager.New(t.Context(), &tmux.Server{Socket: "unused"}, st)
+	if err := mgr.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	set, srtOK := on(), true
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.mgr = mgr
+	sb.repoSandbox = st.RepoSandbox
+	sb.localURL = "http://127.0.0.1:7900"
+	sb.llmProxyURL = "http://127.0.0.1:7901"
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+
+	fl := &fakeTunnelLister{
+		list: []tunnels.ActiveTunnel{
+			{
+				Tunnel: store.Tunnel{
+					ID: "tun-repo", Name: "repo-db", SSHTarget: "host", RemoteHost: "127.0.0.1", RemotePort: 5432, LocalPort: 15432,
+					Scopes: []store.TunnelScope{{Kind: store.TunnelScopeRepo, Value: repo}},
+				},
+				Status: tunnels.Status{State: tunnels.StateConnected},
+			},
+			{
+				Tunnel: store.Tunnel{
+					ID: "tun-win", Name: "win-cache", SSHTarget: "host", RemoteHost: "127.0.0.1", RemotePort: 6379, LocalPort: 16379,
+					Scopes: []store.TunnelScope{{Kind: store.TunnelScopeWindow, Value: "win-1"}},
+				},
+				Status: tunnels.Status{State: tunnels.StateOff},
+			},
+		},
+	}
+	sb.tunnels = fl
+
+	paths := runner.Paths{State: filepath.Join(dir, "state"), Runtime: filepath.Join(dir, "run")}
+	sshDir := filepath.Join(sb.home, ".ssh")
+
+	// 1. Standard repo session gets both repo-scoped and window-scoped tunnel ports, never ~/.ssh.
+	stdSess := store.RunnerSession{ID: "s-std", WorkspaceID: "ws-app", Repo: repo, Cwd: repo}
+	specStd, err := sb.sessionSrtSpec(stdSess, paths)
+	if err != nil || specStd == nil {
+		t.Fatalf("standard sessionSrtSpec: spec=%v err=%v", specStd, err)
+	}
+	if !slices.Contains(specStd.AllowedLoopbackPorts, 15432) || !slices.Contains(specStd.AllowedLoopbackPorts, 16379) {
+		t.Fatalf("standard session missing tunnel ports: %v", specStd.AllowedLoopbackPorts)
+	}
+	if !slices.Contains(specStd.DenyRead, sshDir) {
+		t.Fatalf("~/.ssh must stay in DenyRead: %v", specStd.DenyRead)
+	}
+
+	// 2. Strict task builder in a worktree gets repo-scoped and window-scoped tunnel ports, never ~/.ssh.
+	strictSess := store.RunnerSession{ID: "s-bld", WorkspaceID: "ws-app", Role: store.RoleBuilder, Repo: repo, Worktree: wt, Cwd: wt}
+	specStrict, err := sb.sessionSrtSpec(strictSess, paths)
+	if err != nil || specStrict == nil {
+		t.Fatalf("strict sessionSrtSpec: spec=%v err=%v", specStrict, err)
+	}
+	if !slices.Contains(specStrict.AllowedLoopbackPorts, 15432) || !slices.Contains(specStrict.AllowedLoopbackPorts, 16379) {
+		t.Fatalf("strict builder missing tunnel ports: %v", specStrict.AllowedLoopbackPorts)
+	}
+	if !slices.Contains(specStrict.DenyRead, sshDir) {
+		t.Fatalf("strict builder must keep ~/.ssh in DenyRead: %v", specStrict.DenyRead)
+	}
+
+	// 3. Unrelated repo outside win-1 gets neither tunnel port.
+	otherSess := store.RunnerSession{ID: "s-other", WorkspaceID: "ws-other", Repo: otherRepo, Cwd: otherRepo}
+	specOther, err := sb.sessionSrtSpec(otherSess, paths)
+	if err != nil || specOther == nil {
+		t.Fatalf("other sessionSrtSpec: spec=%v err=%v", specOther, err)
+	}
+	if slices.Contains(specOther.AllowedLoopbackPorts, 15432) || slices.Contains(specOther.AllowedLoopbackPorts, 16379) {
+		t.Fatalf("unrelated session leaked tunnel ports: %v", specOther.AllowedLoopbackPorts)
+	}
+
+	// 4. Sandbox signature changes when authorized tunnels change.
+	_, sigBefore, _, err := sb.SessionSandboxMeta(stdSess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fl.list = fl.list[:1]
+	_, sigAfter, _, err := sb.SessionSandboxMeta(stdSess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sigBefore == sigAfter {
+		t.Fatalf("sandbox signature did not change when authorized tunnels changed: %s", sigBefore)
 	}
 }

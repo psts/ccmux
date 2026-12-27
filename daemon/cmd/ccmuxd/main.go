@@ -50,6 +50,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/tailnet"
 	"ccmux.dev/ccmuxd/internal/tmux"
+	"ccmux.dev/ccmuxd/internal/tunnels"
 )
 
 // main dispatches a leading non-flag arg (install/uninstall/upgrade/version)
@@ -241,7 +242,9 @@ func runDaemon() {
 	apiSrv.SetTodos(st)
 	apiSrv.SetRepoDocs(st)
 	apiSrv.SetRepoSandbox(st)
-	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL})
+	tunnelMgr := wireTunnels(ctx, st, apiSrv)
+	defer tunnelMgr.StopAll()
+	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
 	go apiSrv.GrantSharedFolders()
@@ -878,6 +881,15 @@ func proxyHoldsAuth(svc *llmproxy.Service, reg llmserve.Registry, paneID, harnes
 		return false
 	}
 	return ok
+}
+
+func wireTunnels(ctx context.Context, st *store.SQLite, apiSrv *api.Server) *tunnels.Manager {
+	tm := tunnels.New(st)
+	apiSrv.SetTunnels(tm)
+	if err := tm.StartAuto(ctx); err != nil {
+		log.Printf("tunnels: auto-start failed: %v", err)
+	}
+	return tm
 }
 
 func configDir() string {

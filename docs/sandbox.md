@@ -35,9 +35,32 @@ shows what this host allows with the command that fixes what it lacks.
     `fe80::/10`).
   - **Loopback bridge:** Inside the sandbox, `srtwrap` runs `socat` forwarders
     only for explicit host loopback ports (`LocalURL` on `7900` for the peers
-    bus, `with-keys`, and mediated site logins, and `LLMProxyURL` on `7901` for
-    `ccmux-llm-proxy`; direct unauthenticated `chrome-pool` is not bridged in
-    Strict mode). Unbridged host loopback ports stay blocked.
+    bus, `with-keys`, and mediated site logins, `LLMProxyURL` on `7901` for
+    `ccmux-llm-proxy`, and authorized host-managed SSH tunnel ports; direct
+    unauthenticated `chrome-pool` is not bridged in Strict mode). Unbridged
+    host loopback ports stay blocked.
+  - **Host-managed SSH tunnels (task #382):** Named SSH local port forwards
+    stored in SQLite (`tunnels` table, `store/tunnels.go`) and supervised on
+    the host outside any sandbox by `internal/tunnels` (`ssh -N -L
+    127.0.0.1:<local>:<remote_host>:<remote_port> -o BatchMode=yes -o
+    ExitOnForwardFailure=yes -o ServerAliveInterval=15 -o ServerAliveCountMax=3
+    -o ConnectTimeout=10 -- <ssh_target>`). `ssh_target` and `remote_host` are
+    validated against leading `-`, whitespace, shell, and control characters to
+    prevent SSH option injection; `local_port` must be in `1024..65535` and
+    never `7900` or `7901`. Each tunnel probes `127.0.0.1:<local_port>` to
+    report `connected`, reconnects with bounded exponential backoff on
+    unexpected exit, auto-starts on daemon boot when `auto_start=true`, and
+    stops cleanly on shutdown (`StopAll`). All `/v1/tunnels` CRUD and
+    `start`/`stop` routes (`api/tunnels.go`) stay behind `api/localgate.go`
+    (API token required; never open to pane tokens). For any sandboxed session
+    (Standard or Strict, runner or tmux harness) whose canonical repo key or
+    window matches a tunnel's `scopes`, `cmd/ccmuxd/sandbox.go` adds that
+    tunnel's `local_port` to `AllowedLoopbackPorts` (and tracks it in
+    `sandboxSignature`) while keeping `~/.ssh` strictly in `denyRead`. Active
+    authorized tunnels are advertised in an `SSH TUNNELS` section of
+    `buscontext` (`Paragraph`, `Fit` under the 16384-char cap, and `Section`)
+    so agents connect to `127.0.0.1:<local_port>` directly without trying to
+    run `ssh -L`. Managed in Settings > Tunnels (`daemon/web/settingstunnels.js`).
   - **Dynamic `devhost` reverse bridge (`dev-mux.sock`, task #380):** Each
     `srt`-walled runner session starts an in-sandbox TCP relay
     (`srtwrap/devmux.mjs`) listening on `<runtime>/s/<id>.d/dev-mux.sock`

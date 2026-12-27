@@ -221,6 +221,7 @@ type Server struct {
 	// (sandbox.go); nil turns its routes off.
 	sandbox     sandboxService
 	repoSandbox repoSandboxStore
+	tunnels     tunnelService
 
 	// focus answers "is anybody at a screen?" for the alert flag and for push.
 	// On a single host that is this daemon's own presence; on a hub it is the
@@ -452,6 +453,7 @@ func (s *Server) Handler() http.Handler {
 	s.choiceRoutes(mux)
 	s.memoryTidyRoutes(mux)
 	s.repoSandboxRoutes(mux)
+	s.tunnelRoutes(mux)
 	// Base agents: folder-backed role definitions (internal/agent). Per-name
 	// upsert and explicit delete, not a list replace — see putAgent.
 	mux.HandleFunc("GET /v1/agents", s.listAgents)

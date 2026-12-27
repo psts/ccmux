@@ -23,6 +23,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/todos"
+	"ccmux.dev/ccmuxd/internal/tunnels"
 	"ccmux.dev/ccmuxd/internal/walls"
 	"ccmux.dev/ccmuxd/internal/wtsweep"
 )
@@ -39,6 +40,10 @@ import (
 // agent run open, under the caps only: they work in the person's own
 // folders, by design.
 
+type tunnelLister interface {
+	AllowedFor(repoKey, windowID string) []tunnels.ActiveTunnel
+}
+
 // sandbox is the daemon's side of the walls.
 type sandbox struct {
 	settings func() (walls.Settings, error)
@@ -49,6 +54,8 @@ type sandbox struct {
 	// repoSandbox reads per-repo RepoPolicy by main repo path (store.RepoSandbox).
 	repoSandbox func(repoKey string) (walls.RepoPolicy, bool, error)
 	repoKeys    *todos.Keys
+	// tunnels resolves host-managed SSH tunnels authorized for a repo or window.
+	tunnels tunnelLister
 	// templates writes the two unit templates with the caps given; set by
 	// wireRunners once it knows the templates' names.
 	templates func(walls.Caps) error
@@ -354,10 +361,12 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 		SharedRepo     string           `json:"sharedRepo,omitempty"`
 		ChromePoolPort int              `json:"chromePoolPort,omitempty"`
 		SiblingPorts   []siblingSig     `json:"siblingPorts,omitempty"`
+		TunnelPorts    []int            `json:"tunnelPorts,omitempty"`
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
 		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
+		in.TunnelPorts = s.sessionTunnelPorts(sess)
 		if sess.Role == "" {
 			in.Policy = res.policy
 			in.SharedRepo = res.sharedRepo
@@ -516,6 +525,7 @@ func (s *sandbox) srtSessionBaseLoopbackPorts(res resolvedSessionSandbox) []int 
 
 func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessionSandbox) ([]int, []walls.LoopbackPortMap) {
 	ports := s.srtSessionBaseLoopbackPorts(res)
+	ports = append(ports, s.sessionTunnelPorts(sess)...)
 	if res.mode != walls.RepoModeStandard || sess.Role != "" {
 		return ports, nil
 	}
@@ -539,6 +549,56 @@ func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessi
 		portMaps = append(portMaps, walls.LoopbackPortMap{LocalPort: sp.port, HostPort: hostPort})
 	}
 	return ports, portMaps
+}
+
+func (s *sandbox) sessionTunnelPorts(sess store.RunnerSession) []int {
+	if s.tunnels == nil {
+		return nil
+	}
+	repoKey := s.sessionRepoKey(sess)
+	windowID := s.sessionWindowID(sess)
+	allowed := s.tunnels.AllowedFor(repoKey, windowID)
+	if len(allowed) == 0 {
+		return nil
+	}
+	seen := make(map[int]bool, len(allowed))
+	ports := make([]int, 0, len(allowed))
+	for _, item := range allowed {
+		p := item.Tunnel.LocalPort
+		if p < 1024 || p > 65535 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		ports = append(ports, p)
+	}
+	sort.Ints(ports)
+	return ports
+}
+
+func (s *sandbox) sessionRepoKey(sess store.RunnerSession) string {
+	repo := s.repoOf(sess)
+	if repo == "" {
+		return ""
+	}
+	if s.repoKeys == nil {
+		s.repoKeys = &todos.Keys{}
+	}
+	key, err := s.repoKeys.Of(repo)
+	if err != nil {
+		return ""
+	}
+	return key
+}
+
+func (s *sandbox) sessionWindowID(sess store.RunnerSession) string {
+	if s.mgr == nil || sess.WorkspaceID == "" {
+		return ""
+	}
+	winID, err := s.mgr.WindowOfWorkspace(sess.WorkspaceID)
+	if err != nil {
+		return ""
+	}
+	return winID
 }
 
 func (s *sandbox) siblingHostnamePorts(sess store.RunnerSession, alreadyBridged []int) []siblingPort {

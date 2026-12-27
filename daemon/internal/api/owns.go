@@ -53,8 +53,9 @@ func (s *Server) readerOfPane(paneID, fallback string) buscontext.Reader {
 	if paneID != "" {
 		if ws := s.mgr.Workspace(s.mgr.WorkspaceForPane(paneID)); ws != nil {
 			list, can := s.keysToTell(ws)
+			tuns := s.tunnelsToTell(ws)
 			if ws.Agent != "" {
-				return buscontext.Reader{Agent: true, CanUseKeys: can, Keys: list, Logins: s.loginsToTell(ws, paneID)}
+				return buscontext.Reader{Agent: true, CanUseKeys: can, Keys: list, Logins: s.loginsToTell(ws, paneID), Tunnels: tuns}
 			}
 			info, _ := s.mgr.RunnerPane(paneID)
 			main, coworker := s.repoRoleOfPane(info)
@@ -69,7 +70,7 @@ func (s *Server) readerOfPane(paneID, fallback string) buscontext.Reader {
 			return buscontext.Reader{
 				Self: repoBusName(ws.Name, ws.RepoPath), Main: main, Planner: info.Planner, Coworker: coworker,
 				Partners: partners, CanUseKeys: can, Keys: list, Logins: s.loginsToTell(ws, paneID),
-				DocsDir: docsDir, DocsTracked: docsTracked,
+				Tunnels: tuns, DocsDir: docsDir, DocsTracked: docsTracked,
 			}
 		}
 	}

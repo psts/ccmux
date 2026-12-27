@@ -196,3 +196,28 @@
 /* Agent editor, capabilities (agentcaps.js) */
 .ccmux-settings .cap-checks { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; }
 .ccmux-settings .cap-add > summary { cursor: pointer; }
+
+/* The Tunnels tab (settingstunnels.js): dark-theme status badges and form. */
+.ccmux-settings .tun-form { margin: 8px 0; }
+.ccmux-settings .tun-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ccmux-settings .tun-route { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: var(--s-fg); }
+.ccmux-settings .tun-muted { font-size: 11px; color: var(--s-muted); }
+.ccmux-settings .tun-scopes { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.ccmux-settings .tun-scopes-pick { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.ccmux-settings .tun-scope-group { display: flex; flex-direction: column; gap: 4px; }
+.ccmux-settings .tun-scope-opt { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--s-fg); }
+.ccmux-settings .tun-badge {
+  font-size: 10px; font-weight: 600; border-radius: 999px; padding: 1px 7px;
+  border: 1px solid var(--s-line); white-space: nowrap;
+}
+.ccmux-settings .tun-st-ok { color: #5ec286; border-color: rgba(94, 194, 134, 0.45); }
+.ccmux-settings .tun-st-warn { color: var(--s-warn); border-color: rgba(184, 134, 11, 0.5); }
+.ccmux-settings .tun-st-err { color: #e06c6c; border-color: rgba(224, 108, 108, 0.5); }
+.ccmux-settings .tun-st-off { color: var(--s-muted); }
+.ccmux-settings .tun-err { font-size: 11px; color: #e06c6c; margin: 2px 0 0; word-break: break-word; }
+.ccmux-settings .tun-btn {
+  flex: 0 0 auto; cursor: pointer; font-size: 11px; padding: 2px 8px;
+  border: 1px solid var(--s-line); border-radius: 6px;
+  background: var(--s-panel); color: var(--s-fg);
+}
+.ccmux-settings .tun-btn:hover { border-color: var(--s-muted); }
