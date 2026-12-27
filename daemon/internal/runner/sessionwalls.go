@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/walls"
@@ -39,19 +41,24 @@ func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) erro
 }
 
 // SandboxApplied returns the sandbox mode and signature recorded in the
-// session's last written spec, or ok=false when no spec exists yet.
-func (s *Supervisor) SandboxApplied(sessionID string) (mode, sig string, ok bool) {
+// session's last written spec. haveSpec is false with err == nil only when no
+// spec file exists yet; corrupt or unreadable spec files return an error so
+// callers never guess sandbox state.
+func (s *Supervisor) SandboxApplied(sessionID string) (mode, sig string, haveSpec bool, err error) {
 	sp, err := ReadSpec(s.paths.SpecFile(sessionID))
 	if err != nil {
-		return "", "", false
+		if errors.Is(err, os.ErrNotExist) {
+			return "", "", false, nil
+		}
+		return "", "", false, err
 	}
 	if sp.SandboxMode != "" {
-		return sp.SandboxMode, sp.SandboxSig, true
+		return sp.SandboxMode, sp.SandboxSig, true, nil
 	}
 	if sp.Srt != nil {
-		return string(walls.RepoModeStrict), "", true
+		return string(walls.RepoModeStrict), "", true, nil
 	}
-	return string(walls.RepoModeOff), "", true
+	return string(walls.RepoModeOff), "", true, nil
 }
 
 func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.SrtSpec, error) {
@@ -182,8 +189,24 @@ func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 	}
 	// Isolate /tmp via a minimal PrivateTmp=yes drop-in while leaving all
 	// other filesystem and network walls to srtwrap (caps stay in the unit
-	// template).
-	return s.setDropIn(sess.ID, srtTmpDropIn, true)
+	// template). When sshOptIn="agent" forwards a host SSH_AUTH_SOCK under
+	// /tmp, bind-mount only that single socket into the unit's private /tmp.
+	return s.setDropIn(sess.ID, srtDropInText(sp.SrtSpec), true)
+}
+
+func srtDropInText(spec *walls.SrtSpec) string {
+	if spec == nil || !spec.AllowSSHAgent {
+		return srtTmpDropIn
+	}
+	var b strings.Builder
+	b.WriteString(srtTmpDropIn)
+	for _, sock := range spec.AllowUnixSockets {
+		clean := filepath.Clean(sock)
+		if strings.HasPrefix(clean, "/tmp/") && !strings.ContainsAny(clean, "\r\n") {
+			fmt.Fprintf(&b, "BindReadOnlyPaths=%s\n", clean)
+		}
+	}
+	return b.String()
 }
 
 func (s *Supervisor) ensureWalledDirs(sessionID string) error {
@@ -316,6 +339,7 @@ func (s *Supervisor) WorkspaceDevMuxSockets(wsID string) []string {
 	}
 	rows, err := s.st.RunnerSessions()
 	if err != nil {
+		log.Printf("runner: dev-mux sockets for workspace %s not read: %v", wsID, err)
 		return nil
 	}
 	var matched []store.RunnerSession

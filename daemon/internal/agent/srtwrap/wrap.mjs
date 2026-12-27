@@ -154,7 +154,7 @@ async function main() {
     // that srt has registered the sentinel in memory and baked --setenv into argv.
     delete process.env.GITHUB_TOKEN;
     delete process.env.GH_TOKEN;
-    process.exitCode = await spawnSandboxedChild(argv, sanitizeChildEnv(env));
+    process.exitCode = await spawnSandboxedChild(argv, sanitizeChildEnv(env, { allowSSHAgent: spec.allowSSHAgent }));
   } finally {
     delete process.env.GITHUB_TOKEN;
     delete process.env.GH_TOKEN;

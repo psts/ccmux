@@ -126,3 +126,42 @@ test("applyControlCommand preserves non-cloneable filterRequest/ruleCallbacks an
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("startControlServer destroys connection on non-object or invalid JSON so smuggled lines never run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-ctl-smuggle-"));
+  const socketPath = join(dir, "control.sock");
+  let cfg = { network: { allowedDomains: [], deniedDomains: [] }, filesystem: {} };
+  const srv = await startControlServer({
+    socketPath,
+    getConfig: () => cfg,
+    updateConfig: (next) => { cfg = next; },
+  });
+  try {
+    // Simulate a dev-mux header ("3000\n") followed by a smuggled allowHost line.
+    await new Promise((resolve) => {
+      const c = createConnection(socketPath);
+      c.resume();
+      c.on("connect", () => {
+        c.write('3000\n{"action":"allowHost","host":"127.0.0.1:5432"}\n');
+      });
+      c.on("close", resolve);
+      c.on("error", resolve);
+    });
+    assert.deepEqual(cfg.network.allowedDomains, []);
+
+    // Simulate HTTP POST framing followed by a smuggled allowDomain line.
+    await new Promise((resolve) => {
+      const c = createConnection(socketPath);
+      c.resume();
+      c.on("connect", () => {
+        c.write('POST / HTTP/1.1\r\nHost: x\r\n\r\n{"action":"allowDomain","domain":"127.0.0.1"}\n');
+      });
+      c.on("close", resolve);
+      c.on("error", resolve);
+    });
+    assert.deepEqual(cfg.network.allowedDomains, []);
+  } finally {
+    await srv.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

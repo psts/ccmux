@@ -72,14 +72,18 @@ function waitPortsLines(ports) {
     "while [ -r /proc/net/tcp ]; do",
     `  if ${checks}; then break; fi`,
     "  read -r _srt_now _srt_skip 2>/dev/null < /proc/uptime || break",
-    '  _srt_now=1${_srt_now%.*}${_srt_now#*.}',
-    '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 50 ] || break',
+    '  _srt_s=${_srt_now%.*}',
+    '  _srt_cs=${_srt_now#*.}',
+    '  _srt_cs=${_srt_cs#0}',
+    '  _srt_now=$((_srt_s * 100 + ${_srt_cs:-0}))',
+    '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 200 ] || break',
+    "  sleep 0.02 2>/dev/null || true",
     "done",
     `if [ -r /proc/net/tcp ] && ! (${checks}); then`,
     `  echo "srtwrap: loopback bridge failed to listen on port(s): ${ports.join(", ")}" >&2`,
     "  exit 1",
     "fi",
-    "unset _srt_since _srt_now _srt_skip",
+    "unset _srt_since _srt_now _srt_skip _srt_s _srt_cs",
   ];
 }
 
@@ -89,14 +93,18 @@ function waitDevMuxLines(devMuxSocket) {
     "_srt_since=",
     `while [ ! -S ${sock} ] && kill -0 "$_srt_dmux_pid" 2>/dev/null; do`,
     "  read -r _srt_now _srt_skip 2>/dev/null < /proc/uptime || break",
-    '  _srt_now=1${_srt_now%.*}${_srt_now#*.}',
-    '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 50 ] || break',
+    '  _srt_s=${_srt_now%.*}',
+    '  _srt_cs=${_srt_now#*.}',
+    '  _srt_cs=${_srt_cs#0}',
+    '  _srt_now=$((_srt_s * 100 + ${_srt_cs:-0}))',
+    '  [ "$((_srt_now - ${_srt_since:=$_srt_now}))" -lt 500 ] || break',
+    "  sleep 0.05 2>/dev/null || true",
     "done",
     `if [ ! -S ${sock} ]; then`,
     `  printf 'srtwrap: dev-mux relay failed to listen on %s\\n' ${sock} >&2`,
     "  exit 1",
     "fi",
-    "unset _srt_since _srt_now _srt_skip",
+    "unset _srt_since _srt_now _srt_skip _srt_s _srt_cs",
   ];
 }
 
@@ -153,6 +161,9 @@ export function buildSandboxPrelude({
     lines.push(`${selfCheckCmd} || exit $?`);
   }
   if (devMuxCmd) {
+    if (devMuxSocket) {
+      lines.push(`rm -f ${shellQuote(devMuxSocket)}`);
+    }
     lines.push(
       `${devMuxCmd} &`,
       "_srt_dmux_pid=$!",

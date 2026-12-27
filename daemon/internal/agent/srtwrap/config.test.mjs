@@ -214,6 +214,7 @@ test("buildRuntimeConfig configures masked GITHUB_TOKEN + tlsTerminate only when
   assert.deepEqual(strictCfg.credentials.envVars, [
     { name: "GITHUB_TOKEN", mode: "deny" },
     { name: "GH_TOKEN", mode: "deny" },
+    { name: "SSH_AUTH_SOCK", mode: "deny" },
   ]);
 
   const noTokenCfg = buildRuntimeConfig(validateSpec({ githubPush: true }), {
@@ -223,10 +224,11 @@ test("buildRuntimeConfig configures masked GITHUB_TOKEN + tlsTerminate only when
   assert.deepEqual(noTokenCfg.credentials.envVars, [
     { name: "GITHUB_TOKEN", mode: "deny" },
     { name: "GH_TOKEN", mode: "deny" },
+    { name: "SSH_AUTH_SOCK", mode: "deny" },
   ]);
 
   const filterFn = async () => ({ action: "allow" });
-  const stdCfg = buildRuntimeConfig(validateSpec({ githubPush: true }), {
+  const stdCfg = buildRuntimeConfig(validateSpec({ githubPush: true, allowSSHAgent: true }), {
     githubTokenAvailable: true,
     filterRequest: filterFn,
   });

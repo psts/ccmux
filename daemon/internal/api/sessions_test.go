@@ -47,11 +47,11 @@ func (f *fakeRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
 func (f *fakeRunners) MediaDir(string) string       { return f.mediaDir }
 func (f *fakeRunners) ViolationsFile(string) string { return f.violationsFile }
 func (f *fakeRunners) ControlSocket(string) string  { return f.controlSocket }
-func (f *fakeRunners) SandboxApplied(id string) (string, string, bool) {
+func (f *fakeRunners) SandboxApplied(id string) (string, string, bool, error) {
 	if pair, ok := f.sandboxApplied[id]; ok {
-		return pair[0], pair[1], true
+		return pair[0], pair[1], true, nil
 	}
-	return "", "", false
+	return "", "", false, nil
 }
 
 func (f *fakeRunners) Sleep(id string, fresh bool) error {

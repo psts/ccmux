@@ -319,17 +319,23 @@ func TestSrtApplySSHOptIn(t *testing.T) {
 
 	baseDeny := []string{sshDir, sockPath, filepath.Join(home, ".aws")}
 
-	// 1. Default (""): keeps ~/.ssh and agent socket denied, forwards nothing.
-	gotOff, gotSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInOff, sockPath)
-	if gotSock != "" || !slices.Contains(gotOff, sshDir) || !slices.Contains(gotOff, sockPath) {
-		t.Fatalf("off: deny=%v sock=%q", gotOff, gotSock)
+	// 1. Default (""): keeps ~/.ssh and agent socket denied (even custom paths), forwards nothing.
+	customSock := filepath.Join(t.TempDir(), "custom-agent.sock")
+	customLn, err := net.Listen("unix", customSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { customLn.Close() })
+	gotOff, gotOffAllow, gotSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInOff, customSock)
+	if gotSock != "" || len(gotOffAllow) != 0 || !slices.Contains(gotOff, sshDir) || !slices.Contains(gotOff, customSock) {
+		t.Fatalf("off: deny=%v allow=%v sock=%q", gotOff, gotOffAllow, gotSock)
 	}
 
 	// 2. "agent": replaces ~/.ssh with per-entry denials (keeping config and
 	// known_hosts readable), unmasks and returns SSH_AUTH_SOCK.
-	gotAgent, gotSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, sockPath)
-	if gotSock != sockPath {
-		t.Fatalf("agent sock = %q, want %q", gotSock, sockPath)
+	gotAgent, gotAgentAllow, gotSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, sockPath)
+	if gotSock != sockPath || len(gotAgentAllow) != 0 {
+		t.Fatalf("agent sock = %q allow = %v, want %q []", gotSock, gotAgentAllow, sockPath)
 	}
 	if slices.Contains(gotAgent, sshDir) || slices.Contains(gotAgent, sockPath) {
 		t.Fatalf("agent must remove whole ~/.ssh and forwarded socket from denyRead: %v", gotAgent)
@@ -350,19 +356,33 @@ func TestSrtApplySSHOptIn(t *testing.T) {
 		}
 	}
 
+	// 2b. "agent" with socket nested under a denied parent dir (e.g. keyring/ssh)
+	// returns the socket in allowRead so bwrap re-exposes just that socket.
+	keyringDir := t.TempDir()
+	nestedSock := filepath.Join(keyringDir, "ssh")
+	nestedLn, err := net.Listen("unix", nestedSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { nestedLn.Close() })
+	_, nestedAllow, gotNestedSock := SrtApplySSHOptIn([]string{sshDir, keyringDir}, home, SSHOptInAgent, nestedSock)
+	if gotNestedSock != nestedSock || !slices.Equal(nestedAllow, []string{nestedSock}) {
+		t.Fatalf("nested agent: sock=%q allow=%v, want %q [%s]", gotNestedSock, nestedAllow, nestedSock, nestedSock)
+	}
+
 	// Non-socket or missing SSH_AUTH_SOCK is ignored.
 	regFile := filepath.Join(t.TempDir(), "not-a-sock")
 	_ = os.WriteFile(regFile, nil, 0o600)
-	if _, s := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, regFile); s != "" {
+	if _, _, s := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, regFile); s != "" {
 		t.Fatalf("regular file must not be forwarded as SSH_AUTH_SOCK: %q", s)
 	}
-	if _, s := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, "/no/such/sock"); s != "" {
+	if _, _, s := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, "/no/such/sock"); s != "" {
 		t.Fatalf("missing SSH_AUTH_SOCK must not be forwarded: %q", s)
 	}
 
 	// 3. "readonly": removes ~/.ssh from denyRead, keeps agent socket denied.
-	gotRO, gotSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInReadOnly, sockPath)
-	if gotSock != "" || slices.Contains(gotRO, sshDir) || !slices.Contains(gotRO, sockPath) {
-		t.Fatalf("readonly: deny=%v sock=%q", gotRO, gotSock)
+	gotRO, gotROAllow, gotSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInReadOnly, customSock)
+	if gotSock != "" || len(gotROAllow) != 0 || slices.Contains(gotRO, sshDir) || !slices.Contains(gotRO, customSock) {
+		t.Fatalf("readonly: deny=%v allow=%v sock=%q", gotRO, gotROAllow, gotSock)
 	}
 }

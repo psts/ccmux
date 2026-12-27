@@ -37,7 +37,7 @@ type runnerSupervisor interface {
 	MediaDir(sessionID string) string
 	ViolationsFile(sessionID string) string
 	ControlSocket(sessionID string) string
-	SandboxApplied(sessionID string) (mode, sig string, ok bool)
+	SandboxApplied(sessionID string) (mode, sig string, haveSpec bool, err error)
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
 	SetSDK(sessionID, sdk, model string) error
@@ -193,6 +193,8 @@ func (s *Server) listRunnerSessions(w http.ResponseWriter, r *http.Request) {
 	if s.sandbox != nil && s.mgr != nil {
 		if set, err := s.mgr.Sandbox(); err == nil {
 			resp["sandboxGlobalOn"] = set.On
+		} else {
+			log.Printf("sessions: global sandbox setting not read: %v", err)
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)

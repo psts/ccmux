@@ -210,7 +210,7 @@
     }));
   }
 
-  async function load(silent) {
+  async function load(silent, afterAction) {
     try {
       const got = await ask("GET", "/v1/tunnels");
       data = {
@@ -221,7 +221,9 @@
       drawList();
       if (!silent) el.state.textContent = "";
     } catch (e) {
-      if (!silent) el.state.textContent = "Couldn't read tunnels: " + e.message;
+      console.warn("tunnels: refresh failed:", e.message);
+      if (afterAction) el.state.textContent = `${afterAction}, but couldn't refresh tunnel list: ${e.message}`;
+      else if (!silent) el.state.textContent = "Couldn't read tunnels: " + e.message;
     }
   }
 
@@ -249,6 +251,7 @@
     if (!check.ok) { showFormError(check.error); return; }
     showFormError("");
     try {
+      const label = editingID ? "Saved" : "Created";
       if (editingID) {
         await ask("PUT", `/v1/tunnels/${encodeURIComponent(editingID)}`, check.value);
         el.state.textContent = "Saved.";
@@ -257,7 +260,7 @@
         el.state.textContent = "Created.";
       }
       closeForm();
-      await load(true);
+      await load(true, label);
     } catch (e) {
       showFormError(e.message);
     }
@@ -271,18 +274,22 @@
     const tun = data.tunnels.find((t) => t.id === id);
     if (act === "edit") { if (tun) openForm(tun); return; }
     try {
+      let label = "Done";
       if (act === "start") {
         await ask("POST", `/v1/tunnels/${encodeURIComponent(id)}/start`);
         el.state.textContent = "Starting…";
+        label = "Started";
       } else if (act === "stop") {
         await ask("POST", `/v1/tunnels/${encodeURIComponent(id)}/stop`);
         el.state.textContent = "Stopped.";
+        label = "Stopped";
       } else if (act === "delete") {
         await ask("DELETE", `/v1/tunnels/${encodeURIComponent(id)}`);
         if (editingID === id) closeForm();
         el.state.textContent = "Deleted.";
+        label = "Deleted";
       }
-      await load(true);
+      await load(true, label);
     } catch (e) {
       el.state.textContent = "Action failed: " + e.message;
     }

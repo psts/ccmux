@@ -327,6 +327,15 @@ func TestHandler_RealNodeDevMux(t *testing.T) {
 	if ProbeTarget(Target{UnixSocket: sockPath, TargetPort: freePort(t)}) {
 		t.Fatal("ProbeTarget(closed) = true, want false")
 	}
+
+	// Symlink at dev-mux.sock pointing to a real socket must be refused.
+	symPath := filepath.Join(sockDir, "evil-link.sock")
+	if err := os.Symlink(sockPath, symPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DialDevMux(context.Background(), symPath, livePort); err == nil {
+		t.Fatal("DialDevMux followed symlink, want refusal")
+	}
 }
 
 func TestForwarderDynamicTargetSwitch(t *testing.T) {

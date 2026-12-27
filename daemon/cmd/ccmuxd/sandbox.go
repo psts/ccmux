@@ -387,9 +387,9 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
 		in.TunnelPorts = s.sessionTunnelPorts(sess)
 		if sess.Role == "" {
-			in.Policy = res.policy
-			in.SharedRepo = res.sharedRepo
 			if res.mode == walls.RepoModeStandard {
+				in.Policy = res.policy
+				in.SharedRepo = res.sharedRepo
 				if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
 					in.ChromePoolPort = p
 				}
@@ -397,6 +397,9 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 				if res.policy.SSHOptIn == walls.SSHOptInAgent {
 					in.SSHAuthSock = walls.SrtSSHAuthSock(s.hostSSHAuthSock())
 				}
+			} else {
+				// Strict mode ignores Standard-only allowlists; hash only Mode and DenyRepoEnv.
+				in.Policy = walls.RepoPolicy{Mode: res.policy.Mode, DenyRepoEnv: res.policy.DenyRepoEnv}
 			}
 		}
 	}
@@ -406,7 +409,7 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 }
 
 func (s *sandbox) siblingSignature(sess store.RunnerSession, res resolvedSessionSandbox) []siblingSig {
-	basePorts := s.srtSessionBaseLoopbackPorts(res)
+	basePorts := append(s.srtSessionBaseLoopbackPorts(res), s.sessionTunnelPorts(sess)...)
 	siblings := s.siblingHostnamePorts(sess, basePorts)
 	if len(siblings) == 0 {
 		return nil
@@ -451,11 +454,8 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	if err != nil || res.isAgent || !res.globalOn || res.mode == walls.RepoModeOff {
 		return nil, err
 	}
-	if err := s.host.SrtReady(); err != nil {
+	if err := s.prepareSrtStart(); err != nil {
 		return nil, err
-	}
-	if err := os.MkdirAll(s.caches, 0o700); err != nil {
-		return nil, fmt.Errorf("walled caches folder: %w", err)
 	}
 	allowWrite, denyWrite, checkWriteDir, err := s.srtSessionPaths(sess, paths, res)
 	if err != nil {
@@ -463,18 +463,20 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	}
 	ctlSock := paths.ControlSocket(sess.ID)
 	sshOptIn := s.effectiveSSHOptIn(sess, res)
-	denyRead, sshSock := s.srtSessionDenyRead(sess, paths, ctlSock, res, sshOptIn)
-	unixSocks := s.srtUnixSockets(sess, paths)
-	if sshSock != "" {
-		unixSocks = append(unixSocks, sshSock)
+	denyRead, allowRead, sshSock, err := s.srtSessionDenyRead(sess, paths, ctlSock, res, sshOptIn)
+	if err != nil {
+		return nil, err
 	}
+	unixSocks := appendNonEmpty(s.srtUnixSockets(sess, paths), sshSock)
 	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
+		AllowRead:            allowRead,
 		DenyRead:             denyRead,
 		AllowPublicInternet:  true,
 		GitHubPush:           res.mode == walls.RepoModeStandard && sess.Role == "",
+		AllowSSHAgent:        sshSock != "",
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),
@@ -495,6 +497,23 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	}
 	spec.Normalize()
 	return spec, nil
+}
+
+func (s *sandbox) prepareSrtStart() error {
+	if err := s.host.SrtReady(); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(s.caches, 0o700); err != nil {
+		return fmt.Errorf("walled caches folder: %w", err)
+	}
+	return nil
+}
+
+func appendNonEmpty(list []string, item string) []string {
+	if item == "" {
+		return list
+	}
+	return append(list, item)
 }
 
 func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, res resolvedSessionSandbox) (allowWrite, denyWrite []string, checkWriteDir string, err error) {
@@ -535,12 +554,17 @@ func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, 
 	return allowWrite, denyWrite, checkWriteDir, nil
 }
 
-func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Paths, ctlSock string, res resolvedSessionSandbox, sshOptIn string) ([]string, string) {
+func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Paths, ctlSock string, res resolvedSessionSandbox, sshOptIn string) ([]string, []string, string, error) {
 	deny := s.srtDenyRead(paths, ctlSock)
 	if sess.Role == "" && res.policy.DenyRepoEnv && res.repo != "" {
-		deny = append(deny, walls.SrtRepoEnvDenyRead(res.repo)...)
+		envDeny, err := walls.SrtRepoEnvDenyRead(res.repo)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		deny = append(deny, envDeny...)
 	}
-	return walls.SrtApplySSHOptIn(deny, s.home, sshOptIn, s.hostSSHAuthSock())
+	outDeny, allowRead, sock := walls.SrtApplySSHOptIn(deny, s.home, sshOptIn, s.hostSSHAuthSock())
+	return outDeny, allowRead, sock, nil
 }
 
 func (s *sandbox) srtSessionBaseLoopbackPorts(res resolvedSessionSandbox) []int {
@@ -616,6 +640,7 @@ func (s *sandbox) sessionRepoKey(sess store.RunnerSession) string {
 	}
 	key, err := s.repoKeys.Of(repo)
 	if err != nil {
+		log.Printf("sandbox: repo key for %s not resolved: %v", repo, err)
 		return ""
 	}
 	return key
@@ -627,6 +652,7 @@ func (s *sandbox) sessionWindowID(sess store.RunnerSession) string {
 	}
 	winID, err := s.mgr.WindowOfWorkspace(sess.WorkspaceID)
 	if err != nil {
+		log.Printf("sandbox: window for workspace %s not resolved: %v", sess.WorkspaceID, err)
 		return ""
 	}
 	return winID
@@ -791,6 +817,11 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 		checks = append(checks, walls.SrtSSHAgentDenyRead(s.home)...)
 	default:
 		checks = append(checks, filepath.Join(s.home, ".ssh"))
+	}
+	if sshOptIn != walls.SSHOptInAgent {
+		if sock := walls.SrtSSHAuthSock(s.hostSSHAuthSock()); sock != "" {
+			checks = append(checks, sock)
+		}
 	}
 	return checks
 }

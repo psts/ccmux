@@ -205,7 +205,10 @@ func TestSrtRepoStandardHelpersAndEnvDenyRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	gotEnv := SrtRepoEnvDenyRead(repo)
+	gotEnv, err := SrtRepoEnvDenyRead(repo)
+	if err != nil {
+		t.Fatalf("SrtRepoEnvDenyRead err = %v", err)
+	}
 	wantEnv := []string{
 		filepath.Join(repo, ".env"),
 		filepath.Join(repo, ".env.local"),
@@ -213,5 +216,14 @@ func TestSrtRepoStandardHelpersAndEnvDenyRead(t *testing.T) {
 	}
 	if !slices.Equal(gotEnv, wantEnv) {
 		t.Fatalf("SrtRepoEnvDenyRead = %v, want %v", gotEnv, wantEnv)
+	}
+	// Non-directory path must fail closed (non-ENOENT error).
+	notDir := filepath.Join(repo, "README.md")
+	if _, err := SrtRepoEnvDenyRead(notDir); err == nil {
+		t.Fatal("SrtRepoEnvDenyRead on regular file succeeded, want error")
+	}
+	// Empty home must fail closed when ExtraWrite is non-empty.
+	if err := (RepoPolicy{Mode: RepoModeStandard, ExtraWrite: []string{"/opt/work"}}).ValidateForHome(""); err == nil {
+		t.Fatal("ValidateForHome(\"\") with ExtraWrite succeeded, want error")
 	}
 }

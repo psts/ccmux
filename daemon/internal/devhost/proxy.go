@@ -23,8 +23,7 @@ func DialDevMux(ctx context.Context, socketPath string, targetPort int) (net.Con
 	if targetPort < 1 || targetPort > 65535 {
 		return nil, fmt.Errorf("devmux: target port out of range: %d", targetPort)
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "unix", socketPath)
+	conn, err := dialDevMuxUnix(ctx, socketPath)
 	if err != nil {
 		return nil, err
 	}

@@ -114,6 +114,9 @@ export function validateSpec(raw) {
   if (raw.githubPush !== undefined && typeof raw.githubPush !== "boolean") {
     throw new Error("githubPush must be a boolean");
   }
+  if (raw.allowSSHAgent !== undefined && typeof raw.allowSSHAgent !== "boolean") {
+    throw new Error("allowSSHAgent must be a boolean");
+  }
   const spec = {
     allowedLoopbackPorts: assertPortList(raw.allowedLoopbackPorts, "allowedLoopbackPorts"),
     loopbackPortMaps: assertPortMapList(raw.loopbackPortMaps, "loopbackPortMaps"),
@@ -122,6 +125,7 @@ export function validateSpec(raw) {
     deniedDomains: assertStringList(raw.deniedDomains, "deniedDomains"),
     allowPublicInternet: raw.allowPublicInternet ?? true,
     githubPush: raw.githubPush === true,
+    allowSSHAgent: raw.allowSSHAgent === true,
     allowUnixSockets: assertStringList(raw.allowUnixSockets, "allowUnixSockets", { absolute: true }),
     allowAllUnixSockets: raw.allowAllUnixSockets === true,
     allowWrite: assertStringList(raw.allowWrite, "allowWrite", { absolute: true }),
@@ -230,22 +234,21 @@ function buildNetworkConfig(spec, opts = {}) {
 }
 
 function buildCredentialsConfig(spec, opts = {}) {
-  if (spec.githubPush && opts.githubTokenAvailable) {
-    return {
-      envVars: [
+  const envVars = spec.githubPush && opts.githubTokenAvailable
+    ? [
         { name: "GITHUB_TOKEN", mode: "mask", injectHosts: [...GITHUB_INJECT_HOSTS] },
         { name: "GH_TOKEN", mode: "deny" },
-      ],
-    };
+      ]
+    : [
+        // Defense in depth: never let a stray host GITHUB_TOKEN / GH_TOKEN leak
+        // into Strict sessions (or Standard sessions without masked token).
+        { name: "GITHUB_TOKEN", mode: "deny" },
+        { name: "GH_TOKEN", mode: "deny" },
+      ];
+  if (!spec.allowSSHAgent) {
+    envVars.push({ name: "SSH_AUTH_SOCK", mode: "deny" });
   }
-  // Defense in depth: never let a stray host GITHUB_TOKEN / GH_TOKEN leak into
-  // Strict sessions (or Standard sessions when no masked token was configured).
-  return {
-    envVars: [
-      { name: "GITHUB_TOKEN", mode: "deny" },
-      { name: "GH_TOKEN", mode: "deny" },
-    ],
-  };
+  return { envVars };
 }
 
 function buildFilesystemConfig(spec) {
@@ -398,7 +401,7 @@ function splitRuleHostPort(rule) {
 function matchesHostRule(host, port, rule) {
   const parsed = splitRuleHostPort(rule);
   if (!parsed) return false;
-  if (parsed.port !== undefined && port !== undefined && Number(port) !== parsed.port) {
+  if (parsed.port !== undefined && (port === undefined || Number(port) !== parsed.port)) {
     return false;
   }
   if (parsed.host.startsWith("*.")) {

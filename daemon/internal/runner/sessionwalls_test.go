@@ -480,17 +480,24 @@ func TestSupervisorSandboxAppliedTracksModeAndSig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gotMode, gotSig, ok := w.sup.SandboxApplied(sess.ID)
-	if !ok || gotMode != "standard" || gotSig != "sig-1" {
-		t.Fatalf("SandboxApplied = (%q, %q, %v), want (standard, sig-1, true)", gotMode, gotSig, ok)
+	gotMode, gotSig, ok, err := w.sup.SandboxApplied(sess.ID)
+	if err != nil || !ok || gotMode != "standard" || gotSig != "sig-1" {
+		t.Fatalf("SandboxApplied = (%q, %q, %v, %v), want (standard, sig-1, true, nil)", gotMode, gotSig, ok, err)
 	}
 	// Switching to mode=off still stamps SandboxMode/SandboxSig on Spec.
 	mode, sig = "off", "sig-2"
 	w.units.set(w.paths.Unit(sess.ID), false)
 	w.reconcile()
-	gotMode, gotSig, ok = w.sup.SandboxApplied(sess.ID)
-	if !ok || gotMode != "off" || gotSig != "sig-2" {
-		t.Fatalf("after mode=off, SandboxApplied = (%q, %q, %v), want (off, sig-2, true)", gotMode, gotSig, ok)
+	gotMode, gotSig, ok, err = w.sup.SandboxApplied(sess.ID)
+	if err != nil || !ok || gotMode != "off" || gotSig != "sig-2" {
+		t.Fatalf("after mode=off, SandboxApplied = (%q, %q, %v, %v), want (off, sig-2, true, nil)", gotMode, gotSig, ok, err)
+	}
+	// Corrupt spec must return an error rather than pretending no spec exists.
+	if err := os.WriteFile(w.paths.SpecFile(sess.ID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := w.sup.SandboxApplied(sess.ID); err == nil {
+		t.Fatal("SandboxApplied on corrupt spec returned nil error, want error")
 	}
 }
 

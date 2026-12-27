@@ -53,6 +53,7 @@ type Server struct {
 	domain     atomic.Pointer[string] // "" = ts.net fallback mode
 	lensHost   atomic.Pointer[string] // full host serving the web lens ("" = off)
 	certStatus atomic.Pointer[string]
+	refreshGen atomic.Uint64
 	// magicCfg is the handshake-path view of the active certmagic config (nil
 	// in fallback mode); separate from s.magic so TLS never takes s.mu.
 	magicCfg atomic.Pointer[certmagic.Config]
@@ -95,8 +96,9 @@ func NewServer(ctx context.Context, state State, dataDir, tsSuffix string, selfI
 // certs, fallback nodes, and the runtime URL/Listening stamps. Safe to call
 // from any goroutine; mutations arrive here via manager.OnDevhostChange.
 func (s *Server) Refresh() {
-	targets := s.readTargets()
 	s.mu.Lock()
+	s.refreshGen.Add(1)
+	targets := s.readTargets()
 	domain := strings.ToLower(strings.TrimSpace(s.state.DevDomain()))
 	lens, table := s.buildTable(targets, domain)
 	s.table.Store(table)
@@ -112,7 +114,7 @@ func (s *Server) Refresh() {
 		s.reconcileNodesLocked(targets)
 	}
 	s.mu.Unlock()
-	s.stampRuntime()
+	s.stampRuntimeOnly()
 }
 
 func (s *Server) readTargets() map[string]Target {
@@ -202,11 +204,28 @@ func (s *Server) stampRuntime() {
 	s.state.StampHostnameRuntime(s.urlFor, probe)
 }
 
+func (s *Server) stampRuntimeOnly() {
+	if ts, ok := s.state.(TargetState); ok {
+		ts.StampHostnameTargetRuntime(s.urlFor, func(_ string, target Target) bool {
+			return ProbeTarget(target)
+		})
+		return
+	}
+	s.state.StampHostnameRuntime(s.urlFor, probe)
+}
+
 // refreshTableOnly updates the lock-free routing table if any hostname's
 // resolved Target changed (e.g. a co-worker started a server on a mapped port
 // or a host fallback listener came up) without re-running cert/DNS reconcile.
+// Guards against overwriting a concurrent Refresh() via refreshGen.
 func (s *Server) refreshTableOnly(ts TargetState) {
+	gen := s.refreshGen.Load()
 	targets := ts.AllHostnameTargets()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refreshGen.Load() != gen {
+		return
+	}
 	domain := *s.domain.Load()
 	_, next := s.buildTable(targets, domain)
 	if !next.Equal(s.table.Load()) {

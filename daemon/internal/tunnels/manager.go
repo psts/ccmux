@@ -165,6 +165,7 @@ func (m *Manager) StartAuto(ctx context.Context) error {
 			continue
 		}
 		if err := m.startTunnel(t); err != nil {
+			m.recordStartError(t.ID, err)
 			log.Printf("tunnels: auto-start %q (%s) failed: %v", t.Name, t.ID, err)
 		}
 	}
@@ -175,9 +176,27 @@ func (m *Manager) StartAuto(ctx context.Context) error {
 func (m *Manager) Start(id string) error {
 	t, err := m.st.GetTunnel(id)
 	if err != nil {
+		if !errors.Is(err, store.ErrTunnelNotFound) {
+			m.recordStartError(id, err)
+		}
 		return err
 	}
-	return m.startTunnel(*t)
+	if err := m.startTunnel(*t); err != nil {
+		m.recordStartError(id, err)
+		return err
+	}
+	return nil
+}
+
+func (m *Manager) recordStartError(id string, err error) {
+	if id == "" || err == nil {
+		return
+	}
+	m.mu.Lock()
+	if m.runs[id] == nil {
+		m.status[id] = Status{State: StateError, LastError: err.Error()}
+	}
+	m.mu.Unlock()
 }
 
 func (m *Manager) startTunnel(t store.Tunnel) error {
@@ -208,7 +227,9 @@ func (m *Manager) Stop(id string) error {
 	run := m.runs[id]
 	delete(m.runs, id)
 	if run == nil {
-		m.status[id] = Status{State: StateOff}
+		if _, ok := m.status[id]; ok {
+			m.status[id] = Status{State: StateOff}
+		}
 		m.mu.Unlock()
 		return nil
 	}

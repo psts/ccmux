@@ -208,6 +208,10 @@ func (s *Server) saveRepoSandboxMutation(w http.ResponseWriter, ws *model.Worksp
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return false
 	}
+	if policy.Mode == walls.RepoModeStrict {
+		writeError(w, http.StatusBadRequest, "this repo runs in strict sandbox mode, which ignores per-repo allowlists; switch the repo to Standard mode to save exceptions")
+		return false
+	}
 	mutate(&policy)
 	if err := s.repoSandbox.SetRepoSandbox(key, policy); err != nil {
 		status := http.StatusInternalServerError
@@ -243,13 +247,20 @@ func (s *Server) sessionSandboxView(sess store.RunnerSession, state string) (mod
 	if !ok {
 		return "", false
 	}
-	appMode, appSig, haveSpec := s.runners.SandboxApplied(sess.ID)
+	appMode, appSig, haveSpec, specErr := s.runners.SandboxApplied(sess.ID)
+	if specErr != nil {
+		log.Printf("sessions: applied sandbox spec of %s not read: %v", sess.ID, specErr)
+		return "", false
+	}
 	wantMode, wantSig, _, err := meta.SessionSandboxMeta(sess)
 	if err != nil {
 		log.Printf("sessions: sandbox state of %s not read: %v", sess.ID, err)
 		return fallbackAppliedMode(appMode, haveSpec), false
 	}
 	if !haveSpec {
+		if state == "running" {
+			return "", false
+		}
 		return wantMode, false
 	}
 	return appMode, isSandboxStale(sess, state, appMode, appSig, wantMode, wantSig)

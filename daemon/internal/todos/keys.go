@@ -101,7 +101,13 @@ func (k *Keys) git(dir string, args ...string) (string, error) {
 	if k.Git != nil {
 		return k.Git(dir, args...)
 	}
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	full := []string{
+		"-c", "core.fsmonitor=false",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "protocol.ext.allow=never",
+		"-C", dir,
+	}
+	cmd := exec.Command("git", append(full, args...)...)
 	cmd.Env = append(os.Environ(), "LC_ALL=C") // notARepo is read in git's own words, not a translation's
 	out, err := cmd.Output()
 	var exit *exec.ExitError

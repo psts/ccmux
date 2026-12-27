@@ -64,9 +64,12 @@ export function createGitHubBasicAuthFilter({ lookupReal, expectedReal }) {
 // Return a copy of env with raw GitHub token variables stripped so bwrap's own
 // parent environment never carries the real host token (bwrap --setenv sets the
 // masked sentinel inside the sandbox child).
-export function sanitizeChildEnv(env) {
+export function sanitizeChildEnv(env, opts = {}) {
   const out = { ...env };
   delete out.GITHUB_TOKEN;
   delete out.GH_TOKEN;
+  if (!opts.allowSSHAgent) {
+    delete out.SSH_AUTH_SOCK;
+  }
   return out;
 }

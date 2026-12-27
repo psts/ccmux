@@ -136,7 +136,7 @@ func (m *Manager) workspacePortState(wsID string, port int) (routePort int, held
 	defer m.mu.RUnlock()
 	e := m.byID[wsID]
 	if e == nil {
-		return port, "", nil
+		return 0, "", nil
 	}
 	held = listenerPorts(e.ws)
 	for _, h := range e.ws.Hostnames {
@@ -144,7 +144,7 @@ func (m *Manager) workspacePortState(wsID string, port int) (routePort int, held
 			return h.RoutePort(), h.HeldBy, held
 		}
 	}
-	return port, "", held
+	return 0, "", nil
 }
 
 type hostnameStamp struct {

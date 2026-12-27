@@ -146,7 +146,10 @@ func (s *sandbox) paneSrtSpec(ws *model.Workspace, pane *model.Pane) (*walls.Srt
 	if err != nil {
 		return nil, nil, paneSandboxPaths{}, err
 	}
-	spec := s.buildPaneSrtSpec(sess, pp, res, allowWrite, denyWrite, checkWriteDir)
+	spec, err := s.buildPaneSrtSpec(sess, pp, res, allowWrite, denyWrite, checkWriteDir)
+	if err != nil {
+		return nil, nil, paneSandboxPaths{}, err
+	}
 	if err := spec.Validate(); err != nil {
 		return nil, nil, paneSandboxPaths{}, fmt.Errorf("invalid pane sandbox spec: %w", err)
 	}
@@ -165,21 +168,26 @@ func panePolicyWalled(res resolvedSessionSandbox) bool {
 	return !res.isAgent && res.globalOn && res.mode != walls.RepoModeOff
 }
 
-func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths, res resolvedSessionSandbox, allowWrite, denyWrite []string, checkWriteDir string) *walls.SrtSpec {
+func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths, res resolvedSessionSandbox, allowWrite, denyWrite []string, checkWriteDir string) (*walls.SrtSpec, error) {
 	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
 	sshOptIn := s.effectiveSSHOptIn(sess, res)
-	denyRead, sshSock := s.paneDenyRead(pp, res, sshOptIn)
+	denyRead, sshAllowRead, sshSock, err := s.paneDenyRead(pp, res, sshOptIn)
+	if err != nil {
+		return nil, err
+	}
 	unixSocks := s.paneUnixSockets()
 	if sshSock != "" {
 		unixSocks = append(unixSocks, sshSock)
 	}
+	allowRead := append([]string{pp.ownDir}, sshAllowRead...)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
-		AllowRead:            []string{pp.ownDir},
+		AllowRead:            allowRead,
 		DenyRead:             denyRead,
 		AllowPublicInternet:  true,
 		GitHubPush:           res.mode == walls.RepoModeStandard,
+		AllowSSHAgent:        sshSock != "",
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),
@@ -193,7 +201,7 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 		CheckHiddenPaths:     s.srtHiddenChecks(pp.ctlSock, sshOptIn),
 	}
 	spec.Normalize()
-	return spec
+	return spec, nil
 }
 
 func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSandbox) (allowWrite, denyWrite []string, env map[string]string, checkWriteDir string, err error) {
@@ -201,6 +209,12 @@ func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSa
 	if s.home != "" {
 		denyWrite = append(denyWrite, filepath.Join(s.home, ".ssh"))
 	}
+	// Never bind-mount host /tmp into tmux panes (which lack systemd PrivateTmp):
+	// /tmp is masked by a fresh tmpfs via paneDenyRead, and TMPDIR points into
+	// a private per-pane temp folder under ownDir.
+	paneTmpDir := filepath.Join(ownDir, "tmp")
+	allowWrite = append(allowWrite, paneTmpDir)
+	env["TMPDIR"] = paneTmpDir
 	for _, dir := range allowWrite {
 		if strings.HasPrefix(dir, ownDir+string(filepath.Separator)) {
 			if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -208,7 +222,7 @@ func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSa
 			}
 		}
 	}
-	allowWrite = append(allowWrite, "/tmp", s.caches)
+	allowWrite = append(allowWrite, s.caches)
 	allowWrite = append(allowWrite, res.set.ExtraWrite...)
 	checkWriteDir = ownDir
 	if res.mode != walls.RepoModeStandard {
@@ -248,7 +262,7 @@ func (s *sandbox) paneHarnessSrt(harnessName, ownDir string) (allowWrite, denyWr
 	}
 }
 
-func (s *sandbox) paneDenyRead(pp paneSandboxPaths, res resolvedSessionSandbox, sshOptIn string) ([]string, string) {
+func (s *sandbox) paneDenyRead(pp paneSandboxPaths, res resolvedSessionSandbox, sshOptIn string) ([]string, []string, string, error) {
 	deny := walls.SrtStrictDenyRead(walls.StrictDenyReadOpts{
 		Home:          s.home,
 		UID:           os.Getuid(),
@@ -260,11 +274,20 @@ func (s *sandbox) paneDenyRead(pp paneSandboxPaths, res resolvedSessionSandbox, 
 		JobsDir:       s.jobs,
 		ControlSocket: pp.ctlSock,
 	})
-	deny = append(deny, pp.stateDir, pp.runDir)
+	// Tmux panes run outside systemd PrivateTmp=yes; denyRead on /tmp makes srt
+	// mount a fresh isolated tmpfs over /tmp, hiding /tmp/ccmux-zsh-* and host
+	// /tmp/ssh-* sockets (while SrtApplySSHOptIn re-allows a specific SSH agent
+	// socket via allowRead only when sshOptIn=="agent").
+	deny = append(deny, "/tmp", pp.stateDir, pp.runDir)
 	if res.policy.DenyRepoEnv && res.repo != "" {
-		deny = append(deny, walls.SrtRepoEnvDenyRead(res.repo)...)
+		envDeny, err := walls.SrtRepoEnvDenyRead(res.repo)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		deny = append(deny, envDeny...)
 	}
-	return walls.SrtApplySSHOptIn(deny, s.home, sshOptIn, s.hostSSHAuthSock())
+	outDeny, allowRead, sock := walls.SrtApplySSHOptIn(deny, s.home, sshOptIn, s.hostSSHAuthSock())
+	return outDeny, allowRead, sock, nil
 }
 
 func (s *sandbox) paneUnixSockets() []string {

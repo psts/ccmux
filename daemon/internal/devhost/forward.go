@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"sync"
 	"time"
@@ -113,10 +114,38 @@ func (f *Forwarder) serve(ln net.Listener, key ForwardKey) {
 	for {
 		conn, err := ln.Accept()
 		if err != nil {
-			return
+			if f.handleAcceptErr(ln, key, err) {
+				return
+			}
+			continue
 		}
 		go f.handleConn(conn, key)
 	}
+}
+
+func (f *Forwarder) handleAcceptErr(ln net.Listener, key ForwardKey, err error) bool {
+	if errors.Is(err, net.ErrClosed) || f.isClosed() {
+		return true
+	}
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		time.Sleep(50 * time.Millisecond)
+		return false
+	}
+	log.Printf("devhost forwarder: accept on %s:%d failed: %v", key.WorkspaceID, key.Port, err)
+	_ = ln.Close()
+	f.mu.Lock()
+	if cur, ok := f.entries[key]; ok && cur.ln == ln {
+		delete(f.entries, key)
+	}
+	f.mu.Unlock()
+	return true
+}
+
+func (f *Forwarder) isClosed() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.closed
 }
 
 func (f *Forwarder) handleConn(client net.Conn, key ForwardKey) {

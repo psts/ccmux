@@ -120,7 +120,10 @@ func normalizeHosts(raw []string) []string {
 // Validate checks mode, extra writable paths, loopback ports, and host rules
 // against the current user's home directory, wrapping ErrBadSettings on error.
 func (p RepoPolicy) Validate() error {
-	home, _ := os.UserHomeDir()
+	home, err := os.UserHomeDir()
+	if err != nil && len(p.ExtraWrite) > 0 {
+		return badRepoSetting("home directory could not be determined to validate extraWrite: %v", err)
+	}
 	return p.ValidateForHome(home)
 }
 
@@ -187,7 +190,7 @@ func validateSafeExtraWrite(path, home string) error {
 		return fmt.Errorf("%q is too broad to open for writing", path)
 	}
 	if home == "" {
-		return nil
+		return fmt.Errorf("home directory is unknown; extraWrite cannot be verified against protected paths")
 	}
 	return checkHomeForbidden(cleanP, filepath.Clean(home))
 }

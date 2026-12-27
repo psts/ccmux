@@ -366,7 +366,7 @@
   }
 
   function canPersistForSession(sess) {
-    return !!(sess && sess.kind !== "agent" && !sess.role && sess.workspaceId);
+    return !!(sess && sess.kind !== "agent" && !sess.role && sess.workspaceId && sess.sandboxMode !== "strict");
   }
 
   const api = {

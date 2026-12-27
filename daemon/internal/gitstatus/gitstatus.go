@@ -222,12 +222,23 @@ func appendFile(bucket *[]File, f File) {
 // a person's own git command fail with "index.lock exists".
 func pollEnv() []string { return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0") }
 
+// safeGitFlags prevents host-side git polling from executing repo-controlled
+// fsmonitor or hook commands if a workspace's .git directory is tampered with.
+var safeGitFlags = []string{
+	"-c", "core.fsmonitor=false",
+	"-c", "core.hooksPath=/dev/null",
+	"-c", "protocol.ext.allow=never",
+}
+
 // run executes git in dir with a hard timeout, returning stdout and the exit
 // code. code -1 with an error means git couldn't run at all (transient).
 func run(ctx context.Context, dir string, args ...string) (string, int, error) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(cctx, "git", args...)
+	full := make([]string, 0, len(safeGitFlags)+len(args))
+	full = append(full, safeGitFlags...)
+	full = append(full, args...)
+	cmd := exec.CommandContext(cctx, "git", full...)
 	cmd.Dir = dir
 	cmd.Env = pollEnv()
 	var stdout bytes.Buffer

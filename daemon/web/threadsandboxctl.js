@@ -29,6 +29,7 @@
       error: "", note: "", gen: 0, staleSig: "",
       folderInput: "", portInput: "", hostInput: "",
       netBySession: new Map(),
+      violErrBySession: new Map(),
       ignoredBySession: new Map(),
       busyKeys: new Set(),
       feedback: new Map(),
@@ -55,13 +56,19 @@
         const list = Array.isArray(res && res.violations) ? res.violations : [];
         const prev = JSON.stringify(st.netBySession.get(sid) || []);
         const next = JSON.stringify(list);
+        const hadErr = st.violErrBySession.has(sid);
+        st.violErrBySession.delete(sid);
         st.netBySession.set(sid, list);
-        if (prev !== next) {
+        if (prev !== next || hadErr) {
           redrawStream();
           if (isOpen()) draw();
         }
-      } catch (_) {
-        // Background poll: keep last known violations without clobbering page error bar.
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        console.warn(`sandbox: violations for ${sid} could not be read: ${msg}`);
+        const prevErr = st.violErrBySession.get(sid);
+        st.violErrBySession.set(sid, msg);
+        if (prevErr !== msg && isOpen()) draw();
       }
     }
 
@@ -107,14 +114,26 @@
     }
 
     async function reloadDialogPolicy() {
-      if (!isOpen() || !st.repo) return;
+      if (!isOpen() || !st.repo) return true;
+      const gen = st.gen;
+      const repoId = st.repo.id;
       try {
-        const res = await d.call("GET", `/v1/workspaces/${enc(st.repo.id)}/sandbox`);
+        const res = await d.call("GET", `/v1/workspaces/${enc(repoId)}/sandbox`);
+        if (gen !== st.gen || !isOpen()) return true;
         st.data = res;
         st.draft = SB.draftFrom(res);
         if (d.onGlobal && typeof res.globalOn === "boolean") d.onGlobal(res.globalOn);
         draw();
-      } catch (_) {}
+        return true;
+      } catch (e) {
+        const msg = (e && e.message) || String(e);
+        console.warn(`sandbox: policy reload for ${repoId} failed: ${msg}`);
+        if (gen !== st.gen || !isOpen()) return false;
+        st.draft = null;
+        st.error = "Saved, but couldn't refresh settings (reopen before saving): " + msg;
+        draw();
+        return false;
+      }
     }
 
     async function open(repo) {
@@ -225,9 +244,10 @@
         const res = await d.call("POST", `/v1/sessions/${enc(sess.id)}/sandbox-allow`, payload);
         ignoredOf(sess.id).add(key);
         let note = res && res.persisted ? "Allowed and saved for this repo." : "Allowed once for this session.";
+        let refreshed = true;
         if (res && res.persisted) {
           d.changed();
-          if (isOpen()) reloadDialogPolicy();
+          if (isOpen()) refreshed = await reloadDialogPolicy();
         }
         if (opts && opts.restart && res && res.restartRequired) {
           if (d.confirm("Saved to this repo's sandbox settings. Restart this session now to apply?")) {
@@ -239,7 +259,7 @@
           }
         }
         st.feedback.set(sess.id, { note, error: "" });
-        if (isOpen()) { st.note = note; st.error = ""; }
+        if (isOpen() && refreshed) { st.note = note; st.error = ""; }
       } catch (e) {
         const err = "Couldn't allow: " + e.message;
         st.feedback.set(sess.id, { note: "", error: err });
@@ -265,7 +285,7 @@
         const next = SB.buildPayload({ ...SB.draftFrom(cur), mode: "off" });
         await d.call("PUT", `/v1/workspaces/${enc(sess.workspaceId)}/sandbox`, next);
         d.changed();
-        if (isOpen()) reloadDialogPolicy();
+        const refreshed = isOpen() ? await reloadDialogPolicy() : true;
         let note = "Sandbox turned off for this repo.";
         if (d.confirm("Sandbox is now off for this repo. Restart this session now to apply?")) {
           await d.call("POST", `/v1/sessions/${enc(sess.id)}/restart`);
@@ -273,7 +293,7 @@
           note = "Sandbox turned off; restarting session.";
         }
         st.feedback.set(sess.id, { note, error: "" });
-        if (isOpen()) { st.note = note; st.error = ""; }
+        if (isOpen() && refreshed) { st.note = note; st.error = ""; }
       } catch (e) {
         const err = "Couldn't turn sandbox off: " + e.message;
         st.feedback.set(sess.id, { note: "", error: err });
@@ -404,8 +424,12 @@
       const sec = el("div", "sb-sec");
       add(sec, el("div", "sb-label", "Recent blocks"));
       const items = st.repo ? repoRecentBlocks(st.repo.id) : [];
+      const errs = st.repo ? repoViolationErrors(st.repo.id) : [];
+      if (errs.length) {
+        add(sec, el("div", "sb-block-err", "Couldn't read recent sandbox blocks: " + errs[0]));
+      }
       if (!items.length) {
-        add(sec, el("div", "sb-empty", "No recent sandbox blocks."));
+        if (!errs.length) add(sec, el("div", "sb-empty", "No recent sandbox blocks."));
         return sec;
       }
       const multiSess = new Set(items.map((x) => x.sessionId)).size > 1;
@@ -415,6 +439,16 @@
         if (sess) add(list, blockRow(sess, item, multiSess));
       }
       return add(sec, list);
+    }
+
+    function repoViolationErrors(repoId) {
+      const sessions = (d.lists().sessions || []).filter((s) => s.workspaceId === repoId && SB.shouldPollViolations(s));
+      const out = [];
+      for (const s of sessions) {
+        const err = st.violErrBySession.get(s.id);
+        if (err) out.push(err);
+      }
+      return out;
     }
 
     function modePicker() {

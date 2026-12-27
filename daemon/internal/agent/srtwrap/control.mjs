@@ -110,12 +110,15 @@ export function applyControlCommand(cmd, state) {
 
 function handleSocket(conn, state) {
   let buf = "";
+  let rejected = false;
   conn.setEncoding("utf8");
   conn.on("data", (chunk) => {
+    if (rejected) return;
     buf += chunk;
     if (Buffer.byteLength(buf, "utf8") > MAX_LINE_BYTES && !buf.includes("\n")) {
-      conn.write(JSON.stringify({ ok: false, error: "command line too long" }) + "\n");
-      conn.destroy();
+      rejected = true;
+      conn.pause();
+      conn.end(JSON.stringify({ ok: false, error: "command line too long" }) + "\n", () => conn.destroy());
       return;
     }
     let idx;
@@ -127,8 +130,16 @@ function handleSocket(conn, state) {
       try {
         parsed = JSON.parse(line);
       } catch (err) {
-        conn.write(JSON.stringify({ ok: false, error: `invalid JSON: ${err.message}` }) + "\n");
-        continue;
+        rejected = true;
+        conn.pause();
+        conn.end(JSON.stringify({ ok: false, error: `invalid JSON: ${err.message}` }) + "\n", () => conn.destroy());
+        return;
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        rejected = true;
+        conn.pause();
+        conn.end(JSON.stringify({ ok: false, error: "command must be a JSON object" }) + "\n", () => conn.destroy());
+        return;
       }
       let res;
       try {

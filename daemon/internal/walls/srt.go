@@ -29,6 +29,7 @@ type SrtSpec struct {
 	AllowRead                 []string            `json:"allowRead,omitempty"`
 	AllowPublicInternet       bool                `json:"allowPublicInternet"`
 	GitHubPush                bool                `json:"githubPush,omitempty"`
+	AllowSSHAgent             bool                `json:"allowSSHAgent,omitempty"`
 	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
 	LoopbackPortMaps          []LoopbackPortMap   `json:"loopbackPortMaps,omitempty"`
 	AllowedHosts              []string            `json:"allowedHosts,omitempty"`
@@ -460,8 +461,9 @@ func SrtRepoStandardWrite(repo, sharedRepoDir string) ([]string, error) {
 }
 
 // SrtRepoStandardDenyWrite returns the paths sealed read-only inside a
-// Standard-mode repo: .git/hooks and .git/config (plus worktree pointer files
-// when repo is itself a linked worktree).
+// Standard-mode repo: .git/hooks, .git/config, .git/config.worktree,
+// .git/modules (plus worktree pointer files when repo is a linked worktree).
+// Ensures .git/hooks exists before sealing so bwrap can mount it read-only.
 func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 	git, hasGit, err := repoGitIfPresent(repo)
 	if err != nil {
@@ -471,17 +473,26 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 		return clean([]string{
 			filepath.Join(repo, ".git", "hooks"),
 			filepath.Join(repo, ".git", "config"),
+			filepath.Join(repo, ".git", "config.worktree"),
+			filepath.Join(repo, ".git", "modules"),
 		}), nil
 	}
+	hooks := filepath.Join(git.Common, "hooks")
+	if err := os.MkdirAll(hooks, 0o755); err != nil {
+		return nil, fmt.Errorf("%s has no hooks folder to seal, and none could be made: %w", repo, err)
+	}
 	deny := []string{
-		filepath.Join(git.Common, "hooks"),
+		hooks,
 		filepath.Join(git.Common, "config"),
+		filepath.Join(git.Common, "config.worktree"),
+		filepath.Join(git.Common, "modules"),
 	}
 	if git.Dir != git.Common {
 		deny = append(deny,
 			filepath.Join(repo, ".git"),
 			filepath.Join(git.Dir, "commondir"),
 			filepath.Join(git.Dir, "gitdir"),
+			filepath.Join(git.Dir, "config.worktree"),
 		)
 	}
 	return clean(deny), nil
@@ -502,11 +513,15 @@ func repoGitIfPresent(repo string) (Git, bool, error) {
 }
 
 // SrtRepoEnvDenyRead returns existing .env and .env.* files directly under
-// repo to add to DenyRead when DenyRepoEnv is enabled.
-func SrtRepoEnvDenyRead(repo string) []string {
+// repo to add to DenyRead when DenyRepoEnv is enabled. Non-ENOENT read errors
+// fail closed instead of silently starting with .env files exposed.
+func SrtRepoEnvDenyRead(repo string) ([]string, error) {
 	entries, err := os.ReadDir(repo)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read repo %s for .env denyRead: %w", repo, err)
 	}
 	var out []string
 	for _, entry := range entries {
@@ -515,7 +530,7 @@ func SrtRepoEnvDenyRead(repo string) []string {
 			out = append(out, filepath.Join(repo, name))
 		}
 	}
-	return clean(out)
+	return clean(out), nil
 }
 
 var sshPrivateKeyNames = []string{
@@ -578,31 +593,64 @@ func SrtSSHAuthSock(raw string) string {
 }
 
 // SrtApplySSHOptIn adjusts a base denyRead list for Standard-mode per-repo
-// remote-SSH opt-in. Under "agent", ~/.ssh is replaced by SrtSSHAgentDenyRead
-// (leaving only config and known_hosts readable) and a valid host SSH_AUTH_SOCK
-// is unmasked and returned for AllowUnixSockets. Under "readonly", ~/.ssh is
-// removed from denyRead (remaining read-only under bwrap, never writable).
-func SrtApplySSHOptIn(denyRead []string, home, sshOptIn, sshAuthSock string) ([]string, string) {
+// remote-SSH opt-in.
+//   - When sshOptIn != "agent", any host SSH_AUTH_SOCK socket is explicitly
+//     added to denyRead so non-default agent paths cannot be reached.
+//   - Under "agent", ~/.ssh is replaced by SrtSSHAgentDenyRead (leaving only
+//     config and known_hosts readable), and a valid host SSH_AUTH_SOCK is
+//     unmasked and returned in allowRead when a parent dir stays in denyRead.
+//   - Under "readonly", ~/.ssh is removed from denyRead (remaining read-only
+//     under bwrap, never writable) while SSH_AUTH_SOCK stays denied.
+func SrtApplySSHOptIn(denyRead []string, home, sshOptIn, sshAuthSock string) (deny, allowRead []string, sock string) {
+	hostSock := SrtSSHAuthSock(sshAuthSock)
 	if home == "" || (sshOptIn != SSHOptInAgent && sshOptIn != SSHOptInReadOnly) {
-		return denyRead, ""
+		return appendNonEmptyPath(denyRead, hostSock), nil, ""
 	}
 	sshDir := filepath.Clean(filepath.Join(home, ".ssh"))
-	sock := ""
 	if sshOptIn == SSHOptInAgent {
-		sock = SrtSSHAuthSock(sshAuthSock)
+		sock = hostSock
 	}
-	out := make([]string, 0, len(denyRead)+len(sshPrivateKeyNames))
-	for _, p := range denyRead {
+	out := filterOutPaths(denyRead, sshDir, sock)
+	if sshOptIn == SSHOptInAgent {
+		out = append(out, SrtSSHAgentDenyRead(home)...)
+	} else if hostSock != "" {
+		out = append(out, hostSock)
+	}
+	deny = clean(out)
+	if sock != "" && pathUnderAny(sock, deny) {
+		allowRead = []string{sock}
+	}
+	return deny, allowRead, sock
+}
+
+func appendNonEmptyPath(list []string, p string) []string {
+	if p == "" {
+		return list
+	}
+	return clean(append(append([]string(nil), list...), p))
+}
+
+func filterOutPaths(list []string, dropA, dropB string) []string {
+	out := make([]string, 0, len(list))
+	for _, p := range list {
 		cp := filepath.Clean(p)
-		if cp == sshDir || (sock != "" && cp == sock) {
+		if cp == dropA || (dropB != "" && cp == dropB) {
 			continue
 		}
 		out = append(out, cp)
 	}
-	if sshOptIn == SSHOptInAgent {
-		out = append(out, SrtSSHAgentDenyRead(home)...)
+	return out
+}
+
+func pathUnderAny(path string, dirs []string) bool {
+	p := filepath.Clean(path)
+	for _, d := range dirs {
+		cd := filepath.Clean(d)
+		if p == cd || strings.HasPrefix(p, cd+string(filepath.Separator)) {
+			return true
+		}
 	}
-	return clean(out), sock
+	return false
 }
 
 // StrictDenyReadOpts names the host and daemon paths hidden from every Strict
@@ -647,6 +695,7 @@ func SrtStrictDenyRead(o StrictDenyReadOpts) []string {
 		filepath.Join(runUser, "ssh-agent.socket"),
 		filepath.Join(runUser, "keyring"),
 		filepath.Join(runUser, "gnupg"),
+		filepath.Join(runUser, "gcr"),
 		filepath.Join(runUser, "docker.sock"),
 		filepath.Join(runUser, "podman"),
 		"/var/run/docker.sock",
