@@ -142,8 +142,13 @@ func TestEnsureSrtWrapWritesFilesAndSkipsAnInstalledPackage(t *testing.T) {
 		t.Errorf("script %q node %q", script, node)
 	}
 	for _, name := range srtWrapShipped {
-		if _, err := os.Stat(filepath.Join(st.Root, SrtWrapDir, name)); err != nil {
+		info, err := os.Stat(filepath.Join(st.Root, SrtWrapDir, name))
+		if err != nil {
 			t.Errorf("%s not written: %v", name, err)
+			continue
+		}
+		if strings.HasSuffix(name, ".sh") && info.Mode().Perm()&0o111 == 0 {
+			t.Errorf("%s must be executable, got mode %o", name, info.Mode().Perm())
 		}
 	}
 	// Overwrite shipped files with stale contents; EnsureSrtWrap must refresh them
@@ -166,7 +171,7 @@ func TestEnsureSrtWrapWritesFilesAndSkipsAnInstalledPackage(t *testing.T) {
 	if got, _ := os.ReadFile(notes); string(got) != "{}" {
 		t.Error("node_modules files must not be touched")
 	}
-	for _, name := range []string{"config.test.mjs", "bridge.test.mjs", "devmux.test.mjs", "violations.test.mjs", "control.test.mjs", "selfcheck.test.mjs"} {
+	for _, name := range []string{"config.test.mjs", "bridge.test.mjs", "devmux.test.mjs", "github.test.mjs", "violations.test.mjs", "control.test.mjs", "selfcheck.test.mjs"} {
 		if _, err := os.Stat(filepath.Join(st.Root, SrtWrapDir, name)); err == nil {
 			t.Errorf("%s is a test and must not ship", name)
 		}

@@ -60,6 +60,12 @@ type sandbox struct {
 	// caches holds the caches walled units have in place of the person's
 	// own (walls.ApartCaches / walls.SrtCacheEnv).
 	caches string
+	// srtWrap returns the bundled srtwrap script and node binary paths.
+	srtWrap func() (script, node string, err error)
+	// paneState and paneRuntime hold per-pane srt specs/violations/own dirs
+	// and host-side control sockets for tmux-hosted harnesses. Empty defaults
+	// to paneSandboxStateDir() and paneSandboxRuntimeDir().
+	paneState, paneRuntime string
 	// Addresses bridged into srt-walled runner sessions.
 	localURL, llmProxyURL, hooksSock, chromePoolURL string
 	// siblingBridge forwards ephemeral host loopback ports to same-window
@@ -431,6 +437,7 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		DenyWrite:            denyWrite,
 		DenyRead:             s.srtSessionDenyRead(sess, paths, ctlSock, res),
 		AllowPublicInternet:  true,
+		GitHubPush:           res.mode == walls.RepoModeStandard && sess.Role == "",
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
 		AllowedHosts:         s.srtSessionAllowedHosts(res),

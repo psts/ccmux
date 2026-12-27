@@ -160,17 +160,58 @@ shows what this host allows with the command that fixes what it lacks.
     `<repo>/.ccmux/docs`, the window's `shared/<repo>` folder, repo
     `extraWrite`, global `extraWrite`, `/tmp`, walled caches, and harness state
     dirs are writable. Host secrets (`SrtStrictDenyRead`: `~/.ssh`, `private/`,
-    `config/`, `~/.claude/.credentials.json`, host sockets) stay denied.
+    `config/`, `~/.claude/.credentials.json`, `~/.config/gh`, host sockets)
+    stay denied.
     Loopback bridges include `ccmuxd` (`7900`), `ccmux-llm-proxy` (`7901`),
     `chrome-pool`'s local port (when configured), and repo `allowedPorts`. Repo
     `allowedHosts` are seeded into `srtwrap`'s startup allowlist
     (`srtwrap/config.mjs`). Repo `.env` / `.env.*` stay readable by default,
     and are added to `denyRead` when `denyRepoEnv` is true.
+  - **Masked GitHub push & `gh` for Standard sessions (task #381):**
+    Standard-mode repo sessions and co-workers (`sess.Role == ""`, `mode ==
+    "standard"`) set `SrtSpec.GitHubPush = true` while keeping `~/.config/gh`
+    strictly in `denyRead` and never writing raw tokens to the spec file, logs,
+    or child environment. On the host before entering `bwrap`, `srtwrap/wrap.mjs`
+    reads the GitHub token into memory (`GITHUB_TOKEN` / `GH_TOKEN` / `gh auth
+    token`), configures `srt` `network.tlsTerminate` (excluding `127.0.0.1` and
+    `localhost` so loopback `socat` bridges pass through untouched) and
+    `credentials.envVars` (`GITHUB_TOKEN` masked with `injectHosts:
+    ["github.com", "api.github.com", "gist.github.com", "uploads.github.com"]`;
+    `GH_TOKEN` denied), strips the raw token from `process.env` and `bwrap`'s
+    env immediately after `wrapWithSandboxArgv`, exports `GIT_ASKPASS` pointing
+    at the bundled `git-askpass.sh` (`GIT_TERMINAL_PROMPT=0`), and attaches
+    `github.mjs`'s `filterRequest` callback to rewrite `Authorization: Basic`
+    containing the masked sentinel on verified HTTPS connections to
+    `github.com` / `gist.github.com` (since `git` base64-encodes Basic auth,
+    whereas `srt`'s built-in header substitution handles `gh`'s verbatim
+    `Authorization: token`/`Bearer` headers directly). `srt`'s ephemeral CA
+    bundle automatically populates `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, and
+    `NODE_EXTRA_CA_CERTS`. If no host token is available, `wrap.mjs` degrades
+    gracefully without `tlsTerminate`. Strict task builders, thread helpers,
+    and Strict-mode repo sessions NEVER set `GitHubPush`, keep `~/.config/gh`
+    in `denyRead`, and explicitly deny `GITHUB_TOKEN` / `GH_TOKEN`.
+  - **Tmux-hosted harnesses (`OpenCode`, `Codex`, etc., task #381):**
+    `walls.SrtOpenCodeWrite` / `SrtOpenCodeEnv` (`XDG_DATA_HOME`,
+    `XDG_STATE_HOME`, `XDG_CACHE_HOME` under `ownDir`) and
+    `walls.SrtCodexWrite` / `SrtCodexEnv` (`CODEX_HOME` under `ownDir`) keep
+    per-pane harness state isolated while sealing `~/.config/opencode` and
+    `~/.codex`. When global Sandbox is on and a repo's policy is not `off`,
+    `manager.Manager` (`PaneSandbox` wired to `cmd/ccmuxd/panesandbox.go`)
+    writes a `0600` per-pane spec under `<state>/pane-sandbox/<paneID>.sandbox.json`
+    (with control socket under `<runtime>/p/<paneID>.srt-ctl.sock` and
+    violations under `<state>/pane-sandbox/<paneID>.violations.jsonl`), wraps
+    the delivered harness command through `srtwrap` (`SpawnHarnessPane`,
+    `StartHarnessInPane`, `ReviveWorkspace`, `CreateWorkspace`) while keeping
+    `StartupCommand` unwrapped in SQLite, fails closed if the host is not
+    `srt`-ready or settings/policy are unreadable, and removes the spec,
+    control socket, and violations files (`CleanupPaneSandbox`) when the pane
+    closes or goes cold. Role agents and plain shell panes stay unwrapped.
   - **Strict:** Task builders and thread helpers (`sess.Role != ""`) ALWAYS run
     Strict when global Sandbox is on and are never widened by a repo's
     `standard` or `off` setting. A regular repo session whose repo mode is
     `strict` keeps the repo read-only (worktrees only), bridges only `7900` and
-    `7901` (no `chrome-pool` or repo extra ports/hosts/folders).
+    `7901` (no `chrome-pool` or repo extra ports/hosts/folders), and disables
+    `GitHubPush`.
   - **Off:** Interactive repo sessions and co-workers run open under systemd
     caps only (`sessionSrtSpec` returns `nil, nil`). Role agents (`Kind ==
     "agent"` or `ws.Agent != ""`) also remain open for now.

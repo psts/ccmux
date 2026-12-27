@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
-import { rmSync } from "node:fs";
+import { chmodSync, rmSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { buildDevMuxCommand, buildSandboxPrelude, buildSelfCheckCommand } from "./bridge.mjs";
 import { buildRuntimeConfig, createAskCallback, loadSpec } from "./config.mjs";
 import { startControlServer } from "./control.mjs";
+import {
+  createGitHubBasicAuthFilter,
+  resolveHostGitHubToken,
+  sanitizeChildEnv,
+} from "./github.mjs";
 import { createViolationLogger } from "./violations.mjs";
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
@@ -65,7 +70,7 @@ function spawnSandboxedChild(argv, env) {
   });
 }
 
-function buildTargetPrelude(spec, targetArgv) {
+function buildTargetPrelude(spec, targetArgv, gitAskPass = null) {
   const selfCheckPath = fileURLToPath(new URL("./selfcheck.mjs", import.meta.url));
   const selfCheckCmd = buildSelfCheckCommand(spec, {
     nodePath: process.execPath,
@@ -83,6 +88,7 @@ function buildTargetPrelude(spec, targetArgv) {
     selfCheckCmd,
     devMuxCmd,
     devMuxSocket: spec.devMuxSocket,
+    gitAskPass,
     socatPath: spec.socatPath,
   });
 }
@@ -90,7 +96,26 @@ function buildTargetPrelude(spec, targetArgv) {
 async function main() {
   const { specPath, targetArgv } = parseCliArgs(process.argv.slice(2));
   const spec = loadSpec(specPath);
-  const runtimeConfig = buildRuntimeConfig(spec);
+  const githubToken = spec.githubPush ? resolveHostGitHubToken() : null;
+  let gitAskPass = null;
+  let filterRequest;
+  if (githubToken) {
+    process.env.GITHUB_TOKEN = githubToken;
+    filterRequest = createGitHubBasicAuthFilter({
+      lookupReal: (s) => SandboxManager.getSentinelRegistry().lookupReal(s),
+      expectedReal: githubToken,
+    });
+    gitAskPass = fileURLToPath(new URL("./git-askpass.sh", import.meta.url));
+    try {
+      chmodSync(gitAskPass, 0o755);
+    } catch {
+      // best effort if read-only; EnsureSrtWrap ships it 0755
+    }
+  }
+  const runtimeConfig = buildRuntimeConfig(spec, {
+    githubTokenAvailable: Boolean(githubToken),
+    filterRequest,
+  });
   const askCallback = createAskCallback(spec);
   const enableLogMonitor = Boolean(spec.violationLog);
 
@@ -123,10 +148,16 @@ async function main() {
       });
     }
 
-    const prelude = buildTargetPrelude(spec, targetArgv);
+    const prelude = buildTargetPrelude(spec, targetArgv, gitAskPass);
     const { argv, env } = await SandboxManager.wrapWithSandboxArgv(prelude);
-    process.exitCode = await spawnSandboxedChild(argv, env);
+    // Strip the raw host token from process.env and bwrap's own parent env now
+    // that srt has registered the sentinel in memory and baked --setenv into argv.
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.GH_TOKEN;
+    process.exitCode = await spawnSandboxedChild(argv, sanitizeChildEnv(env));
   } finally {
+    delete process.env.GITHUB_TOKEN;
+    delete process.env.GH_TOKEN;
     try {
       unsubscribeViolations();
     } catch (err) {

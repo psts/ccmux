@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/walls"
 )
 
@@ -52,4 +53,68 @@ func (m *Manager) SetSandbox(set walls.Settings) error {
 		return err
 	}
 	return m.store.SetSetting(settingSandbox, string(b))
+}
+
+// wrapPaneCommand asks m.PaneSandbox to wrap a tmux-hosted harness launch
+// command through srtwrap. Plain shells (empty harness), empty commands, role
+// agents, and managers with no PaneSandbox wired pass through unchanged.
+func (m *Manager) wrapPaneCommand(ws *model.Workspace, p *model.Pane, cmd string) (string, bool, error) {
+	if m.PaneSandbox == nil || p == nil || p.Harness == "" || p.Agent != "" || cmd == "" {
+		return cmd, false, nil
+	}
+	if ws != nil && ws.Agent != "" {
+		return cmd, false, nil
+	}
+	wrapped, err := m.PaneSandbox(ws, p, cmd)
+	if err != nil {
+		return "", false, err
+	}
+	return wrapped, wrapped != cmd, nil
+}
+
+// wrapReviveCommands prepares wrapped launch commands for every harness pane
+// in ws before NewSession runs so a sandbox error fails closed cleanly.
+func (m *Manager) wrapReviveCommands(ws *model.Workspace, deliver map[string]string) (map[string]string, []string, error) {
+	if m.PaneSandbox == nil || ws == nil || ws.Agent != "" {
+		return deliver, nil, nil
+	}
+	out := make(map[string]string, len(deliver))
+	for k, v := range deliver {
+		out[k] = v
+	}
+	var wrappedIDs []string
+	for _, p := range ws.Panes {
+		cmd := startupFor(p, deliver)
+		wrapped, didWrap, err := m.wrapPaneCommand(ws, p, cmd)
+		if err != nil {
+			m.cleanupPaneSandboxes(wrappedIDs)
+			return nil, nil, err
+		}
+		if didWrap {
+			out[p.ID] = wrapped
+			wrappedIDs = append(wrappedIDs, p.ID)
+		}
+	}
+	return out, wrappedIDs, nil
+}
+
+func (m *Manager) cleanupPaneSandbox(paneID string) {
+	if m.CleanupPaneSandbox != nil && paneID != "" {
+		m.CleanupPaneSandbox(paneID)
+	}
+}
+
+func (m *Manager) cleanupPaneSandboxes(paneIDs []string) {
+	for _, id := range paneIDs {
+		m.cleanupPaneSandbox(id)
+	}
+}
+
+func (m *Manager) cleanupWorkspaceSandboxes(panes []*model.Pane) {
+	if m.CleanupPaneSandbox == nil {
+		return
+	}
+	for _, p := range panes {
+		m.cleanupPaneSandbox(p.ID)
+	}
 }

@@ -411,6 +411,7 @@ func testSrtSandbox(t *testing.T, set *walls.Settings, srtOK *bool) *sandbox {
 		}
 		return "/agents/.ccmux/srt-wrap/wrap.mjs", "/usr/bin/node", nil
 	}
+	sb.srtWrap = sb.host.SrtScript
 	return sb
 }
 
@@ -443,6 +444,12 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 		if !slices.Contains(spec.AllowWrite, repo) || !slices.Contains(spec.DenyWrite, filepath.Join(repo, ".git", "hooks")) {
 			t.Errorf("standard session %s paths unexpected: allow=%v deny=%v", sess.ID, spec.AllowWrite, spec.DenyWrite)
 		}
+		if !spec.GitHubPush {
+			t.Errorf("standard session %s must enable GitHubPush", sess.ID)
+		}
+		if !slices.Contains(spec.DenyRead, filepath.Join(sb.home, ".config", "gh")) {
+			t.Errorf("standard session %s must still hide ~/.config/gh in DenyRead: %v", sess.ID, spec.DenyRead)
+		}
 	}
 
 	// Claude builder in worktree.
@@ -450,6 +457,9 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 	spec, err := sb.sessionSrtSpec(builder, paths)
 	if err != nil || spec == nil {
 		t.Fatalf("builder srt spec: %+v %v", spec, err)
+	}
+	if spec.GitHubPush {
+		t.Errorf("Strict builder must never enable GitHubPush")
 	}
 	if err := spec.Validate(); err != nil {
 		t.Fatalf("invalid builder srt spec: %v", err)
@@ -512,6 +522,12 @@ func TestSessionSrtSpecWallsBuildersAndHelpersAndFailsClosed(t *testing.T) {
 	agySpec, err := sb.sessionSrtSpec(agy, paths)
 	if err != nil || agySpec == nil {
 		t.Fatalf("antigravity srt spec: %+v %v", agySpec, err)
+	}
+	if agySpec.GitHubPush {
+		t.Errorf("Strict helper must never enable GitHubPush")
+	}
+	if !slices.Contains(agySpec.DenyRead, filepath.Join(sb.home, ".config", "gh")) {
+		t.Errorf("Strict helper must always deny ~/.config/gh: %v", agySpec.DenyRead)
 	}
 	if !slices.Contains(agySpec.AllowWrite, filepath.Join(sb.home, ".gemini", "antigravity-cli", "brain")) {
 		t.Errorf("antigravity AllowWrite missing brain: %v", agySpec.AllowWrite)
@@ -630,6 +646,9 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 	if !slices.Equal(spec.AllowedHosts, []string{"db.internal:5432"}) {
 		t.Errorf("standard AllowedHosts = %v, want [db.internal:5432]", spec.AllowedHosts)
 	}
+	if !spec.GitHubPush || !slices.Contains(spec.DenyRead, filepath.Join(sb.home, ".config", "gh")) {
+		t.Errorf("standard coworker must enable masked GitHubPush while denying ~/.config/gh: push=%v deny=%v", spec.GitHubPush, spec.DenyRead)
+	}
 	mode1, sig1, globalOn1, err := sb.SessionSandboxMeta(cw)
 	if err != nil || mode1 != "standard" || sig1 == "" || !globalOn1 {
 		t.Fatalf("meta standard: mode=%q sig=%q globalOn=%v err=%v", mode1, sig1, globalOn1, err)
@@ -670,6 +689,9 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 	if len(strictSpec.AllowedHosts) != 0 {
 		t.Errorf("strict repo session must not inherit repo AllowedHosts: %v", strictSpec.AllowedHosts)
 	}
+	if strictSpec.GitHubPush || !slices.Contains(strictSpec.DenyRead, filepath.Join(sb.home, ".config", "gh")) {
+		t.Errorf("strict repo session must disable GitHubPush and deny ~/.config/gh: push=%v", strictSpec.GitHubPush)
+	}
 
 	// 4. Off mode for repo session returns nil, nil; task builders remain Strict!
 	pol.Mode = walls.RepoModeOff
@@ -690,6 +712,9 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 	}
 	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) {
 		t.Errorf("builder ports must stay Strict: %v", builderSpec.AllowedLoopbackPorts)
+	}
+	if builderSpec.GitHubPush || !slices.Contains(builderSpec.DenyRead, filepath.Join(sb.home, ".config", "gh")) {
+		t.Errorf("builder must never enable GitHubPush and must deny ~/.config/gh")
 	}
 
 	// 5. Workspace with Agent != "" returns nil, nil even if Kind is empty.
@@ -1057,5 +1082,148 @@ func TestSameWindowSiblingPortBridging(t *testing.T) {
 	}
 	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) || len(builderSpec.LoopbackPortMaps) != 0 {
 		t.Fatalf("Strict builder must not bridge sibling ports: ports=%v maps=%v", builderSpec.AllowedLoopbackPorts, builderSpec.LoopbackPortMaps)
+	}
+}
+
+func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T) {
+	set, srtOK := on(), true
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+	root := t.TempDir()
+	sb.paneState = filepath.Join(root, "pane-state")
+	sb.paneRuntime = filepath.Join(root, "pane-run")
+	repo, _ := gitRepo(t, root)
+
+	st, err := store.Open(filepath.Join(root, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	sb.repoSandbox = st.RepoSandbox
+	sb.chromePoolURL = "http://127.0.0.1:9222"
+
+	ws := &model.Workspace{ID: "ws-1", Name: "app", RepoPath: repo}
+
+	// 1. OpenCode in Standard mode: writes 0600 spec, redirects XDG_* into ownDir, enables GitHubPush while denying ~/.config/gh.
+	pOC := &model.Pane{ID: "pane-oc", WorkspaceID: ws.ID, CWD: repo, Harness: "opencode"}
+	cmdOC, err := sb.paneSrtCommand(ws, pOC, "opencode")
+	if err != nil {
+		t.Fatalf("paneSrtCommand opencode: %v", err)
+	}
+	ppOC := sb.panePaths(pOC.ID)
+	info, err := os.Stat(ppOC.specFile)
+	if err != nil {
+		t.Fatalf("spec file missing: %v", err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("spec file mode = %o, want 0600", info.Mode().Perm())
+	}
+	for _, want := range []string{
+		"XDG_DATA_HOME=" + filepath.Join(ppOC.ownDir, "xdg-data"),
+		"XDG_STATE_HOME=" + filepath.Join(ppOC.ownDir, "xdg-state"),
+		"XDG_CACHE_HOME=" + filepath.Join(ppOC.ownDir, "xdg-cache"),
+		"GOCACHE=" + filepath.Join(sb.caches, "go-build"),
+		"'/usr/bin/node' '/agents/.ccmux/srt-wrap/wrap.mjs' --spec '" + ppOC.specFile + "' -- sh -c 'opencode'",
+	} {
+		if !strings.Contains(cmdOC, want) {
+			t.Errorf("opencode wrapped cmd missing %q:\n%s", want, cmdOC)
+		}
+	}
+	var specOC walls.SrtSpec
+	rawOC, err := os.ReadFile(ppOC.specFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(rawOC, &specOC); err != nil {
+		t.Fatal(err)
+	}
+	if !specOC.GitHubPush {
+		t.Errorf("Standard opencode pane should enable masked GitHubPush")
+	}
+	if !slices.Contains(specOC.AllowWrite, repo) || !slices.Contains(specOC.AllowWrite, filepath.Join(ppOC.ownDir, "xdg-data")) {
+		t.Errorf("opencode AllowWrite unexpected: %v", specOC.AllowWrite)
+	}
+	if !slices.Contains(specOC.DenyRead, filepath.Join(sb.home, ".config", "gh")) || !slices.Contains(specOC.DenyRead, ppOC.stateDir) || !slices.Contains(specOC.DenyRead, ppOC.ctlSock) {
+		t.Errorf("opencode DenyRead missing required entries: %v", specOC.DenyRead)
+	}
+	if !slices.Contains(specOC.AllowRead, ppOC.ownDir) {
+		t.Errorf("opencode AllowRead missing ownDir: %v", specOC.AllowRead)
+	}
+	if !slices.Equal(specOC.AllowedLoopbackPorts, []int{7900, 7901, 9222}) {
+		t.Errorf("Standard opencode loopback ports = %v, want [7900 7901 9222]", specOC.AllowedLoopbackPorts)
+	}
+
+	// 2. Codex in Standard mode: redirects CODEX_HOME and preserves $ANTHROPIC_BASE_URL inside sh -c.
+	pCodex := &model.Pane{ID: "pane-codex", WorkspaceID: ws.ID, CWD: repo, Harness: "codex"}
+	rawCodexCmd := `codex -c "model_providers.ccmux.base_url=$ANTHROPIC_BASE_URL"`
+	cmdCodex, err := sb.paneSrtCommand(ws, pCodex, rawCodexCmd)
+	if err != nil {
+		t.Fatalf("paneSrtCommand codex: %v", err)
+	}
+	ppCodex := sb.panePaths(pCodex.ID)
+	if !strings.Contains(cmdCodex, "CODEX_HOME="+filepath.Join(ppCodex.ownDir, "codex")) {
+		t.Errorf("codex cmd missing CODEX_HOME: %s", cmdCodex)
+	}
+	if !strings.Contains(cmdCodex, `-- sh -c '`+rawCodexCmd+`'`) {
+		t.Errorf("codex cmd did not preserve shell command: %s", cmdCodex)
+	}
+
+	// 3. Cleanup removes spec, control socket, and violations files.
+	if err := os.WriteFile(ppOC.ctlSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ppOC.violFile, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb.cleanupPaneSandbox(pOC.ID)
+	for _, gone := range []string{ppOC.specFile, ppOC.ctlSock, ppOC.violFile} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Errorf("cleanupPaneSandbox left %s behind (err=%v)", gone, err)
+		}
+	}
+
+	// 4. Strict repo mode: repo read-only, no GitHubPush, Strict loopback ports only.
+	if err := st.SetRepoSandbox(repo, walls.RepoPolicy{Mode: walls.RepoModeStrict}); err != nil {
+		t.Fatal(err)
+	}
+	pStrict := &model.Pane{ID: "pane-strict", WorkspaceID: ws.ID, CWD: repo, Harness: "opencode"}
+	if _, err := sb.paneSrtCommand(ws, pStrict, "opencode"); err != nil {
+		t.Fatalf("strict opencode: %v", err)
+	}
+	var specStrict walls.SrtSpec
+	rawStrict, _ := os.ReadFile(sb.panePaths(pStrict.ID).specFile)
+	if err := json.Unmarshal(rawStrict, &specStrict); err != nil {
+		t.Fatal(err)
+	}
+	if specStrict.GitHubPush || slices.Contains(specStrict.AllowWrite, repo) || !slices.Equal(specStrict.AllowedLoopbackPorts, []int{7900, 7901}) {
+		t.Errorf("strict pane spec leaked Standard access: push=%v allow=%v ports=%v", specStrict.GitHubPush, specStrict.AllowWrite, specStrict.AllowedLoopbackPorts)
+	}
+
+	// 5. Off repo mode and role agents stay open (no spec file written).
+	if err := st.SetRepoSandbox(repo, walls.RepoPolicy{Mode: walls.RepoModeOff}); err != nil {
+		t.Fatal(err)
+	}
+	pOff := &model.Pane{ID: "pane-off", WorkspaceID: ws.ID, CWD: repo, Harness: "opencode"}
+	if got, err := sb.paneSrtCommand(ws, pOff, "opencode"); err != nil || got != "opencode" {
+		t.Fatalf("off mode got (%q, %v), want unwrapped", got, err)
+	}
+	if _, err := os.Stat(sb.panePaths(pOff.ID).specFile); !os.IsNotExist(err) {
+		t.Errorf("off mode must not write spec file")
+	}
+	if got, err := sb.paneSrtCommand(&model.Workspace{ID: "ws-ag", Agent: "radar", RepoPath: repo}, pOff, "opencode"); err != nil || got != "opencode" {
+		t.Fatalf("agent workspace got (%q, %v), want unwrapped", got, err)
+	}
+
+	// 6. Global Sandbox on + host lacks srt -> fail closed rather than launching open.
+	if err := st.SetRepoSandbox(repo, walls.RepoPolicy{Mode: walls.RepoModeStandard}); err != nil {
+		t.Fatal(err)
+	}
+	srtOK = false
+	sb.host.Probe()
+	if got, err := sb.paneSrtCommand(ws, pCodex, "codex"); err == nil || got != "" {
+		t.Fatalf("unready host must fail closed: got=(%q, %v)", got, err)
 	}
 }

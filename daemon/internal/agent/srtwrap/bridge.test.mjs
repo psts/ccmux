@@ -33,6 +33,16 @@ test("buildSandboxPrelude with no loopback ports execs target directly (with opt
     withCheck,
     "'/usr/bin/node' '/app/selfcheck.mjs' '--write-dir' '/tmp/w' || exit $?\nexec 'echo' 'hello'",
   );
+
+  const withAskPass = buildSandboxPrelude({
+    ports: [],
+    targetArgv: ["echo", "hello"],
+    gitAskPass: "/app/git-askpass.sh",
+  });
+  assert.equal(
+    withAskPass,
+    "export GIT_ASKPASS='/app/git-askpass.sh' GIT_TERMINAL_PROMPT=0\nexec 'echo' 'hello'",
+  );
 });
 
 test("buildSandboxPrelude emits socat bridges, readiness wait, trap cleanup, and signal handling", () => {

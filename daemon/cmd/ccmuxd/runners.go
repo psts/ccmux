@@ -103,7 +103,10 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 		_ = sb.siblingBridge.Close()
 	}()
 	sb.host.SrtScript = w.agents.EnsureSrtWrap
+	sb.srtWrap = w.agents.EnsureSrtWrap
 	sb.sessions, sb.sockets = paths.State, paths.Runtime
+	w.mgr.PaneSandbox = sb.paneSrtCommand
+	w.mgr.CleanupPaneSandbox = sb.cleanupPaneSandbox
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {
 		log.Printf("session runners off: unit template: %v", err)
 		return jobWiring{off: "the session runners are off, and the jobs with them"}

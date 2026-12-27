@@ -154,6 +154,14 @@ type Manager struct {
 	// makes revive treat every pane as legacy (autoconfirm armed).
 	Harnesses *harness.Service
 
+	// PaneSandbox wraps a tmux-hosted harness launch command through srtwrap
+	// when global Sandbox is on and the workspace's repo policy is not "off".
+	// Returns an error to fail closed before opening or mutating a pane.
+	PaneSandbox func(ws *model.Workspace, pane *model.Pane, cmd string) (string, error)
+	// CleanupPaneSandbox removes per-pane sandbox files (spec, control socket,
+	// violations log) when a tmux pane closes or goes cold.
+	CleanupPaneSandbox func(paneID string)
+
 	// RunnerLiveness asks the session supervisor where a runner session is
 	// ("running", "asleep", "done"); nil, or an error from it, answers from
 	// the pane's last row. EndRunnerSession ends one, for a workspace deleted
@@ -292,17 +300,27 @@ func (m *Manager) CreateWorkspace(name, repoPath, cwd, startupCmd, createdBy, gr
 		cwd = repoPath
 	}
 	pane0 := m.newPane(wsID, cwd, startupCmd, createdBy)
-	ctrl, err := m.openSession(wsID, sessionName, cwd, pane0)
-	if err != nil {
-		return nil, err
-	}
-	m.deliverStartup(ctrl, pane0.ID, pane0.StartupCommand, true)
 	ws := &model.Workspace{
 		ID: wsID, Name: name, RepoPath: repoPath, CreatedBy: createdBy,
 		CreatedAt: nowMillis(), TmuxSession: sessionName, Status: model.StatusLive,
 		Group: group, Panes: []*model.Pane{pane0},
 	}
+	deliverCmd, wrapped, err := m.wrapPaneCommand(ws, pane0, pane0.StartupCommand)
+	if err != nil {
+		return nil, err
+	}
+	ctrl, err := m.openSession(wsID, sessionName, cwd, pane0)
+	if err != nil {
+		if wrapped {
+			m.cleanupPaneSandbox(pane0.ID)
+		}
+		return nil, err
+	}
+	m.deliverStartup(ctrl, pane0.ID, deliverCmd, true)
 	if err := m.registerWorkspace(ws, ctrl); err != nil {
+		if wrapped {
+			m.cleanupPaneSandbox(pane0.ID)
+		}
 		return nil, err
 	}
 	return ws, nil
@@ -410,10 +428,16 @@ func (m *Manager) startInPane(paneID string, h harness.Harness, persist, deliver
 		return fmt.Errorf("%w (%s is running)", ErrPaneBusy, strings.TrimSpace(p.RawCommand))
 	}
 	ctrl, wsID := e.ctrl, e.ws.ID
+	wsCopy, probe := *e.ws, *p
+	probe.Harness = h.Name
 	m.mu.Unlock()
 	// Route before recording anything: a pane must not claim a harness whose
 	// start was refused.
 	if err := m.routeLLM(paneID, routeAccount); err != nil {
+		return err
+	}
+	wrappedDeliver, _, err := m.wrapPaneCommand(&wsCopy, &probe, deliver)
+	if err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -428,7 +452,7 @@ func (m *Manager) startInPane(paneID string, h harness.Harness, persist, deliver
 	if err := m.store.UpdatePanePositions(wsID, ordered); err != nil {
 		log.Printf("workspace %s: pane order not persisted (lenses still follow it until restart): %v", wsID, err)
 	}
-	m.deliverStartup(ctrl, paneID, deliver, h.Autoconfirm)
+	m.deliverStartup(ctrl, paneID, wrappedDeliver, h.Autoconfirm)
 	m.events.publish(Event{Kind: "workspace-status", WorkspaceID: wsID})
 	return nil
 }
@@ -527,11 +551,18 @@ func (m *Manager) spawnPane(wsID, cwd, persistCmd, deliverCmd, createdBy, harnes
 	if err := m.routeLLM(p.ID, routeAccount); err != nil {
 		return nil, err
 	}
+	wrappedCmd, wrapped, err := m.wrapPaneCommand(e.ws, p, deliverCmd)
+	if err != nil {
+		return nil, err
+	}
 	if err := e.ctrl.SpawnWindow(p.ID, cwd, m.paneEnv(e.ws, p.ID, p.Harness)); err != nil {
+		if wrapped {
+			m.cleanupPaneSandbox(p.ID)
+		}
 		return nil, err
 	}
 	_ = e.ctrl.Resize(p.ID, defaultCols, defaultRows)
-	m.deliverStartup(e.ctrl, p.ID, deliverCmd, confirm)
+	m.deliverStartup(e.ctrl, p.ID, wrappedCmd, confirm)
 
 	m.mu.Lock()
 	// A new agent tab goes after the other agents and before the terminals; a
@@ -585,19 +616,27 @@ func (m *Manager) reviveIfClosed(wsID string, deliver map[string]string) (*model
 		}
 	}
 
+	deliver, wrappedIDs, err := m.wrapReviveCommands(ws, deliver)
+	if err != nil {
+		return nil, false, err
+	}
+
 	pane0 := ws.Panes[0]
 	want := m.wantedSizes(ws)
 	first := sizeFor(want, pane0.ID)
 	if err := m.server.NewSession(ws.TmuxSession, pane0.CWD, first.cols, first.rows, m.paneEnv(ws, pane0.ID, pane0.Harness)); err != nil {
+		m.cleanupPaneSandboxes(wrappedIDs)
 		return nil, false, err
 	}
 	ctrl, err := session.Open(m.ctx, m.server, ws.TmuxSession, wsID)
 	if err != nil {
+		m.cleanupPaneSandboxes(wrappedIDs)
 		return nil, false, err
 	}
 	applied, err := m.revivePanes(ctrl, ws, want, deliver)
 	if err != nil {
 		ctrl.Close()
+		m.cleanupPaneSandboxes(wrappedIDs)
 		return nil, false, err
 	}
 	ws.Status = model.StatusLive
@@ -777,6 +816,7 @@ func (m *Manager) archiveIf(wsID string, stillTrue func(*entry) bool) (*model.Wo
 		return e.ws, nil // already cold
 	}
 	m.forgetAgentStarts(wsID, e.ws.Group, panes) // nothing is "starting" in a dead session
+	m.cleanupWorkspaceSandboxes(panes)
 	ctrl.Close()
 	_ = m.server.KillSession(session)
 	_ = m.store.SetWorkspaceStatus(wsID, model.StatusCold)
@@ -812,6 +852,7 @@ func (m *Manager) KillWorkspace(wsID string) error {
 	}
 	_ = m.server.KillSession(session)
 	m.forgetAgentStarts(wsID, group, panes)
+	m.cleanupWorkspaceSandboxes(panes)
 	m.events.publish(Event{Kind: "workspace-removed", WorkspaceID: wsID})
 	// The workspace's window membership goes with it — GET /v1/windows serves
 	// workspaceIds straight from the table, so a leftover row is a ghost
@@ -1415,6 +1456,7 @@ func (m *Manager) dropPane(wsID, paneID string) {
 	m.restart.forget(paneID)
 	m.wakeBackoff.forget(paneID)
 	m.starting.forget(paneID)
+	m.cleanupPaneSandbox(paneID)
 	pushLocks.Delete(paneID)
 	m.mu.Lock()
 	dropped := false
@@ -1440,15 +1482,18 @@ func (m *Manager) markCold(wsID string) {
 	m.mu.Lock()
 	e := m.byID[wsID]
 	var dropped *session.Controller
+	var panes []*model.Pane
 	if e != nil {
 		dropped = e.ctrl
 		e.ws.Status = model.StatusCold
 		e.ctrl = nil
+		panes = append([]*model.Pane(nil), e.ws.Panes...)
 	}
 	m.mu.Unlock()
 	if e == nil {
 		return // already removed (e.g. a concurrent delete) — nothing to cool down
 	}
+	m.cleanupWorkspaceSandboxes(panes)
 	// Close what we just dropped. e.ctrl was the only LONG-LIVED reference —
 	// callers copy the pointer out under the lock and use it after unlocking,
 	// and the watch goroutine holds one — so an in-flight caller gets

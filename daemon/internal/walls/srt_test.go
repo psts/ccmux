@@ -17,6 +17,7 @@ func TestSrtSpecJSONMatchesConfigMjs(t *testing.T) {
 		DenyWrite:            []string{"/home/u/.claude.json"},
 		AllowRead:            []string{"/state/s1.brief.md"},
 		AllowPublicInternet:  true,
+		GitHubPush:           true,
 		AllowedLoopbackPorts: []int{7901, 7900, 7900},
 		LoopbackPortMaps:     []LoopbackPortMap{{LocalPort: 8008, HostPort: 41234}, {LocalPort: 8008, HostPort: 41234}},
 		AllowedDomains:       []string{"example.com"},
@@ -46,7 +47,7 @@ func TestSrtSpecJSONMatchesConfigMjs(t *testing.T) {
 	}
 	for _, key := range []string{
 		"allowWrite", "denyRead", "denyWrite", "allowRead",
-		"allowPublicInternet", "allowedLoopbackPorts", "loopbackPortMaps", "allowedDomains",
+		"allowPublicInternet", "githubPush", "allowedLoopbackPorts", "loopbackPortMaps", "allowedDomains",
 		"allowUnixSockets", "ignoreViolations", "controlSocket", "devMuxSocket",
 		"violationLog", "checkWriteDir", "checkReadOnlyDir", "checkHiddenPaths",
 	} {
@@ -122,11 +123,47 @@ func TestSrtHarnessWriteAndDenyHelpers(t *testing.T) {
 		}
 	}
 
+	ocW := SrtOpenCodeWrite(home, own)
+	for _, want := range []string{own, filepath.Join(own, "xdg-data"), filepath.Join(own, "xdg-state"), filepath.Join(own, "xdg-cache")} {
+		if !slices.Contains(ocW, want) {
+			t.Errorf("opencode allowWrite missing %s: %v", want, ocW)
+		}
+	}
+	for _, forbidden := range []string{home, filepath.Join(home, ".config"), filepath.Join(home, ".config", "opencode"), filepath.Join(home, ".local"), filepath.Join(home, ".cache")} {
+		if slices.Contains(ocW, forbidden) {
+			t.Errorf("opencode allowWrite must never contain %s", forbidden)
+		}
+	}
+	if !slices.Contains(SrtOpenCodeDenyWrite(home), filepath.Join(home, ".config", "opencode")) {
+		t.Errorf("opencode denyWrite missing ~/.config/opencode")
+	}
+	if SrtOpenCodeWrite(home, "") != nil || SrtOpenCodeEnv("") != nil {
+		t.Errorf("empty ownDir must return nil for opencode helpers")
+	}
+
 	ocEnv := SrtOpenCodeEnv(own)
 	if ocEnv[EnvXDGDataHome] != filepath.Join(own, "xdg-data") ||
 		ocEnv[EnvXDGStateHome] != filepath.Join(own, "xdg-state") ||
 		ocEnv[EnvXDGCacheHome] != filepath.Join(own, "xdg-cache") {
 		t.Fatalf("opencode env: %v", ocEnv)
+	}
+
+	codexW := SrtCodexWrite(home, own)
+	for _, want := range []string{own, filepath.Join(own, "codex")} {
+		if !slices.Contains(codexW, want) {
+			t.Errorf("codex allowWrite missing %s: %v", want, codexW)
+		}
+	}
+	for _, forbidden := range []string{home, filepath.Join(home, ".codex"), filepath.Join(home, ".config")} {
+		if slices.Contains(codexW, forbidden) {
+			t.Errorf("codex allowWrite must never contain %s", forbidden)
+		}
+	}
+	if !slices.Contains(SrtCodexDenyWrite(home), filepath.Join(home, ".codex")) {
+		t.Errorf("codex denyWrite missing ~/.codex")
+	}
+	if SrtCodexWrite(home, "") != nil || SrtCodexEnv("") != nil {
+		t.Errorf("empty ownDir must return nil for codex helpers")
 	}
 	if codexEnv := SrtCodexEnv(own); codexEnv[EnvCodexHome] != filepath.Join(own, "codex") {
 		t.Fatalf("codex env: %v", codexEnv)
@@ -134,6 +171,19 @@ func TestSrtHarnessWriteAndDenyHelpers(t *testing.T) {
 	cacheEnv := SrtCacheEnv("/state/walled-caches")
 	if cacheEnv[EnvGoCache] != "/state/walled-caches/go-build" || cacheEnv[EnvGoModCache] != "/state/walled-caches/go-mod" {
 		t.Fatalf("cache env: %v", cacheEnv)
+	}
+
+	wrapped := FormatSrtShellCommand("/usr/bin/node", "/a/wrap.mjs", "/s/p1.sandbox.json", `codex -c "base=$URL" 'hi'`, map[string]string{
+		"CODEX_HOME": "/own/codex",
+		"GOCACHE":    "/caches/go-build",
+	})
+	wantWrapped := `env 'CODEX_HOME=/own/codex' 'GOCACHE=/caches/go-build' '/usr/bin/node' '/a/wrap.mjs' --spec '/s/p1.sandbox.json' -- sh -c 'codex -c "base=$URL" '\''hi'\'''`
+	if wrapped != wantWrapped {
+		t.Fatalf("FormatSrtShellCommand:\n got: %s\nwant: %s", wrapped, wantWrapped)
+	}
+	bareWrapped := FormatSrtShellCommand("/usr/bin/node", "/a/wrap.mjs", "/s/p1.sandbox.json", "opencode", nil)
+	if strings.HasPrefix(bareWrapped, "env ") {
+		t.Fatalf("empty env must omit env prefix: %s", bareWrapped)
 	}
 }
 

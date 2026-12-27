@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { BlockList, isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { isAbsolute } from "node:path";
+import { GITHUB_INJECT_HOSTS } from "./github.mjs";
 
 // Private, loopback, Tailscale CGNAT, link-local, and IPv6 ULA/link-local ranges
 // always blocked for resolved hostnames (and for direct IP literals unless
@@ -110,6 +111,9 @@ export function validateSpec(raw) {
   if (raw.allowPublicInternet !== undefined && typeof raw.allowPublicInternet !== "boolean") {
     throw new Error("allowPublicInternet must be a boolean");
   }
+  if (raw.githubPush !== undefined && typeof raw.githubPush !== "boolean") {
+    throw new Error("githubPush must be a boolean");
+  }
   const spec = {
     allowedLoopbackPorts: assertPortList(raw.allowedLoopbackPorts, "allowedLoopbackPorts"),
     loopbackPortMaps: assertPortMapList(raw.loopbackPortMaps, "loopbackPortMaps"),
@@ -117,6 +121,7 @@ export function validateSpec(raw) {
     allowedDomains: assertStringList(raw.allowedDomains, "allowedDomains"),
     deniedDomains: assertStringList(raw.deniedDomains, "deniedDomains"),
     allowPublicInternet: raw.allowPublicInternet ?? true,
+    githubPush: raw.githubPush === true,
     allowUnixSockets: assertStringList(raw.allowUnixSockets, "allowUnixSockets", { absolute: true }),
     allowAllUnixSockets: raw.allowAllUnixSockets === true,
     allowWrite: assertStringList(raw.allowWrite, "allowWrite", { absolute: true }),
@@ -189,7 +194,7 @@ export function buildDeniedResolvedAddresses(localAddresses = defaultLocalAddres
   return out;
 }
 
-function buildNetworkConfig(spec) {
+function buildNetworkConfig(spec, opts = {}) {
   const allowedDomains = [];
   for (const port of spec.allowedLoopbackPorts) {
     const entry = `127.0.0.1:${port}`;
@@ -202,6 +207,12 @@ function buildNetworkConfig(spec) {
   for (const d of [...spec.allowedDomains, ...(spec.allowedHosts || [])]) {
     if (!allowedDomains.includes(d)) allowedDomains.push(d);
   }
+  const maskGitHub = Boolean(spec.githubPush && opts.githubTokenAvailable);
+  if (maskGitHub) {
+    for (const host of GITHUB_INJECT_HOSTS) {
+      if (!allowedDomains.includes(host)) allowedDomains.push(host);
+    }
+  }
   const network = {
     allowedDomains,
     deniedDomains: [...spec.deniedDomains],
@@ -209,7 +220,32 @@ function buildNetworkConfig(spec) {
   };
   if (spec.allowUnixSockets.length > 0) network.allowUnixSockets = [...spec.allowUnixSockets];
   if (spec.allowAllUnixSockets) network.allowAllUnixSockets = true;
+  if (maskGitHub) {
+    // Exclude loopback from TLS termination so socat bridges (plain HTTP and
+    // server-speaks-first protocols like Postgres/Redis) pass straight through.
+    network.tlsTerminate = { excludeDomains: ["127.0.0.1", "localhost"] };
+    if (opts.filterRequest) network.filterRequest = opts.filterRequest;
+  }
   return network;
+}
+
+function buildCredentialsConfig(spec, opts = {}) {
+  if (spec.githubPush && opts.githubTokenAvailable) {
+    return {
+      envVars: [
+        { name: "GITHUB_TOKEN", mode: "mask", injectHosts: [...GITHUB_INJECT_HOSTS] },
+        { name: "GH_TOKEN", mode: "deny" },
+      ],
+    };
+  }
+  // Defense in depth: never let a stray host GITHUB_TOKEN / GH_TOKEN leak into
+  // Strict sessions (or Standard sessions when no masked token was configured).
+  return {
+    envVars: [
+      { name: "GITHUB_TOKEN", mode: "deny" },
+      { name: "GH_TOKEN", mode: "deny" },
+    ],
+  };
 }
 
 function buildFilesystemConfig(spec) {
@@ -223,10 +259,11 @@ function buildFilesystemConfig(spec) {
   return filesystem;
 }
 
-export function buildRuntimeConfig(spec) {
+export function buildRuntimeConfig(spec, opts = {}) {
   const cfg = {
-    network: buildNetworkConfig(spec),
+    network: buildNetworkConfig(spec, opts),
     filesystem: buildFilesystemConfig(spec),
+    credentials: buildCredentialsConfig(spec, opts),
   };
   const ignoreViolations = mergeIgnoreViolations(spec);
   if (ignoreViolations) cfg.ignoreViolations = ignoreViolations;

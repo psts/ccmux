@@ -107,12 +107,20 @@ export function buildSandboxPrelude({
   selfCheckCmd = null,
   devMuxCmd = null,
   devMuxSocket = null,
+  gitAskPass = null,
   socatPath = "socat",
 }) {
   const bridges = normalizeBridges(ports, portMaps);
   const target = formatCommand(targetArgv);
+  const gitEnvLine = gitAskPass
+    ? `export GIT_ASKPASS=${shellQuote(gitAskPass)} GIT_TERMINAL_PROMPT=0`
+    : null;
   if (bridges.length === 0 && !devMuxCmd) {
-    return selfCheckCmd ? `${selfCheckCmd} || exit $?\nexec ${target}` : `exec ${target}`;
+    const parts = [];
+    if (gitEnvLine) parts.push(gitEnvLine);
+    if (selfCheckCmd) parts.push(`${selfCheckCmd} || exit $?`);
+    parts.push(`exec ${target}`);
+    return parts.join("\n");
   }
   const lines = [
     "_srt_bpids=''",
@@ -122,6 +130,9 @@ export function buildSandboxPrelude({
     'trap \'[ -n "$_srt_child" ] && kill -TERM "$_srt_child" 2>/dev/null || true\' TERM',
     'trap \'[ -n "$_srt_child" ] && kill -INT "$_srt_child" 2>/dev/null || true\' INT',
   ];
+  if (gitEnvLine) {
+    lines.push(gitEnvLine);
+  }
   if (bridges.length > 0) {
     const socat = shellQuote(socatPath);
     lines.push(

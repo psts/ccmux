@@ -57,6 +57,7 @@ test("validateSpec rejects relative paths, invalid ports, and controlSocket insi
   assert.throws(() => validateSpec({ allowedLoopbackPorts: [0] }), /1\.\.65535/);
   assert.throws(() => validateSpec({ allowedLoopbackPorts: [70000] }), /1\.\.65535/);
   assert.throws(() => validateSpec({ allowPublicInternet: "yes" }), /boolean/);
+  assert.throws(() => validateSpec({ githubPush: "yes" }), /boolean/);
   assert.throws(
     () =>
       validateSpec({
@@ -203,4 +204,42 @@ test("buildDeniedResolvedAddresses fails closed on null and blocks injected loca
   assert.ok(list.includes("2001:db8::9/128"), `expected IPv6 /128 in ${list}`);
   assert.equal(list.filter((e) => e === "203.0.113.42/32").length, 1);
   assert.ok(!list.some((e) => e.includes("not-an-ip")));
+});
+
+test("buildRuntimeConfig configures masked GITHUB_TOKEN + tlsTerminate only when githubPush and token are active", () => {
+  const strictCfg = buildRuntimeConfig(validateSpec({ githubPush: false }), {
+    githubTokenAvailable: true,
+  });
+  assert.equal(strictCfg.network.tlsTerminate, undefined);
+  assert.deepEqual(strictCfg.credentials.envVars, [
+    { name: "GITHUB_TOKEN", mode: "deny" },
+    { name: "GH_TOKEN", mode: "deny" },
+  ]);
+
+  const noTokenCfg = buildRuntimeConfig(validateSpec({ githubPush: true }), {
+    githubTokenAvailable: false,
+  });
+  assert.equal(noTokenCfg.network.tlsTerminate, undefined);
+  assert.deepEqual(noTokenCfg.credentials.envVars, [
+    { name: "GITHUB_TOKEN", mode: "deny" },
+    { name: "GH_TOKEN", mode: "deny" },
+  ]);
+
+  const filterFn = async () => ({ action: "allow" });
+  const stdCfg = buildRuntimeConfig(validateSpec({ githubPush: true }), {
+    githubTokenAvailable: true,
+    filterRequest: filterFn,
+  });
+  assert.deepEqual(stdCfg.network.tlsTerminate, { excludeDomains: ["127.0.0.1", "localhost"] });
+  assert.equal(stdCfg.network.filterRequest, filterFn);
+  assert.ok(stdCfg.network.allowedDomains.includes("github.com"));
+  assert.ok(stdCfg.network.allowedDomains.includes("api.github.com"));
+  assert.deepEqual(stdCfg.credentials.envVars, [
+    {
+      name: "GITHUB_TOKEN",
+      mode: "mask",
+      injectHosts: ["github.com", "api.github.com", "gist.github.com", "uploads.github.com"],
+    },
+    { name: "GH_TOKEN", mode: "deny" },
+  ]);
 });

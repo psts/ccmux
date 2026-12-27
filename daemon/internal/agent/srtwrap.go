@@ -20,7 +20,7 @@ import (
 // sandbox. Embedded here, written under the agents root on demand, and its
 // pinned @anthropic-ai/sandbox-runtime dependency installed once per version.
 
-//go:embed srtwrap/wrap.mjs srtwrap/config.mjs srtwrap/bridge.mjs srtwrap/devmux.mjs srtwrap/violations.mjs srtwrap/control.mjs srtwrap/selfcheck.mjs srtwrap/package.json srtwrap/package-lock.json
+//go:embed srtwrap/wrap.mjs srtwrap/config.mjs srtwrap/bridge.mjs srtwrap/devmux.mjs srtwrap/github.mjs srtwrap/git-askpass.sh srtwrap/violations.mjs srtwrap/control.mjs srtwrap/selfcheck.mjs srtwrap/package.json srtwrap/package-lock.json
 var srtWrapFiles embed.FS
 
 // srtWrapShipped is every file EnsureSrtWrap writes: the wrapper modules, its
@@ -30,6 +30,8 @@ var srtWrapShipped = []string{
 	"config.mjs",
 	"bridge.mjs",
 	"devmux.mjs",
+	"github.mjs",
+	"git-askpass.sh",
 	"violations.mjs",
 	"control.mjs",
 	"selfcheck.mjs",
@@ -67,8 +69,14 @@ func (s *Store) EnsureSrtWrap() (script, node string, err error) {
 		if err != nil {
 			return "", "", err
 		}
-		if _, err := writeIfChanged(filepath.Join(dir, name), body); err != nil {
+		dest := filepath.Join(dir, name)
+		if _, err := writeIfChanged(dest, body); err != nil {
 			return "", "", err
+		}
+		if strings.HasSuffix(name, ".sh") {
+			if err := os.Chmod(dest, 0o755); err != nil {
+				return "", "", err
+			}
 		}
 	}
 	node, err = harness.LookPath("node")

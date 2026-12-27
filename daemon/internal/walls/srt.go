@@ -28,6 +28,7 @@ type SrtSpec struct {
 	DenyWrite                 []string            `json:"denyWrite,omitempty"`
 	AllowRead                 []string            `json:"allowRead,omitempty"`
 	AllowPublicInternet       bool                `json:"allowPublicInternet"`
+	GitHubPush                bool                `json:"githubPush,omitempty"`
 	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
 	LoopbackPortMaps          []LoopbackPortMap   `json:"loopbackPortMaps,omitempty"`
 	AllowedHosts              []string            `json:"allowedHosts,omitempty"`
@@ -293,9 +294,36 @@ func SrtAntigravityDenyWrite(home string) []string {
 	return clean(agyConfig(home))
 }
 
+// SrtOpenCodeWrite returns the writable paths for an OpenCode session behind
+// srt: ownDir and its per-session XDG data, state, and cache folders. Never
+// opens home, ~/.config, ~/.local, or ~/.cache.
+func SrtOpenCodeWrite(home, ownDir string) []string {
+	if ownDir == "" {
+		return nil
+	}
+	return clean([]string{
+		ownDir,
+		filepath.Join(ownDir, "xdg-data"),
+		filepath.Join(ownDir, "xdg-state"),
+		filepath.Join(ownDir, "xdg-cache"),
+	})
+}
+
+// SrtOpenCodeDenyWrite returns OpenCode config paths sealed against writes
+// inside srt (defense in depth).
+func SrtOpenCodeDenyWrite(home string) []string {
+	if home == "" {
+		return nil
+	}
+	return clean([]string{filepath.Join(home, ".config", "opencode")})
+}
+
 // SrtOpenCodeEnv returns per-session XDG overrides that redirect OpenCode's
-// writable data, state, and cache directories into ownDir (ready for Phase 2).
+// writable data, state, and cache directories into ownDir.
 func SrtOpenCodeEnv(ownDir string) map[string]string {
+	if ownDir == "" {
+		return nil
+	}
 	return map[string]string{
 		EnvXDGDataHome:  filepath.Join(ownDir, "xdg-data"),
 		EnvXDGStateHome: filepath.Join(ownDir, "xdg-state"),
@@ -303,12 +331,65 @@ func SrtOpenCodeEnv(ownDir string) map[string]string {
 	}
 }
 
+// SrtCodexWrite returns the writable paths for a Codex session behind srt:
+// ownDir and its per-session CODEX_HOME folder. Never opens home or ~/.codex.
+func SrtCodexWrite(home, ownDir string) []string {
+	if ownDir == "" {
+		return nil
+	}
+	return clean([]string{
+		ownDir,
+		filepath.Join(ownDir, "codex"),
+	})
+}
+
+// SrtCodexDenyWrite returns Codex config/auth paths sealed against writes
+// inside srt (defense in depth).
+func SrtCodexDenyWrite(home string) []string {
+	if home == "" {
+		return nil
+	}
+	return clean([]string{filepath.Join(home, ".codex")})
+}
+
 // SrtCodexEnv returns the CODEX_HOME override that keeps Codex session state
-// inside ownDir (ready for Phase 2).
+// inside ownDir.
 func SrtCodexEnv(ownDir string) map[string]string {
+	if ownDir == "" {
+		return nil
+	}
 	return map[string]string{
 		EnvCodexHome: filepath.Join(ownDir, "codex"),
 	}
+}
+
+// FormatSrtShellCommand renders a POSIX shell command line that launches cmd
+// through srtwrap (node <script> --spec <specFile> -- sh -c <cmd>) with any
+// per-pane environment overrides prefixed via env.
+func FormatSrtShellCommand(node, script, specFile, cmd string, env map[string]string) string {
+	var parts []string
+	if len(env) > 0 {
+		keys := make([]string, 0, len(env))
+		for k := range env {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts = append(parts, "env")
+		for _, k := range keys {
+			parts = append(parts, shellQuote(k+"="+env[k]))
+		}
+	}
+	parts = append(parts,
+		shellQuote(node),
+		shellQuote(script),
+		"--spec", shellQuote(specFile),
+		"--", "sh", "-c", shellQuote(cmd),
+	)
+	return strings.Join(parts, " ")
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // SrtCacheEnv returns environment overrides that direct build/package caches
