@@ -244,7 +244,7 @@ func runDaemon() {
 	apiSrv.SetRepoSandbox(st)
 	tunnelMgr := wireTunnels(ctx, st, apiSrv)
 	defer tunnelMgr.StopAll()
-	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
+	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, llm: llmSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
 	go apiSrv.GrantSharedFolders()

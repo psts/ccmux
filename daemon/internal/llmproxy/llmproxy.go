@@ -66,6 +66,10 @@ type Account struct {
 	// upstream answer for names it has never heard of — Claude Code's
 	// background calls hardwire haiku model names that 404 on Ollama.
 	ModelAliases []ModelAlias `json:"modelAliases,omitempty"`
+	// ManualOnly keeps an account out of automatic harness pools and failover
+	// chains (e.g., OpenRouter, Z.ai, DeepSeek). It answers only when a pane
+	// or session is explicitly pinned to it (or when chosen as the global route).
+	ManualOnly bool `json:"manualOnly,omitempty"`
 	// ForwardsPaneLogin marks an account whose upstream authenticates the
 	// credential the PANE sent rather than one ccmux holds: the built-in
 	// Anthropic pass-through, and codex accounts riding the harness's own
@@ -94,6 +98,18 @@ type RedactedAccount struct {
 	BaseURL      string       `json:"baseURL"`
 	APIKeySet    bool         `json:"apiKeySet"`
 	ModelAliases []ModelAlias `json:"modelAliases,omitempty"`
+	ManualOnly   bool         `json:"manualOnly,omitempty"`
+}
+
+func redactAccount(a Account) RedactedAccount {
+	return RedactedAccount{
+		Name:         a.Name,
+		Kind:         a.Kind,
+		BaseURL:      a.BaseURL,
+		APIKeySet:    a.APIKey != "",
+		ModelAliases: a.ModelAliases,
+		ManualOnly:   a.ManualOnly,
+	}
 }
 
 const (
@@ -181,12 +197,23 @@ func (s *Service) Snapshot() ([]RedactedAccount, string, error) {
 	}
 	out := make([]RedactedAccount, 0, len(accs))
 	for _, a := range accs {
-		out = append(out, RedactedAccount{
-			Name: a.Name, Kind: a.Kind, BaseURL: a.BaseURL,
-			APIKeySet: a.APIKey != "", ModelAliases: a.ModelAliases,
-		})
+		out = append(out, redactAccount(a))
 	}
 	return out, route, nil
+}
+
+// AccountByName returns the redacted view of one configured account without
+// ever exposing its API key. ok is false when no account has that name.
+func (s *Service) AccountByName(name string) (RedactedAccount, bool, error) {
+	accs, err := s.Accounts()
+	if err != nil {
+		return RedactedAccount{}, false, err
+	}
+	a := findAccount(accs, name)
+	if a == nil {
+		return RedactedAccount{}, false, nil
+	}
+	return redactAccount(*a), true, nil
 }
 
 // ErrNoStoredKey marks a reveal of an account that holds no key: a

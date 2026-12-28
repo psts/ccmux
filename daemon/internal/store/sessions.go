@@ -140,6 +140,9 @@ type RunnerSession struct {
 	// SDK names which runner backend drives this session: "claude" (default
 	// when empty) or "antigravity" (store/sdk.go).
 	SDK string `json:"sdk,omitempty"`
+	// LLMAccount pins a Claude session to a specific configured LLM account
+	// from Settings > Accounts ("" follows automatic routing).
+	LLMAccount string `json:"llmAccount,omitempty"`
 }
 
 // InboxPrompt is one prompt waiting for, or delivered to, a session.
@@ -203,7 +206,7 @@ type SessionCard struct {
 	UpdatedAt int64  `json:"updatedAt"`
 }
 
-const sessionCols = "id,name,cwd,model,wanted,note,created_at,updated_at,pane_id,workspace_id,attention,attention_reason,attention_since,kind,title,goal,thread_id,role,repo,worktree,branch,read_only,loadout,effort,permission_mode,conversation,fresh_next,agent_version,advisor,left_conversations,stuck,sdk"
+const sessionCols = "id,name,cwd,model,wanted,note,created_at,updated_at,pane_id,workspace_id,attention,attention_reason,attention_since,kind,title,goal,thread_id,role,repo,worktree,branch,read_only,loadout,effort,permission_mode,conversation,fresh_next,agent_version,advisor,left_conversations,stuck,sdk,llm_account"
 
 // migrateSessionThreads gives a session row its kind, title and goal, and
 // the rule that a workspace has one lead that has not ended. Strict, as
@@ -253,11 +256,11 @@ func migrateSessionPanes(db *sql.DB) error {
 // one is ErrAgentExists; a second planner for a workspace that has one is
 // ErrPlannerExists (sessionClash).
 func (s *SQLite) AddRunnerSession(r RunnerSession) error {
-	_, err := s.db.Exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO sessions (`+sessionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		r.ID, r.Name, r.Cwd, r.Model, r.Wanted, r.Note, r.CreatedAt, r.UpdatedAt,
 		r.PaneID, r.WorkspaceID, r.Attention, r.AttentionReason, r.AttentionSince, r.Kind, r.Title, r.Goal,
 		r.ThreadID, r.Role, r.Repo, r.Worktree, r.Branch, r.ReadOnly, r.Loadout, r.Effort, r.PermissionMode,
-		r.Conversation, r.FreshNext, r.AgentVersion, r.Advisor, leftColumn(r.Left), r.Stuck, r.SDK)
+		r.Conversation, r.FreshNext, r.AgentVersion, r.Advisor, leftColumn(r.Left), r.Stuck, r.SDK, r.LLMAccount)
 	return sessionClash(r, err)
 }
 
@@ -349,7 +352,7 @@ func (s *SQLite) querySessions(q string, args ...any) ([]RunnerSession, error) {
 		if err := rows.Scan(&r.ID, &r.Name, &r.Cwd, &r.Model, &r.Wanted, &r.Note, &r.CreatedAt, &r.UpdatedAt,
 			&r.PaneID, &r.WorkspaceID, &r.Attention, &r.AttentionReason, &r.AttentionSince, &r.Kind, &r.Title, &r.Goal,
 			&r.ThreadID, &r.Role, &r.Repo, &r.Worktree, &r.Branch, &r.ReadOnly, &r.Loadout, &r.Effort, &r.PermissionMode,
-			&r.Conversation, &r.FreshNext, &r.AgentVersion, &r.Advisor, &left, &r.Stuck, &r.SDK); err != nil {
+			&r.Conversation, &r.FreshNext, &r.AgentVersion, &r.Advisor, &left, &r.Stuck, &r.SDK, &r.LLMAccount); err != nil {
 			return nil, err
 		}
 		r.Left = parseLeft(left)

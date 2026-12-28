@@ -47,16 +47,40 @@ func migrateSessionSDK(db *sql.DB) error {
 	return nil
 }
 
+// migrateSessionLLMAccount adds the llm_account column to sessions. Strict, as
+// migrateSessionSDK is: sessionCols names it. Existing rows keep "".
+func migrateSessionLLMAccount(db *sql.DB) error {
+	_, err := db.Exec(`ALTER TABLE sessions ADD COLUMN llm_account TEXT DEFAULT ''`)
+	if err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return fmt.Errorf("migrate sessions.llm_account: %w", err)
+	}
+	return nil
+}
+
+// SetRunnerSessionAccount records the pinned LLM account and model a Claude
+// session starts on next. Takes effect at the next start or restart.
+func (s *SQLite) SetRunnerSessionAccount(id, account, model string, now int64) error {
+	return s.updateSession(`UPDATE sessions SET llm_account=?, model=?, updated_at=? WHERE id=?`,
+		account, model, now, id)
+}
+
 // SetRunnerSessionSDK records the SDK and model a session starts on next.
 // Like SetRunnerSessionModel it takes effect at the next start or restart.
+// Switching to a non-Claude SDK clears any pinned llm_account.
 func (s *SQLite) SetRunnerSessionSDK(id, sdk, model string, now int64) error {
+	norm := NormalizeSDK(sdk)
+	if norm != SDKClaude {
+		return s.updateSession(`UPDATE sessions SET sdk=?, model=?, llm_account='', updated_at=? WHERE id=?`,
+			norm, model, now, id)
+	}
 	return s.updateSession(`UPDATE sessions SET sdk=?, model=?, updated_at=? WHERE id=?`,
-		NormalizeSDK(sdk), model, now, id)
+		norm, model, now, id)
 }
 
 // SwitchConversationSDK moves session id onto a new conversation with sdk
 // (keeping its current model unless model is non-empty) and records the
-// conversation it left in left_conversations in the same write.
+// conversation it left in left_conversations in the same write. Switching to
+// a non-Claude SDK clears any pinned llm_account.
 func (s *SQLite) SwitchConversationSDK(id string, left LeftConversation, conversation, sdk, model string, now int64) error {
 	sess, err := s.RunnerSession(id)
 	if err != nil {
@@ -72,9 +96,14 @@ func (s *SQLite) SwitchConversationSDK(id string, left LeftConversation, convers
 	if model == "" {
 		model = sess.Model
 	}
+	norm := NormalizeSDK(sdk)
+	llmAccount := sess.LLMAccount
+	if norm != SDKClaude {
+		llmAccount = ""
+	}
 	if err := s.updateSession(
-		`UPDATE sessions SET conversation=?, fresh_next=0, left_conversations=?, sdk=?, model=?, updated_at=? WHERE id=?`,
-		conversation, leftColumn(list), NormalizeSDK(sdk), model, now, id,
+		`UPDATE sessions SET conversation=?, fresh_next=0, left_conversations=?, sdk=?, model=?, llm_account=?, updated_at=? WHERE id=?`,
+		conversation, leftColumn(list), norm, model, llmAccount, now, id,
 	); err != nil {
 		return fmt.Errorf("switch session sdk conversation: %w", err)
 	}

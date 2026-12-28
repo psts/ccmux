@@ -458,3 +458,52 @@ func TestKindLookups(t *testing.T) {
 		t.Fatal("KindOf on broken store returned no error")
 	}
 }
+
+func TestManualOnlyRoundTripAndAccountByName(t *testing.T) {
+	s := New(fakeStore{})
+	accs := []Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-secret", ManualOnly: true},
+		{Name: "sub", Kind: "claude", BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-oat01-a"},
+	}
+	if msg := s.Reject(&accs, nil); msg != "" {
+		t.Fatalf("reject: %s", msg)
+	}
+	if err := s.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	red, _, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(red) != 2 || !red[0].ManualOnly || red[1].ManualOnly {
+		t.Fatalf("Snapshot ManualOnly mismatch: %+v", red)
+	}
+
+	// Resubmit redacted list (empty key) preserves both ManualOnly and APIKey.
+	resub := []Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", ManualOnly: true},
+		{Name: "sub", Kind: "claude", BaseURL: "https://api.anthropic.com"},
+	}
+	if err := s.Apply(&resub, nil); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.Accounts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored[0].ManualOnly || stored[0].APIKey != "sk-or-secret" {
+		t.Fatalf("after Apply resubmit: %+v", stored[0])
+	}
+
+	got, ok, err := s.AccountByName("openrouter")
+	if err != nil || !ok || got.Kind != "openai" || !got.ManualOnly || !got.APIKeySet {
+		t.Fatalf("AccountByName(openrouter) = %+v, %v, %v", got, ok, err)
+	}
+	if _, ok, err := s.AccountByName("missing"); err != nil || ok {
+		t.Fatalf("AccountByName(missing) = ok=%v err=%v", ok, err)
+	}
+	if _, _, err := New(brokenStore{}).AccountByName("openrouter"); err == nil {
+		t.Fatal("AccountByName on broken store returned no error")
+	}
+}

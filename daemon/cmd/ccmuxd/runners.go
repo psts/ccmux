@@ -18,6 +18,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/jobs"
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/peers"
 	"ccmux.dev/ccmuxd/internal/runner"
@@ -33,7 +34,8 @@ type runnerWiring struct {
 	agents *agent.Store
 	api    *api.Server
 	mgr    *manager.Manager
-	peers  *peers.Service // nil when the bus is off
+	peers  *peers.Service    // nil when the bus is off
+	llm    *llmproxy.Service // nil when the LLM proxy is off
 	// prefix names the systemd unit template (-runner-unit-prefix): a scratch
 	// daemon passes its own, so it never rewrites the one the live daemon's
 	// sessions run under.
@@ -148,8 +150,9 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	sb.serve(w.api, paths, jobPaths)
 	team = newThreads(w, sup, jobMgr, jobsOff)
 	w.api.SetThreads(team)
-	sup.Changed = sessionChanged(w.mgr, w.peers, team)
+	sup.Changed = sessionChanged(w.mgr, w.peers, team, w.llm)
 	sup.CleanStarted = cleanStartStandsHelpersDown(team)
+	syncRunnerLLMRoutes(w.st, w.llm)
 	// Only now: what Recover does reaches the sessions through the
 	// supervisor, which has to tell the panes and the bus of it (Changed).
 	team.Recover()
@@ -281,6 +284,52 @@ func runnerConfig(w runnerWiring, claude, agy, opencode string) runner.Config {
 		// A role agent's session starts on what its base says, read at
 		// every start (api/agentsessions.go).
 		Agent: w.api.AgentStart,
+		// Redacted account metadata for Claude third-party compat env vars.
+		AccountInfo: llmAccountInfo(w.llm),
+	}
+}
+
+func llmAccountInfo(llm *llmproxy.Service) func(string) (string, bool, bool) {
+	if llm == nil {
+		return nil
+	}
+	return func(name string) (string, bool, bool) {
+		acct, ok, err := llm.AccountByName(name)
+		if err != nil || !ok {
+			return "", false, false
+		}
+		return acct.Kind, acct.ManualOnly, true
+	}
+}
+
+func syncSessionLLMRoute(llm *llmproxy.Service, sess store.RunnerSession) {
+	if llm == nil || sess.PaneID == "" {
+		return
+	}
+	if sess.Wanted == store.SessionDone {
+		if err := llm.SetPaneRoute(sess.PaneID, ""); err != nil {
+			log.Printf("llm: session %s: pane route not cleared: %v", sess.ID, err)
+		}
+		return
+	}
+	if sess.SDKName() == store.SDKClaude && sess.LLMAccount != "" {
+		if err := llm.SetPaneRoute(sess.PaneID, sess.LLMAccount); err != nil {
+			log.Printf("llm: session %s: pane route %q not synced: %v", sess.ID, sess.LLMAccount, err)
+		}
+	}
+}
+
+func syncRunnerLLMRoutes(st *store.SQLite, llm *llmproxy.Service) {
+	if st == nil || llm == nil {
+		return
+	}
+	rows, err := st.RunnerSessions()
+	if err != nil {
+		log.Printf("llm: runner sessions not read for route sync: %v", err)
+		return
+	}
+	for _, sess := range rows {
+		syncSessionLLMRoute(llm, sess)
 	}
 }
 
@@ -361,9 +410,10 @@ func expireSideHelpers(ctx context.Context, team *threads.Service, planners func
 //
 // A thread hears of a member that ended, off the supervisor's lock (it ends
 // other sessions in turn): a lead takes its helpers with it.
-func sessionChanged(mgr *manager.Manager, bus *peers.Service, team *threads.Service) func(store.RunnerSession) {
+func sessionChanged(mgr *manager.Manager, bus *peers.Service, team *threads.Service, llm *llmproxy.Service) func(store.RunnerSession) {
 	return func(sess store.RunnerSession) {
 		mgr.SyncRunnerPane(sess)
+		syncSessionLLMRoute(llm, sess)
 		mgr.SessionsChanged(sess.WorkspaceID)
 		if sess.WorkspaceID != "" {
 			mgr.NotifyDevhost()

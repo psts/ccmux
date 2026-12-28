@@ -49,6 +49,9 @@ type Spec struct {
 	// SDK names which runner backend this spec starts ("claude" when empty,
 	// or "antigravity"). Used to detect cross-SDK restarts.
 	SDK string `json:"sdk,omitempty"`
+	// LLMAccount names the pinned LLM account for a Claude session ("" when
+	// following automatic routing).
+	LLMAccount string `json:"llmAccount,omitempty"`
 	// Srt wraps a walled session through srtwrap; SrtSpec is written
 	// atomically to Srt.SpecFile. Nil for a session that runs open.
 	Srt     *SrtExec       `json:"srt,omitempty"`
@@ -247,6 +250,10 @@ type Config struct {
 	OpenCode string
 	// OpenCodeRunsNow is the OpenCodeRunsMark a new OpenCode session would get.
 	OpenCodeRunsNow func() string
+	// AccountInfo resolves a pinned LLM account's kind and manualOnly flag
+	// without exposing its secret key, so buildClaudeSpec can inject third-party
+	// compatibility env vars. Nil leaves third-party compat env off.
+	AccountInfo func(name string) (kind string, manualOnly bool, ok bool)
 }
 
 // AgyRunsMark names what an Antigravity start runs: the resolved agy binary
@@ -325,7 +332,10 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	if err != nil {
 		return Spec{}, fmt.Errorf("session runner: %w", err)
 	}
-	sp := Spec{Node: node, Script: script, Dir: sess.Cwd, Env: c.env(sess), Runs: RunsMark(c.Claude, script, c.RunnerCode), SDK: store.SDKClaude}
+	sp := Spec{
+		Node: node, Script: script, Dir: sess.Cwd, Env: c.claudeCompatEnv(sess, c.env(sess)),
+		Runs: RunsMark(c.Claude, script, c.RunnerCode), SDK: store.SDKClaude, LLMAccount: sess.LLMAccount,
+	}
 	if sess.Kind == store.SessionAgent {
 		return c.agentSpec(sp, sess, paths)
 	}
@@ -338,6 +348,41 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 		return Spec{}, err
 	}
 	return sp, nil
+}
+
+// isThirdPartyAccount reports whether a pinned LLM account points at a
+// non-Anthropic-first-party upstream (openai-kind gateways like OpenRouter or
+// manual-only non-claude upstreams like Z.ai / DeepSeek).
+func (c Config) isThirdPartyAccount(name string) bool {
+	if name == "" || c.AccountInfo == nil {
+		return false
+	}
+	kind, manualOnly, ok := c.AccountInfo(name)
+	if !ok {
+		return false
+	}
+	return kind == "openai" || (manualOnly && kind != "claude")
+}
+
+// claudeCompatEnv adds Claude Code compatibility env vars when a Claude session
+// is pinned to a third-party account: experimental Anthropic beta headers are
+// disabled, and when an explicit model is set, every default/subagent model
+// slot is pinned to it so background calls never hit hardcoded claude-haiku-*.
+func (c Config) claudeCompatEnv(sess store.RunnerSession, env []string) []string {
+	if !c.isThirdPartyAccount(sess.LLMAccount) {
+		return env
+	}
+	extra := map[string]string{
+		"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS": "1",
+	}
+	if sess.Model != "" {
+		extra["ANTHROPIC_MODEL"] = sess.Model
+		extra["ANTHROPIC_DEFAULT_OPUS_MODEL"] = sess.Model
+		extra["ANTHROPIC_DEFAULT_SONNET_MODEL"] = sess.Model
+		extra["ANTHROPIC_DEFAULT_HAIKU_MODEL"] = sess.Model
+		extra["CLAUDE_CODE_SUBAGENT_MODEL"] = sess.Model
+	}
+	return withEnv(env, extra)
 }
 
 func (c Config) buildAgySpec(sess store.RunnerSession, paths Paths) (Spec, error) {

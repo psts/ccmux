@@ -274,3 +274,151 @@ func TestRestartRotatesConversationOnSDKSwitch(t *testing.T) {
 }
 
 var errBoom = store.ErrNoSession
+
+func TestBuildSpecClaudeThirdPartyCompatEnv(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	accounts := map[string]struct {
+		kind       string
+		manualOnly bool
+	}{
+		"openrouter": {kind: "openai", manualOnly: true},
+		"zai":        {kind: "anthropic", manualOnly: true},
+		"backup-sub": {kind: "claude", manualOnly: true},
+		"org-key":    {kind: "anthropic", manualOnly: false},
+	}
+	cfg := Config{
+		Sidecar: func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
+		Env:     func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
+		AccountInfo: func(name string) (string, bool, bool) {
+			a, ok := accounts[name]
+			return a.kind, a.manualOnly, ok
+		},
+	}
+
+	// OpenRouter with explicit model sets betas flag + all model/subagent env vars.
+	spOR, err := cfg.BuildSpec(store.RunnerSession{
+		ID: "s-or", Cwd: t.TempDir(), LLMAccount: "openrouter", Model: "deepseek/deepseek-chat",
+	}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if spOR.LLMAccount != "openrouter" {
+		t.Fatalf("spOR.LLMAccount = %q, want openrouter", spOR.LLMAccount)
+	}
+	for _, want := range []string{
+		"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1",
+		"ANTHROPIC_MODEL=deepseek/deepseek-chat",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL=deepseek/deepseek-chat",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL=deepseek/deepseek-chat",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek/deepseek-chat",
+		"CLAUDE_CODE_SUBAGENT_MODEL=deepseek/deepseek-chat",
+	} {
+		if !slices.Contains(spOR.Env, want) {
+			t.Errorf("openrouter spec missing %q in %v", want, spOR.Env)
+		}
+	}
+
+	// Z.ai with empty model sets betas flag, leaves ANTHROPIC_DEFAULT_* unset so provider maps tiers.
+	spZai, err := cfg.BuildSpec(store.RunnerSession{
+		ID: "s-zai", Cwd: t.TempDir(), LLMAccount: "zai", Model: "",
+	}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(spZai.Env, "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1") {
+		t.Errorf("zai spec missing CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1: %v", spZai.Env)
+	}
+	for _, kv := range spZai.Env {
+		if strings.HasPrefix(kv, "ANTHROPIC_MODEL=") ||
+			strings.HasPrefix(kv, "ANTHROPIC_DEFAULT_") ||
+			strings.HasPrefix(kv, "CLAUDE_CODE_SUBAGENT_MODEL=") {
+			t.Errorf("zai spec with empty model should not set %q", kv)
+		}
+	}
+
+	// First-party Claude subscription (even manualOnly) and non-manual anthropic get no third-party compat env.
+	for _, acct := range []string{"backup-sub", "org-key", ""} {
+		sp, err := cfg.BuildSpec(store.RunnerSession{
+			ID: "s-1p", Cwd: t.TempDir(), LLMAccount: acct, Model: "sonnet",
+		}, paths)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, kv := range sp.Env {
+			if strings.HasPrefix(kv, "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=") ||
+				strings.HasPrefix(kv, "ANTHROPIC_DEFAULT_") ||
+				strings.HasPrefix(kv, "CLAUDE_CODE_SUBAGENT_MODEL=") {
+				t.Errorf("account %q should not receive third-party compat env %q", acct, kv)
+			}
+		}
+	}
+}
+
+func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	units := newUnits()
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	cfg := Config{
+		Sidecar:    func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
+		AgySidecar: func() (string, string, error) { return "/bin/agy.mjs", "/usr/bin/node", nil },
+		Agy:        "/usr/bin/agy",
+		AccountInfo: func(name string) (string, bool, bool) {
+			if name == "openrouter" {
+				return "openai", true, true
+			}
+			return "", false, false
+		},
+	}
+	sup := New(st, units, paths, cfg)
+	sup.soon = func(string) {}
+
+	if err := sup.SetAccount("missing", "openrouter", "deepseek/deepseek-chat"); err != store.ErrNoSession {
+		t.Fatalf("SetAccount(missing) = %v, want ErrNoSession", err)
+	}
+
+	sess, err := sup.Create(NewSession{Cwd: t.TempDir(), LLMAccount: "openrouter", Model: "deepseek/deepseek-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := ReadSpec(paths.SpecFile(sess.ID))
+	if sp.LLMAccount != "openrouter" || !slices.Contains(sp.Env, "ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek/deepseek-chat") {
+		t.Fatalf("initial spec missing openrouter compat env: %+v", sp)
+	}
+
+	// SetAccount updates row and takes effect on next restart.
+	if err := sup.SetAccount(sess.ID, "", "opus"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Restart(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	sp2, _ := ReadSpec(paths.SpecFile(sess.ID))
+	if sp2.LLMAccount != "" || slices.Contains(sp2.Env, "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1") {
+		t.Fatalf("after clearing account + restart, spec still had third-party env: %+v", sp2)
+	}
+
+	// Re-pin account, then switch SDK away from Claude -> clears LLMAccount.
+	if err := sup.SetAccount(sess.ID, "openrouter", "qwen/qwen3-coder"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.SetSDK(sess.ID, store.SDKAntigravity, "gemini-4-neon"); err != nil {
+		t.Fatal(err)
+	}
+	row, _ := st.RunnerSession(sess.ID)
+	if row.LLMAccount != "" {
+		t.Fatalf("SetSDK(antigravity) left LLMAccount=%q, want empty", row.LLMAccount)
+	}
+
+	// Done session refuses SetAccount.
+	if err := sup.SetWanted(sess.ID, store.SessionDone); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.SetAccount(sess.ID, "openrouter", ""); err != ErrSessionDone {
+		t.Fatalf("SetAccount(done) = %v, want ErrSessionDone", err)
+	}
+}

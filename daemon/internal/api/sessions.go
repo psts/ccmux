@@ -40,6 +40,7 @@ type runnerSupervisor interface {
 	SandboxApplied(sessionID string) (mode, sig string, haveSpec bool, err error)
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
+	SetAccount(sessionID, account, model string) error
 	SetSDK(sessionID, sdk, model string) error
 	SetAdvisor(sessionID, advisor string) error
 	SetEffort(sessionID, effort string) error
@@ -138,6 +139,7 @@ func (s *Server) sessionRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/sessions/{id}/prompt", s.promptRunnerSession)
 	mux.HandleFunc("POST /v1/sessions/{id}/wanted", s.setRunnerWanted)
 	mux.HandleFunc("POST /v1/sessions/{id}/model", s.setRunnerModel)
+	mux.HandleFunc("POST /v1/sessions/{id}/account", s.setRunnerAccount)
 	mux.HandleFunc("POST /v1/sessions/{id}/sdk", s.setRunnerSDK)
 	mux.HandleFunc("POST /v1/sessions/{id}/advisor", s.setRunnerAdvisor)
 	mux.HandleFunc("POST /v1/sessions/{id}/effort", s.setRunnerEffort)
@@ -215,12 +217,16 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 	if !s.runnersReady(w) {
 		return
 	}
-	var in struct{ Cwd, Name, Model, WorkspaceID, Kind, Title, Advisor, SDK string }
-	if !decodeJSON(w, r, &in) || !s.sdkTaken(w, in.SDK) {
+	var in struct {
+		Cwd, Name, Model, WorkspaceID, Kind, Title, Advisor, SDK string
+		LLMAccount                                               string `json:"llmAccount"`
+	}
+	if !decodeJSON(w, r, &in) || !s.sdkAndAccountTaken(w, in.SDK, strings.TrimSpace(in.LLMAccount)) {
 		return
 	}
+	in.LLMAccount = strings.TrimSpace(in.LLMAccount)
 	if in.Kind == store.SessionCoworker {
-		s.createCoworkerSession(w, in.Cwd, in.Name, in.Model, in.WorkspaceID, in.Title, in.Advisor, in.SDK)
+		s.createCoworkerSession(w, in.Cwd, in.Name, in.Model, in.WorkspaceID, in.Title, in.Advisor, in.SDK, in.LLMAccount)
 		return
 	}
 	if msg := newSessionProblem(in.Cwd, in.Kind, in.Advisor); msg != "" {
@@ -236,14 +242,17 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 	if in.Kind == store.SessionLead && s.answerLead(w, wsID) {
 		return
 	}
-	s.finishCreateSession(w, runner.NewSession{Cwd: cwd, Name: in.Name, Model: in.Model, WorkspaceID: wsID, Kind: in.Kind, Title: sessionTitle(in.Title), Advisor: in.Advisor, SDK: in.SDK})
+	s.finishCreateSession(w, runner.NewSession{
+		Cwd: cwd, Name: in.Name, Model: in.Model, WorkspaceID: wsID, Kind: in.Kind,
+		Title: sessionTitle(in.Title), Advisor: in.Advisor, SDK: in.SDK, LLMAccount: in.LLMAccount,
+	})
 }
 
 // createCoworkerSession handles POST /v1/sessions with kind "coworker": it
 // requires a valid repo workspace (refusing agent workspaces), forces cwd to
 // the repo's main folder with no thread or read-only fence, assigns a unique
 // stable bus name (<repo>-<slug>), and indexes the session for side helpers.
-func (s *Server) createCoworkerSession(w http.ResponseWriter, cwd, name, modelName, wsID, title, advisor, sdk string) {
+func (s *Server) createCoworkerSession(w http.ResponseWriter, cwd, name, modelName, wsID, title, advisor, sdk, llmAccount string) {
 	if !advisorTaken(w, advisor) {
 		return
 	}
@@ -261,7 +270,7 @@ func (s *Server) createCoworkerSession(w http.ResponseWriter, cwd, name, modelNa
 	busName := threads.CoworkerBusName(ws.RepoPath, name, sdk, s.busNameTaken)
 	req := runner.NewSession{
 		Cwd: ws.RepoPath, Name: busName, Model: modelName, WorkspaceID: ws.ID,
-		Kind: store.SessionCoworker, Title: sessionTitle(title), Advisor: advisor, SDK: sdk,
+		Kind: store.SessionCoworker, Title: sessionTitle(title), Advisor: advisor, SDK: sdk, LLMAccount: llmAccount,
 	}
 	s.finishCreateSession(w, req)
 }
@@ -331,6 +340,11 @@ func (s *Server) finishCreateSession(w http.ResponseWriter, req runner.NewSessio
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+	if req.LLMAccount != "" {
+		if err := s.syncSessionPaneRoute(sess.PaneID, req.LLMAccount); err != nil {
+			log.Printf("sessions: %s: pane llm route %q not synced: %v", sess.ID, req.LLMAccount, err)
+		}
 	}
 	if s.threads != nil && sess.ThreadID == 0 && (sess.Kind == store.SessionLead || sess.Kind == store.SessionCoworker) {
 		s.threads.NoteMain(sess)

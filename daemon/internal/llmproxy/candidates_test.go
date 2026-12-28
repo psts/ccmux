@@ -99,15 +99,15 @@ func TestDanglingOrderEntryIsSkipped(t *testing.T) {
 }
 
 // A pane's own override is always tried first, with the harness order behind
-// it as failover.
+// it as failover (for non-manual, non-openai accounts).
 func TestPaneOverrideHeadsTheOrder(t *testing.T) {
 	s := configured(t, fourAccounts(), "")
 	harnessAt(s, "p1", []string{"anthropic", "openai", "claude"}, nil)
-	if err := s.SetPaneRoute("p1", "local"); err != nil {
+	if err := s.SetPaneRoute("p1", "sub"); err != nil {
 		t.Fatal(err)
 	}
 	got := poolNames(t, s, "p1")
-	want := []string{"local", "keyed", "sub"}
+	want := []string{"sub", "keyed", "local"}
 	if strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("order = %v, want %v", got, want)
 	}
@@ -855,5 +855,65 @@ func TestKeyedUnauthorizedStillFailsOver(t *testing.T) {
 	}
 	if nextHits != 1 {
 		t.Fatalf("second account hits = %d, want the replay to land", nextHits)
+	}
+}
+
+func TestManualOnlySkippedInAutomaticPools(t *testing.T) {
+	accs := []Account{
+		{Name: "sub", Kind: "claude", BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-oat01-a"},
+		{Name: "keyed", Kind: "anthropic", BaseURL: "https://api.anthropic.com", APIKey: "sk-1"},
+		{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "zai-key", ManualOnly: true},
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "or-key", ManualOnly: true},
+	}
+	s := configured(t, accs, "keyed")
+
+	// Tier 2 (harness pool): ManualOnly accounts never enter automatic failover.
+	harnessAt(s, "p-claude", []string{"anthropic", "openai", "claude"}, nil)
+	if got := poolNames(t, s, "p-claude"); strings.Join(got, ",") != "sub,keyed" {
+		t.Fatalf("harness pool = %v, want [sub keyed] (skipping manual-only accounts)", got)
+	}
+
+	// Tier 3 (defaultPool): ManualOnly accounts of the same kind are skipped as failover siblings.
+	if got := poolNames(t, s, "p-shell"); strings.Join(got, ",") != "keyed" {
+		t.Fatalf("defaultPool = %v, want [keyed] (skipping manual-only zai)", got)
+	}
+
+	// Explicit global route to a ManualOnly account is still allowed, without pulling others into failover.
+	sGlobal := configured(t, accs, "zai")
+	if got := poolNames(t, sGlobal, "p-shell"); strings.Join(got, ",") != "zai" {
+		t.Fatalf("explicit global manualOnly = %v, want [zai]", got)
+	}
+}
+
+func TestPaneOverridePinsManualOnlyAndOpenAI(t *testing.T) {
+	accs := []Account{
+		{Name: "sub", Kind: "claude", BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-oat01-a"},
+		{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "zai-key", ManualOnly: true},
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "or-key", ManualOnly: true},
+		{Name: "local", Kind: "openai", BaseURL: "http://localhost:11434", APIKey: "k"},
+	}
+	s := configured(t, accs, "")
+	harnessAt(s, "p-zai", []string{"anthropic", "openai", "claude"}, nil)
+	harnessAt(s, "p-or", []string{"anthropic", "openai", "claude"}, nil)
+	harnessAt(s, "p-local", []string{"anthropic", "openai", "claude"}, nil)
+
+	for pane, acct := range map[string]string{
+		"p-zai":   "zai",
+		"p-or":    "openrouter",
+		"p-local": "local",
+	} {
+		if err := s.SetPaneRoute(pane, acct); err != nil {
+			t.Fatalf("SetPaneRoute(%s, %s): %v", pane, acct, err)
+		}
+		if got := poolNames(t, s, pane); len(got) != 1 || got[0] != acct {
+			t.Fatalf("pane %s pinned to %s: got pool %v, want [%s] alone with no failover", pane, acct, got, acct)
+		}
+	}
+
+	// PoolAllKeyed returns true for a pane pinned to a keyed ManualOnly openai account
+	// even when the default route is synthetic pass-through.
+	ok, err := s.PoolAllKeyed("p-or", []string{"anthropic", "openai", "claude"}, nil, true)
+	if err != nil || !ok {
+		t.Fatalf("PoolAllKeyed(p-or) = %v, %v; want true, nil", ok, err)
 	}
 }

@@ -111,7 +111,7 @@ func (f *coworkerSup) Create(n runner.NewSession) (store.RunnerSession, error) {
 	}
 	sess := store.RunnerSession{
 		ID: id, Name: n.Name, Cwd: n.Cwd, Wanted: store.SessionRunning, WorkspaceID: n.WorkspaceID,
-		PaneID: "pane-" + id, Kind: n.Kind, Title: n.Title, ThreadID: n.ThreadID, ReadOnly: n.ReadOnly, SDK: n.SDK,
+		PaneID: "pane-" + id, Kind: n.Kind, Title: n.Title, ThreadID: n.ThreadID, ReadOnly: n.ReadOnly, SDK: n.SDK, LLMAccount: n.LLMAccount,
 		CreatedAt: int64(len(f.rows.sessions) + 1),
 	}
 	f.rows.sessions[sess.ID] = &sess

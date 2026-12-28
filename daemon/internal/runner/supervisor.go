@@ -21,6 +21,7 @@ type Store interface {
 	SetRunnerSessionWanted(id, wanted string, now int64) error
 	ParkRunnerSession(id string, now int64) error
 	SetRunnerSessionModel(id, model string, now int64) error
+	SetRunnerSessionAccount(id, account, model string, now int64) error
 	SetRunnerSessionSDK(id, sdk, model string, now int64) error
 	SwitchConversationSDK(id string, left store.LeftConversation, conversation, sdk, model string, now int64) error
 	SetRunnerSessionAdvisor(id, advisor string, now int64) error
@@ -195,6 +196,8 @@ type NewSession struct {
 	Advisor string
 	// SDK is the runner backend ("claude" when empty, or "antigravity").
 	SDK string
+	// LLMAccount pins a Claude session to a named account from Settings > Accounts.
+	LLMAccount string
 }
 
 // Create records a new session and starts it. Once the row exists the
@@ -206,7 +209,7 @@ func (s *Supervisor) Create(n NewSession) (store.RunnerSession, error) {
 	sess := store.RunnerSession{ID: uuid.NewString(), Name: n.Name, Cwd: n.Cwd, Model: n.Model, Wanted: store.SessionRunning, CreatedAt: now, UpdatedAt: now, WorkspaceID: n.WorkspaceID, Kind: n.Kind, Title: n.Title,
 		ThreadID: n.ThreadID, Role: n.Role, Repo: n.Repo, ReadOnly: n.ReadOnly,
 		Worktree: n.Worktree, Branch: n.Branch, Effort: n.Effort, PermissionMode: n.PermissionMode,
-		PaneID: n.PaneID, Conversation: n.Conversation, Advisor: n.Advisor, SDK: n.SDK}
+		PaneID: n.PaneID, Conversation: n.Conversation, Advisor: n.Advisor, SDK: n.SDK, LLMAccount: n.LLMAccount}
 	if n.WorkspaceID != "" && sess.PaneID == "" {
 		sess.PaneID = uuid.NewString()
 	}
@@ -387,6 +390,24 @@ func (s *Supervisor) SetSDK(sessionID, sdk, model string) error {
 		return ErrSessionDone
 	}
 	if err := s.st.SetRunnerSessionSDK(sessionID, sdk, model, s.millis()); err != nil {
+		return err
+	}
+	s.announce(sessionID)
+	return nil
+}
+
+// SetAccount sets the pinned LLM account and model a Claude session starts
+// on next. Like SetModel, it applies at the next start or restart.
+func (s *Supervisor) SetAccount(sessionID, account, model string) error {
+	defer s.lock(sessionID)()
+	sess, err := s.row(sessionID)
+	if err != nil {
+		return err
+	}
+	if sess.Wanted == store.SessionDone {
+		return ErrSessionDone
+	}
+	if err := s.st.SetRunnerSessionAccount(sessionID, account, model, s.millis()); err != nil {
 		return err
 	}
 	s.announce(sessionID)

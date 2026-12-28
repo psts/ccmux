@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/agent"
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/store"
 )
 
@@ -103,5 +104,142 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"opencode"}`)))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "OpenCode (opencode) is not installed on this host") {
 		t.Fatalf("unavailable opencode: got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+type accountRows struct {
+	sessions map[string]*store.RunnerSession
+}
+
+func (r *accountRows) RunnerSessions() ([]store.RunnerSession, error) {
+	out := make([]store.RunnerSession, 0, len(r.sessions))
+	for _, s := range r.sessions {
+		out = append(out, *s)
+	}
+	return out, nil
+}
+func (r *accountRows) RunnerSession(id string) (*store.RunnerSession, error) {
+	return r.sessions[id], nil
+}
+func (r *accountRows) UndeliveredPrompts(string) ([]store.InboxPrompt, error)  { return nil, nil }
+func (r *accountRows) OpenSessionCards(string) ([]store.SessionCard, error)    { return nil, nil }
+func (r *accountRows) SetSessionCardState(string, string, string, int64) error { return nil }
+func (r *accountRows) RunnerLead(string) (*store.RunnerSession, error)         { return nil, nil }
+func (r *accountRows) AgentSession(string) (*store.RunnerSession, error)       { return nil, nil }
+func (r *accountRows) SetRunnerSessionTitle(string, string, int64) error       { return nil }
+func (r *accountRows) SetRunnerSessionGoal(string, string, int64) error        { return nil }
+func (r *accountRows) RunnerPlanners() ([]store.RunnerSession, error)          { return nil, nil }
+func (r *accountRows) LastPlannerRun(string) (string, string, error)           { return "", "", nil }
+
+func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
+	repo := t.TempDir()
+	srv, fr, st := sessionsServer(t, repo)
+	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true})
+	llm := llmproxy.New(st)
+	accs := []llmproxy.Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-secret", ManualOnly: true},
+		{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "sk-zai-secret", ManualOnly: true},
+		{Name: "cx", Kind: "codex"},
+	}
+	if err := llm.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	srv.SetLLMProxy(llm)
+
+	rows := &accountRows{sessions: map[string]*store.RunnerSession{
+		"s-claude": {ID: "s-claude", Cwd: repo, PaneID: "pane-claude", WorkspaceID: "ws-app", SDK: store.SDKClaude, LLMAccount: "openrouter"},
+		"s-agy":    {ID: "s-agy", Cwd: repo, PaneID: "pane-agy", WorkspaceID: "ws-app", SDK: store.SDKAntigravity},
+		"s-agent":  {ID: "s-agent", Cwd: repo, PaneID: "pane-agent", WorkspaceID: "ws-app", Kind: store.SessionAgent, SDK: store.SDKClaude},
+	}}
+	srv.SetRunners(fr, rows)
+
+	// 1. POST /v1/sessions with llmAccount on non-Claude SDK -> 400.
+	w := callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","sdk":"antigravity","llmAccount":"openrouter"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("non-Claude with llmAccount: got %d %s, want 400", w.Code, w.Body.String())
+	}
+
+	// 2. POST /v1/sessions with unknown llmAccount -> 400.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","llmAccount":"does-not-exist"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown llmAccount: got %d %s, want 400", w.Code, w.Body.String())
+	}
+
+	// 3. POST /v1/sessions with codex account on Claude -> 400.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","llmAccount":"cx"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("codex llmAccount on Claude: got %d %s, want 400", w.Code, w.Body.String())
+	}
+
+	// 4. POST /v1/sessions (coworker) with valid llmAccount -> 201, sets pane route, never leaks API key.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker","llmAccount":"openrouter","model":"deepseek/deepseek-chat"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create coworker with llmAccount: got %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), "sk-or-secret") {
+		t.Fatal("session create response leaked API key")
+	}
+	var created struct {
+		LLMAccount string `json:"llmAccount"`
+		PaneID     string `json:"paneId"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.LLMAccount != "openrouter" {
+		t.Fatalf("created view = %s, want llmAccount=openrouter", w.Body.String())
+	}
+	routes, _ := llm.PaneRoutes()
+	if routes[created.PaneID] != "openrouter" {
+		t.Fatalf("pane route after create = %q, want openrouter", routes[created.PaneID])
+	}
+
+	// 5. GET /v1/sessions includes llmAccount in the session view.
+	w = callSessions(t, srv, http.MethodGet, "/v1/sessions", "")
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"llmAccount":"openrouter"`) {
+		t.Fatalf("GET /v1/sessions missing llmAccount: %d %s", w.Code, w.Body.String())
+	}
+
+	// 6. POST /v1/sessions/{id}/account validations: role agent -> 409, non-Claude with non-empty -> 400, unknown account -> 400, missing session -> 404.
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-agent/account", `{"account":"zai"}`); w.Code != http.StatusConflict {
+		t.Fatalf("role agent /account: got %d %s, want 409", w.Code, w.Body.String())
+	}
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-agy/account", `{"account":"zai"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("non-Claude non-empty /account: got %d %s, want 400", w.Code, w.Body.String())
+	}
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-claude/account", `{"account":"ghost"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown account /account: got %d %s, want 400", w.Code, w.Body.String())
+	}
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/missing/account", `{"account":"zai"}`); w.Code != http.StatusNotFound {
+		t.Fatalf("missing session /account: got %d %s, want 404", w.Code, w.Body.String())
+	}
+
+	// 7. POST /v1/sessions/s-claude/account pins account + model, updates pane route, returns restart hint.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions/s-claude/account", `{"account":"zai","model":"glm-4.7"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /account zai: got %d %s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"restart":"/v1/sessions/s-claude/restart"`) || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+		t.Fatalf("unexpected /account response: %s", w.Body.String())
+	}
+	if len(fr.accounts) != 1 || fr.accounts[0] != "zai:glm-4.7" {
+		t.Fatalf("expected SetAccount(zai:glm-4.7), got %v", fr.accounts)
+	}
+	routes, _ = llm.PaneRoutes()
+	if routes["pane-claude"] != "zai" {
+		t.Fatalf("pane-claude route = %q, want zai", routes["pane-claude"])
+	}
+
+	// 8. POST /v1/sessions/s-claude/sdk switching away from Claude clears pane LLM route.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions/s-claude/sdk", `{"sdk":"antigravity","model":"gemini-4-neon"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /sdk antigravity: got %d %s", w.Code, w.Body.String())
+	}
+	routes, _ = llm.PaneRoutes()
+	if _, ok := routes["pane-claude"]; ok {
+		t.Fatalf("switching away from Claude should clear pane-claude route, got %v", routes)
+	}
+
+	// 9. Clearing account (account: "") on non-Claude session is accepted.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions/s-agy/account", `{"account":""}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("clearing /account on non-Claude: got %d %s, want 200", w.Code, w.Body.String())
 	}
 }

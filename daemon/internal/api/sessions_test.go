@@ -30,6 +30,7 @@ type fakeRunners struct {
 	replies        []runner.CardReply
 	wanted         []string
 	models         []string
+	accounts       []string
 	advisors       []string
 	efforts        []string
 	restarts       int
@@ -41,7 +42,7 @@ type fakeRunners struct {
 
 func (f *fakeRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
 	f.created = append(f.created, n)
-	return store.RunnerSession{ID: "s1", Cwd: n.Cwd, Wanted: store.SessionRunning, WorkspaceID: n.WorkspaceID, PaneID: "pane-of-s1"}, nil
+	return store.RunnerSession{ID: "s1", Cwd: n.Cwd, Model: n.Model, Wanted: store.SessionRunning, WorkspaceID: n.WorkspaceID, PaneID: "pane-of-s1", SDK: n.SDK, LLMAccount: n.LLMAccount}, nil
 }
 
 func (f *fakeRunners) MediaDir(string) string       { return f.mediaDir }
@@ -215,6 +216,14 @@ func (f *fakeRunners) SetModel(id, model string) error {
 		return runner.ErrSessionDone
 	}
 	f.models = append(f.models, model)
+	return nil
+}
+
+func (f *fakeRunners) SetAccount(id, account, model string) error {
+	if id == "ended" {
+		return runner.ErrSessionDone
+	}
+	f.accounts = append(f.accounts, account+":"+model)
 	return nil
 }
 

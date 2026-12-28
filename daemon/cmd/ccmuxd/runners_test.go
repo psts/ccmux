@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/peers"
@@ -70,7 +71,7 @@ func TestASessionsChangeMovesItsPaneAndItsPeer(t *testing.T) {
 	bus := peers.NewService(st, mgr, []byte("test-secret-test-secret-test-sec"))
 	bus.RunnerPane = runnerPaneForBus(mgr)
 	bus.RunnerInbox = func(string, string, string, string) error { return nil } // runners on: wireRunners and EnablePeers set both
-	changed := sessionChanged(mgr, bus, nil)
+	changed := sessionChanged(mgr, bus, nil, nil)
 	sub, events := mgr.SubscribeEvents()
 	defer mgr.UnsubscribeEvents(sub)
 
@@ -130,7 +131,7 @@ func TestARepoPlainNameReachesItsMainSessionThroughTheWiring(t *testing.T) {
 		return nil
 	}
 	prompts := func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), got...) }
-	changed := sessionChanged(mgr, bus, nil)
+	changed := sessionChanged(mgr, bus, nil, nil)
 	// A session outside ccmux in a sibling folder shares the repo's group.
 	web := bus.Register(peers.RegisterReq{PID: os.Getpid(), CWD: "/r/web", GitRoot: "/r/web"}).PeerID
 
@@ -243,5 +244,57 @@ func TestAScratchDaemonNeverTakesTheLiveSessionTemplate(t *testing.T) {
 		if got == "" && !strings.Contains(why, "-runner-unit-prefix") {
 			t.Errorf("case %d: refusal should name the flag: %q", i, why)
 		}
+	}
+}
+
+func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	llm := llmproxy.New(st)
+	accs := []llmproxy.Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-secret", ManualOnly: true},
+		{Name: "sub", Kind: "claude", BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-oat01-a"},
+	}
+	if err := llm.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	info := llmAccountInfo(llm)
+	if kind, manual, ok := info("openrouter"); !ok || kind != "openai" || !manual {
+		t.Fatalf("llmAccountInfo(openrouter) = %q, %v, %v", kind, manual, ok)
+	}
+	if _, _, ok := info("missing"); ok {
+		t.Fatal("llmAccountInfo(missing) should return false")
+	}
+
+	// Startup recovery syncs live Claude sessions with LLMAccount and ignores non-Claude/empty ones.
+	live := store.RunnerSession{ID: "s-live", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-live", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 1, UpdatedAt: 1}
+	done := store.RunnerSession{ID: "s-done", Cwd: "/tmp", Wanted: store.SessionDone, PaneID: "p-done", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 2, UpdatedAt: 2}
+	for _, r := range []store.RunnerSession{live, done} {
+		if err := st.AddRunnerSession(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	syncRunnerLLMRoutes(st, llm)
+	routes, err := llm.PaneRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if routes["p-live"] != "openrouter" {
+		t.Fatalf("startup sync missed live session: %v", routes)
+	}
+	if _, ok := routes["p-done"]; ok {
+		t.Fatalf("done session should not have a pane route: %v", routes)
+	}
+
+	// Ending a live session clears its pane route.
+	live.Wanted = store.SessionDone
+	syncSessionLLMRoute(llm, live)
+	routes, _ = llm.PaneRoutes()
+	if _, ok := routes["p-live"]; ok {
+		t.Fatalf("ending session should clear pane route: %v", routes)
 	}
 }

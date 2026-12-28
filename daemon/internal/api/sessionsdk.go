@@ -3,9 +3,12 @@ package api
 import (
 	"context"
 	"errors"
+	"log"
 	"net/http"
+	"strings"
 
 	"ccmux.dev/ccmuxd/internal/agent"
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/store"
 )
 
@@ -105,6 +108,7 @@ func (s *Server) setRunnerSDK(w http.ResponseWriter, r *http.Request) {
 		writeRunnerError(w, err)
 		return
 	}
+	s.clearPaneRouteForNonClaude(id, in.SDK, sess)
 	s.threadLeadChanged(id)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sdk":        store.NormalizeSDK(in.SDK),
@@ -113,4 +117,107 @@ func (s *Server) setRunnerSDK(w http.ResponseWriter, r *http.Request) {
 		"cleanStart": true,
 		"restart":    "/v1/sessions/" + id + "/restart",
 	})
+}
+
+func (s *Server) clearPaneRouteForNonClaude(id, sdk string, sess *store.RunnerSession) {
+	if sess == nil || store.NormalizeSDK(sdk) == store.SDKClaude {
+		return
+	}
+	if err := s.syncSessionPaneRoute(sess.PaneID, ""); err != nil {
+		log.Printf("sessions: %s: pane llm route not cleared on sdk switch: %v", id, err)
+	}
+}
+
+func (s *Server) sdkAndAccountTaken(w http.ResponseWriter, sdk, account string) bool {
+	return s.sdkTaken(w, sdk) && s.llmAccountTaken(w, sdk, account)
+}
+
+func (s *Server) llmAccountTaken(w http.ResponseWriter, sdk, account string) bool {
+	if account == "" {
+		return true
+	}
+	if store.NormalizeSDK(sdk) != store.SDKClaude {
+		writeError(w, http.StatusBadRequest, "llmAccount is only supported for Claude sessions")
+		return false
+	}
+	if s.llm == nil {
+		writeError(w, http.StatusBadRequest, "llm proxy is not available on this daemon")
+		return false
+	}
+	acct, ok, err := s.llm.AccountByName(account)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return false
+	}
+	if !ok {
+		writeError(w, http.StatusBadRequest, "unknown llmAccount: "+account)
+		return false
+	}
+	if !llmproxy.KindAllowed(nil, acct.Kind) {
+		writeError(w, http.StatusBadRequest, "llmAccount "+account+" has kind "+acct.Kind+", which cannot serve Claude sessions")
+		return false
+	}
+	return true
+}
+
+func (s *Server) syncSessionPaneRoute(paneID, account string) error {
+	if s.llm == nil || paneID == "" {
+		return nil
+	}
+	return s.llm.SetPaneRoute(paneID, account)
+}
+
+// setRunnerAccount: POST /v1/sessions/{id}/account with {account, model?}.
+// Pins a Claude session to a configured LLM account (or "" to clear the pin)
+// and records its model; takes effect on the next restart.
+func (s *Server) setRunnerAccount(w http.ResponseWriter, r *http.Request) {
+	if !s.runnersReady(w) {
+		return
+	}
+	var in struct{ Account, Model string }
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	in.Account = strings.TrimSpace(in.Account)
+	in.Model = strings.TrimSpace(in.Model)
+	id := r.PathValue("id")
+	sess, ok := s.accountTargetSession(w, id, in.Account)
+	if !ok {
+		return
+	}
+	if err := s.runners.SetAccount(id, in.Account, in.Model); err != nil {
+		writeRunnerError(w, err)
+		return
+	}
+	if err := s.syncSessionPaneRoute(sess.PaneID, in.Account); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.threadLeadChanged(id)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"account": in.Account,
+		"model":   in.Model,
+		"applies": "on the next restart",
+		"restart": "/v1/sessions/" + id + "/restart",
+	})
+}
+
+func (s *Server) accountTargetSession(w http.ResponseWriter, id, account string) (*store.RunnerSession, bool) {
+	sess, err := s.runnerRows.RunnerSession(id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "the session could not be read, so its account was not set; try again")
+		return nil, false
+	}
+	if sess == nil {
+		writeRunnerError(w, store.ErrNoSession)
+		return nil, false
+	}
+	if sess.Kind == store.SessionAgent {
+		writeError(w, http.StatusConflict, "an agent runs on the LLM account its base uses")
+		return nil, false
+	}
+	if !s.llmAccountTaken(w, sess.SDKName(), account) {
+		return nil, false
+	}
+	return sess, true
 }

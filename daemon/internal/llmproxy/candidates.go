@@ -197,7 +197,15 @@ func (s *Service) candidatesInWith(st routeState, paneID string, kinds, order []
 		}
 	}
 	if head := overrideFor(st.accounts, st.paneRoutes[paneID]); head != nil {
-		pool = headFirst(pool, *head)
+		if head.ManualOnly || head.Kind == "openai" {
+			// A session pinned to a manual-only or openai-compatible account
+			// (OpenRouter, Z.ai, Ollama, etc.) must never silently fail over
+			// onto Claude Max or another upstream that rejects its model IDs
+			// or spends unrelated quota.
+			pool = []Account{*head}
+		} else {
+			pool = headFirst(pool, *head)
+		}
 		passthrough = false // an override always names a configured account
 	}
 	// When the pass-through is the answer it is the WHOLE pool (defaultPool
@@ -215,6 +223,9 @@ func harnessPoolOf(kinds, order []string, known bool, accs []Account) []Account 
 	}
 	allowed := make([]Account, 0, len(accs))
 	for _, a := range accs {
+		if a.ManualOnly {
+			continue
+		}
 		if KindAllowed(kinds, a.Kind) {
 			allowed = append(allowed, a)
 		}
@@ -250,7 +261,13 @@ func (s *Service) defaultPool(st routeState, paneID string) ([]Account, bool, er
 		return nil, false, fmt.Errorf("llm route %q names no account", route)
 	}
 	pool := []Account{*preferred}
+	if preferred.ManualOnly {
+		return pool, false, nil
+	}
 	for _, a := range st.accounts {
+		if a.ManualOnly {
+			continue
+		}
 		if a.Kind == preferred.Kind && a.Name != preferred.Name {
 			pool = append(pool, a)
 		}
