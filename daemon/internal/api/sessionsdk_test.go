@@ -140,6 +140,7 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-secret", ManualOnly: true},
 		{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "sk-zai-secret", ManualOnly: true},
 		{Name: "cx", Kind: "codex"},
+		{Name: "mer", Kind: "meridian", APIKey: "sk-ant-oat01-mer"},
 	}
 	if err := llm.Apply(&accs, nil); err != nil {
 		t.Fatal(err)
@@ -165,10 +166,12 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 		t.Fatalf("unknown llmAccount: got %d %s, want 400", w.Code, w.Body.String())
 	}
 
-	// 3. POST /v1/sessions with codex account on Claude -> 400.
-	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","llmAccount":"cx"}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("codex llmAccount on Claude: got %d %s, want 400", w.Code, w.Body.String())
+	// 3. POST /v1/sessions with codex or meridian account on Claude -> 400.
+	for _, bad := range []string{"cx", "mer"} {
+		w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","llmAccount":"`+bad+`"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("%s llmAccount on Claude: got %d %s, want 400", bad, w.Code, w.Body.String())
+		}
 	}
 
 	// 4. POST /v1/sessions (coworker) with valid llmAccount -> 201, sets pane route, never leaks API key.
@@ -211,7 +214,10 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 		t.Fatalf("missing session /account: got %d %s, want 404", w.Code, w.Body.String())
 	}
 
-	// 7. POST /v1/sessions/s-claude/account pins account + model, updates pane route, returns restart hint.
+	// 7. POST /v1/sessions/s-claude/account pins account + model, returns restart hint, and leaves live pane route untouched until restart.
+	if err := llm.SetPaneRoute("pane-claude", "openrouter"); err != nil {
+		t.Fatal(err)
+	}
 	w = callSessions(t, srv, http.MethodPost, "/v1/sessions/s-claude/account", `{"account":"zai","model":"glm-4.7"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST /account zai: got %d %s", w.Code, w.Body.String())
@@ -223,18 +229,18 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 		t.Fatalf("expected SetAccount(zai:glm-4.7), got %v", fr.accounts)
 	}
 	routes, _ = llm.PaneRoutes()
-	if routes["pane-claude"] != "zai" {
-		t.Fatalf("pane-claude route = %q, want zai", routes["pane-claude"])
+	if routes["pane-claude"] != "openrouter" {
+		t.Fatalf("pane-claude route changed before restart: got %q, want openrouter", routes["pane-claude"])
 	}
 
-	// 8. POST /v1/sessions/s-claude/sdk switching away from Claude clears pane LLM route.
+	// 8. POST /v1/sessions/s-claude/sdk switching away from Claude leaves live pane route untouched until restart.
 	w = callSessions(t, srv, http.MethodPost, "/v1/sessions/s-claude/sdk", `{"sdk":"antigravity","model":"gemini-4-neon"}`)
 	if w.Code != http.StatusOK {
 		t.Fatalf("POST /sdk antigravity: got %d %s", w.Code, w.Body.String())
 	}
 	routes, _ = llm.PaneRoutes()
-	if _, ok := routes["pane-claude"]; ok {
-		t.Fatalf("switching away from Claude should clear pane-claude route, got %v", routes)
+	if routes["pane-claude"] != "openrouter" {
+		t.Fatalf("switching SDK should not mutate live pane-claude route before restart, got %v", routes)
 	}
 
 	// 9. Clearing account (account: "") on non-Claude session is accepted.

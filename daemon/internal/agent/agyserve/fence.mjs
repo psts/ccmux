@@ -13,10 +13,10 @@ import { plainRead } from "../claudeserve/readcommands.mjs";
 
 const FENCE_HOOK_TIMEOUT_SECONDS = 120;
 
-const fenceRun = new Set(["run_command", "bash"]);
-const fenceEdit = new Set(["edit_file", "replace_file_content", "multi_replace_file_content"]);
-const fenceWrite = new Set(["write_file", "create_file", "write_to_file", "delete_file", "remove_file", "move_file", "rename_file", "generate_image"]);
-const fenceRead = new Set(["read_file", "view_file"]);
+const fenceRun = new Set(["run_command", "bash", "shell"]);
+const fenceEdit = new Set(["edit", "edit_file", "replace_file_content", "multi_replace_file_content"]);
+const fenceWrite = new Set(["write", "write_file", "create_file", "write_to_file", "delete_file", "remove_file", "move_file", "rename_file", "generate_image"]);
+const fenceRead = new Set(["read", "read_file", "view_file"]);
 const isolatedWorkspaces = new Set(["branch", "share"]);
 
 // ownTools are agy's tools that are neither a file nor a shell tool. The
@@ -59,6 +59,7 @@ function fenceName(name, kind, raw) {
 
 const PATH_FIELDS = [
   "file_path",
+  "filePath",
   "notebook_path",
   "TargetFile",
   "Path",

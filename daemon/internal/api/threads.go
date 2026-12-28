@@ -2,8 +2,10 @@ package api
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
@@ -91,18 +93,30 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) {
 	if !s.threadsReady(w) {
 		return
 	}
-	var in struct{ WorkspaceID, Title, Model, Advisor, SDK string }
-	if !decodeJSON(w, r, &in) || !advisorTaken(w, in.Advisor) || !s.sdkTaken(w, in.SDK) {
+	var in struct {
+		WorkspaceID, Title, Model, Advisor, SDK string
+		LLMAccount                              string `json:"llmAccount"`
+	}
+	if !decodeJSON(w, r, &in) || !advisorTaken(w, in.Advisor) {
+		return
+	}
+	in.LLMAccount = strings.TrimSpace(in.LLMAccount)
+	if !s.sdkAndAccountTaken(w, in.SDK, in.LLMAccount) {
 		return
 	}
 	if in.WorkspaceID == "" {
 		writeError(w, http.StatusBadRequest, "name the repo session that leads the thread (workspaceId)")
 		return
 	}
-	th, lead, err := s.threads.Create(threads.New{WorkspaceID: in.WorkspaceID, Title: sessionTitle(in.Title), Model: in.Model, Advisor: in.Advisor, SDK: in.SDK})
+	th, lead, err := s.threads.Create(threads.New{WorkspaceID: in.WorkspaceID, Title: sessionTitle(in.Title), Model: in.Model, Advisor: in.Advisor, SDK: in.SDK, LLMAccount: in.LLMAccount})
 	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	if in.LLMAccount != "" {
+		if err := s.syncSessionPaneRoute(lead.PaneID, in.LLMAccount); err != nil {
+			log.Printf("threads: %s: pane llm route %q not synced: %v", lead.ID, in.LLMAccount, err)
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"thread": th, "session": s.viewOf(lead)})
 }

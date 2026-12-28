@@ -728,10 +728,27 @@ func (s *Supervisor) park(id, text string) error {
 	return nil
 }
 
+func (s *Supervisor) syncPaneRoute(sess store.RunnerSession) error {
+	if s.cfg.SyncPaneRoute == nil || sess.PaneID == "" {
+		return nil
+	}
+	route := ""
+	if sess.SDKName() == store.SDKClaude {
+		route = sess.LLMAccount
+	}
+	if err := s.cfg.SyncPaneRoute(sess.PaneID, route); err != nil {
+		return fmt.Errorf("sync pane llm route: %w", err)
+	}
+	return nil
+}
+
 // writeSpec writes the session's spec fresh from its row (the sidecar, the
 // model, the session's own environment or what its group and repo have on
 // may have changed), and records the loadout it names on the row.
 func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
+	if err := s.syncPaneRoute(sess); err != nil {
+		return err
+	}
 	sp, err := s.cfg.BuildSpec(sess, s.paths)
 	if err != nil {
 		return err

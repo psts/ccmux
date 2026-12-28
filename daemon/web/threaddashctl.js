@@ -358,16 +358,17 @@
       const groups = Model.filterModelGroups(allOptions, query);
       select.textContent = "";
       let firstVal = "";
+      let hasMatch = false;
       let hasPreferred = false;
       for (const g of groups) {
         const target = g.provider ? add(select, Object.assign(el("optgroup"), { label: g.provider })) : select;
         for (const o of g.options) {
-          if (!firstVal) firstVal = o.value;
+          if (!hasMatch) { firstVal = o.value; hasMatch = true; }
           if (o.value === preferredValue) hasPreferred = true;
           add(target, Object.assign(el("option", "", o.label), { value: o.value }));
         }
       }
-      if (!firstVal) {
+      if (!hasMatch) {
         add(select, Object.assign(el("option", "", "No matching models"), { value: "", disabled: true }));
         select.value = "";
         return;

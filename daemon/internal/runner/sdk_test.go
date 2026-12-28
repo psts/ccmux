@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -289,9 +290,12 @@ func TestBuildSpecClaudeThirdPartyCompatEnv(t *testing.T) {
 	cfg := Config{
 		Sidecar: func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
 		Env:     func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
-		AccountInfo: func(name string) (string, bool, bool) {
+		AccountInfo: func(name string) (string, bool, bool, error) {
+			if name == "broken" {
+				return "", false, false, errors.New("db locked")
+			}
 			a, ok := accounts[name]
-			return a.kind, a.manualOnly, ok
+			return a.kind, a.manualOnly, ok, nil
 		},
 	}
 
@@ -336,6 +340,11 @@ func TestBuildSpecClaudeThirdPartyCompatEnv(t *testing.T) {
 		}
 	}
 
+	// Unreadable account metadata fails closed instead of silently dropping compat env.
+	if _, err := cfg.BuildSpec(store.RunnerSession{ID: "s-broken", Cwd: t.TempDir(), LLMAccount: "broken"}, paths); err == nil {
+		t.Fatal("expected BuildSpec error when AccountInfo fails")
+	}
+
 	// First-party Claude subscription (even manualOnly) and non-manual anthropic get no third-party compat env.
 	for _, acct := range []string{"backup-sub", "org-key", ""} {
 		sp, err := cfg.BuildSpec(store.RunnerSession{
@@ -363,15 +372,20 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 
 	units := newUnits()
 	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	var synced []string
 	cfg := Config{
 		Sidecar:    func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
 		AgySidecar: func() (string, string, error) { return "/bin/agy.mjs", "/usr/bin/node", nil },
 		Agy:        "/usr/bin/agy",
-		AccountInfo: func(name string) (string, bool, bool) {
+		AccountInfo: func(name string) (string, bool, bool, error) {
 			if name == "openrouter" {
-				return "openai", true, true
+				return "openai", true, true, nil
 			}
-			return "", false, false
+			return "", false, false, nil
+		},
+		SyncPaneRoute: func(paneID, account string) error {
+			synced = append(synced, paneID+"="+account)
+			return nil
 		},
 	}
 	sup := New(st, units, paths, cfg)
@@ -381,7 +395,7 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 		t.Fatalf("SetAccount(missing) = %v, want ErrNoSession", err)
 	}
 
-	sess, err := sup.Create(NewSession{Cwd: t.TempDir(), LLMAccount: "openrouter", Model: "deepseek/deepseek-chat"})
+	sess, err := sup.Create(NewSession{Cwd: t.TempDir(), WorkspaceID: "ws-app", LLMAccount: "openrouter", Model: "deepseek/deepseek-chat"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,10 +403,16 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 	if sp.LLMAccount != "openrouter" || !slices.Contains(sp.Env, "ANTHROPIC_DEFAULT_HAIKU_MODEL=deepseek/deepseek-chat") {
 		t.Fatalf("initial spec missing openrouter compat env: %+v", sp)
 	}
+	if len(synced) != 1 || synced[0] != sess.PaneID+"=openrouter" {
+		t.Fatalf("initial SyncPaneRoute = %v, want [%s=openrouter]", synced, sess.PaneID)
+	}
 
-	// SetAccount updates row and takes effect on next restart.
+	// SetAccount updates row without mutating pane route until restart.
 	if err := sup.SetAccount(sess.ID, "", "opus"); err != nil {
 		t.Fatal(err)
+	}
+	if len(synced) != 1 {
+		t.Fatalf("SetAccount must not mutate pane route before restart, got %v", synced)
 	}
 	if err := sup.Restart(sess.ID); err != nil {
 		t.Fatal(err)

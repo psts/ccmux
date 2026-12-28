@@ -119,13 +119,11 @@ export class AgyAgent {
     this.savedTranscript = "";
     this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
     if (this.isOpenCode) {
-      this.hasFence = false;
       this.settingsDefaultMode = "";
       this.hookAsks = false;
       this.hasHook = false;
       this.choose(o.permissionMode || "auto");
     } else {
-      this.hasFence = !!(o.readOnly || o.keepOut || o.keepOutFiles || (o.writeRoots && o.writeRoots.length));
       this.settingsDefaultMode = readSettingsDefaultMode({ home: deps.env.HOME || "", readFile: deps.readFile, log: (w) => this.log(w) });
       // The PreToolUse hook carries the fence, and under always-proceed the
       // questions too. hookAsks is in every session of such a host, whatever
@@ -164,6 +162,10 @@ export class AgyAgent {
     this.bgPollMs = deps.bgPollMs ?? 3000;
     this.bgTimer = null;
     this.agentNotes = []; // what ccmux tells the agent on top of its next prompt
+  }
+
+  get hasFence() {
+    return !!(this.o.readOnly || this.o.keepOut || this.o.keepOutFiles || (this.o.writeRoots && this.o.writeRoots.length));
   }
 
   log(line) {
@@ -413,7 +415,9 @@ export class AgyAgent {
       try {
         const parsed = JSON.parse(existing);
         if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed;
-      } catch {}
+      } catch (err) {
+        this.log(`! OPENCODE_CONFIG_CONTENT could not be parsed (${err && err.message ? err.message : err}); using defaults`);
+      }
     }
     const prevPerm = base.permission && typeof base.permission === "object" && !Array.isArray(base.permission) ? base.permission : {};
     const cfg = {
@@ -817,7 +821,7 @@ export class AgyAgent {
   }
 
   async openCodeAutoPermission(tool, tc, card) {
-    if (this.o.readOnly) {
+    if (this.hasFence) {
       const fenced = await this.checkFence(tool, tc.rawInput, tc);
       if (fenced.decision === "deny") return card.resolveReply("reject");
     }

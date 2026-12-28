@@ -343,7 +343,7 @@
 
   const OPENCODE_DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free";
   const MODEL_FILTER_THRESHOLD = 12;
-  const CLAUDE_ACCOUNT_KINDS = new Set(["anthropic", "openai", "claude", "meridian"]);
+  const CLAUDE_ACCOUNT_KINDS = new Set(["anthropic", "openai", "claude"]);
 
   function claudeAccounts(list) {
     if (!Array.isArray(list)) return [];

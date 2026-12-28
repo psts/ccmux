@@ -263,14 +263,15 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 	}
 
 	info := llmAccountInfo(llm)
-	if kind, manual, ok := info("openrouter"); !ok || kind != "openai" || !manual {
-		t.Fatalf("llmAccountInfo(openrouter) = %q, %v, %v", kind, manual, ok)
+	if kind, manual, ok, err := info("openrouter"); err != nil || !ok || kind != "openai" || !manual {
+		t.Fatalf("llmAccountInfo(openrouter) = %q, %v, %v, %v", kind, manual, ok, err)
 	}
-	if _, _, ok := info("missing"); ok {
-		t.Fatal("llmAccountInfo(missing) should return false")
+	if _, _, ok, err := info("missing"); err != nil || ok {
+		t.Fatalf("llmAccountInfo(missing) = ok:%v err:%v, want false nil", ok, err)
 	}
 
-	// Startup recovery syncs live Claude sessions with LLMAccount and ignores non-Claude/empty ones.
+	// Startup recovery syncs live Claude sessions (preferring active spec on disk) and clears done ones.
+	paths := runner.Paths{State: t.TempDir(), Runtime: t.TempDir()}
 	live := store.RunnerSession{ID: "s-live", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-live", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 1, UpdatedAt: 1}
 	done := store.RunnerSession{ID: "s-done", Cwd: "/tmp", Wanted: store.SessionDone, PaneID: "p-done", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 2, UpdatedAt: 2}
 	for _, r := range []store.RunnerSession{live, done} {
@@ -278,7 +279,7 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	syncRunnerLLMRoutes(st, llm)
+	syncRunnerLLMRoutes(st, llm, paths)
 	routes, err := llm.PaneRoutes()
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +293,7 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 
 	// Ending a live session clears its pane route.
 	live.Wanted = store.SessionDone
-	syncSessionLLMRoute(llm, live)
+	clearEndedSessionLLMRoute(llm, live)
 	routes, _ = llm.PaneRoutes()
 	if _, ok := routes["p-live"]; ok {
 		t.Fatalf("ending session should clear pane route: %v", routes)

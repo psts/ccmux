@@ -311,13 +311,16 @@ func SrtOpenCodeWrite(home, ownDir string) []string {
 	})
 }
 
-// SrtOpenCodeDenyWrite returns OpenCode config paths sealed against writes
-// inside srt (defense in depth).
+// SrtOpenCodeDenyWrite returns OpenCode config and host-data paths sealed
+// against writes inside srt (defense in depth).
 func SrtOpenCodeDenyWrite(home string) []string {
 	if home == "" {
 		return nil
 	}
-	return clean([]string{filepath.Join(home, ".config", "opencode")})
+	return clean([]string{
+		filepath.Join(home, ".config", "opencode"),
+		filepath.Join(home, ".local", "share", "opencode"),
+	})
 }
 
 // SrtOpenCodeEnv returns per-session XDG overrides that redirect OpenCode's
@@ -728,6 +731,8 @@ func SrtStrictDenyRead(o StrictDenyReadOpts) []string {
 			filepath.Join(o.Home, ".config", "ccmux"),
 			filepath.Join(o.Home, ".config", "ccmuxd"),
 			filepath.Join(o.Home, ".config", "gh"),
+			filepath.Join(o.Home, ".config", "opencode"),
+			filepath.Join(o.Home, ".local", "share", "opencode", "auth.json"),
 			filepath.Join(o.Home, ".aws"),
 			filepath.Join(o.Home, ".claude", ".credentials.json"),
 		)

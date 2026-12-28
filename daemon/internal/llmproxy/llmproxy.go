@@ -26,6 +26,7 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
 )
 
 // KindMeridian is an account served by a Meridian sidecar (internal/meridian):
@@ -148,6 +149,8 @@ type Service struct {
 	// remote is the proxy service when it runs as its own process; nil when
 	// the proxy runs in this one. See Remote.
 	remote Remote
+	// routeMu serializes read-modify-write updates to llm_pane_routes.
+	routeMu sync.Mutex
 }
 
 func New(store Store) *Service {
@@ -262,6 +265,8 @@ func (s *Service) PaneRoutes() (map[string]string, error) {
 // so the pane follows the global route again. A name matching no account is
 // ErrUnknownAccount.
 func (s *Service) SetPaneRoute(paneID, route string) error {
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
 	route = strings.TrimSpace(route)
 	if route != "" {
 		accs, err := s.Accounts()
@@ -571,6 +576,8 @@ func (s *Service) pruneRoute(accs []Account) error {
 
 // prunePaneRoutes drops pane overrides naming accounts that no longer exist.
 func (s *Service) prunePaneRoutes(accs []Account) error {
+	s.routeMu.Lock()
+	defer s.routeMu.Unlock()
 	routes, err := s.PaneRoutes()
 	if err != nil {
 		return err

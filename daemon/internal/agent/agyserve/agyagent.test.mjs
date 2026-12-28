@@ -1483,7 +1483,7 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     // 5. Rewind is refused cleanly.
     await assert.rejects(agent.rewind("msg-1", false), /rewind is not supported on OpenCode sessions yet/);
 
-    // 6. Read-only mode denies writes even in auto mode.
+    // 6. Read-only mode denies writes even in auto mode, including OpenCode's filePath key and missing-path fail-closed.
     agent.o.readOnly = true;
     await agent.setMode("auto");
     const roDeny = await spawnedOpts.onRequest("session/request_permission", {
@@ -1491,6 +1491,36 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
       options: permOpts,
     });
     assert.deepEqual(roDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    const roFilePathDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t6", name: "edit", kind: "edit", title: "Edit d.go", rawInput: { filePath: join(tmp, "d.go") } },
+      options: permOpts,
+    });
+    assert.deepEqual(roFilePathDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    const roMissingPathDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t7", name: "write", kind: "edit", title: "Write unknown", rawInput: {} },
+      options: permOpts,
+    });
+    assert.deepEqual(roMissingPathDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    // 7. keepOut fence also blocks OpenCode writes targeting the kept-out folder.
+    agent.o.readOnly = false;
+    agent.o.keepOut = tmp;
+    const keepOutDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t8", name: "edit", kind: "edit", title: "Edit main repo", rawInput: { filePath: join(tmp, "e.go") } },
+      options: permOpts,
+    });
+    assert.deepEqual(keepOutDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+    agent.o.keepOut = "";
+
+    // 8. setEffort handles "", "default", and rejects unsupported effort levels on OpenCode.
+    await agent.setEffort("");
+    assert.equal(agent.info.effort, "");
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "oc-sess-1", "effort", "default"]);
+    await agent.setEffort("default");
+    assert.equal(agent.info.effort, "default");
+    await assert.rejects(agent.setEffort("medium"), /does not support effort "medium"/);
 
     await agent.shutdown();
   } finally {

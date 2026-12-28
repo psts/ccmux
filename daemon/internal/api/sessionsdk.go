@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"errors"
-	"log"
 	"net/http"
 	"strings"
 
@@ -108,7 +107,6 @@ func (s *Server) setRunnerSDK(w http.ResponseWriter, r *http.Request) {
 		writeRunnerError(w, err)
 		return
 	}
-	s.clearPaneRouteForNonClaude(id, in.SDK, sess)
 	s.threadLeadChanged(id)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"sdk":        store.NormalizeSDK(in.SDK),
@@ -117,15 +115,6 @@ func (s *Server) setRunnerSDK(w http.ResponseWriter, r *http.Request) {
 		"cleanStart": true,
 		"restart":    "/v1/sessions/" + id + "/restart",
 	})
-}
-
-func (s *Server) clearPaneRouteForNonClaude(id, sdk string, sess *store.RunnerSession) {
-	if sess == nil || store.NormalizeSDK(sdk) == store.SDKClaude {
-		return
-	}
-	if err := s.syncSessionPaneRoute(sess.PaneID, ""); err != nil {
-		log.Printf("sessions: %s: pane llm route not cleared on sdk switch: %v", id, err)
-	}
 }
 
 func (s *Server) sdkAndAccountTaken(w http.ResponseWriter, sdk, account string) bool {
@@ -181,16 +170,11 @@ func (s *Server) setRunnerAccount(w http.ResponseWriter, r *http.Request) {
 	in.Account = strings.TrimSpace(in.Account)
 	in.Model = strings.TrimSpace(in.Model)
 	id := r.PathValue("id")
-	sess, ok := s.accountTargetSession(w, id, in.Account)
-	if !ok {
+	if _, ok := s.accountTargetSession(w, id, in.Account); !ok {
 		return
 	}
 	if err := s.runners.SetAccount(id, in.Account, in.Model); err != nil {
 		writeRunnerError(w, err)
-		return
-	}
-	if err := s.syncSessionPaneRoute(sess.PaneID, in.Account); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.threadLeadChanged(id)

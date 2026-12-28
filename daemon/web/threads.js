@@ -809,40 +809,59 @@
     select.value = value;
   }
 
+  const MODEL_PICK_PLACEHOLDER = "__ccmux_pick_model__";
+  const ACCOUNT_MODELS_RETRY_MS = 15000;
+
   // fillModelSelect fills #model either flat (<= 12 options) or grouped by
-  // provider prefix when filtered (> 12 options). Keeps wanted visible.
+  // provider prefix when filtered (> 12 options). Keeps wanted selected via a
+  // disabled placeholder when filtered out so clicking any single match fires
+  // onchange and the pill never displays an unsaved model.
   function fillModelSelect(select, options, query, wanted) {
     if (options.length <= Model.MODEL_FILTER_THRESHOLD) {
       fillSelect(select, options, wanted);
       return;
     }
     const groups = Model.filterModelGroups(options, query);
-    const sig = JSON.stringify([query, groups]);
     const matched = groups.flatMap((g) => g.options);
+    const hasWanted = matched.some((o) => o.value === wanted);
+    const sig = JSON.stringify([query, hasWanted ? wanted : MODEL_PICK_PLACEHOLDER, groups]);
     if (select.dataset.sig !== sig) {
       select.dataset.sig = sig;
       select.textContent = "";
-      for (const g of groups) {
-        const target = g.provider ? select.appendChild(Object.assign(View.el("optgroup"), { label: g.provider })) : select;
-        for (const o of g.options) { const opt = View.el("option", "", o.label); opt.value = o.value; target.appendChild(opt); }
-      }
-      if (!matched.length) {
-        const empty = View.el("option", "", "No matching models");
-        empty.value = "";
-        empty.disabled = true;
-        select.appendChild(empty);
-      }
+      appendFilteredModelOptions(select, groups, matched, options, wanted, hasWanted);
     }
-    if (!matched.length) { select.value = ""; return; }
-    select.value = matched.some((o) => o.value === wanted) ? wanted : matched[0].value;
+    select.value = hasWanted ? wanted : MODEL_PICK_PLACEHOLDER;
+  }
+
+  function appendFilteredModelOptions(select, groups, matched, options, wanted, hasWanted) {
+    if (!matched.length) {
+      const empty = View.el("option", "", "No matching models");
+      empty.value = MODEL_PICK_PLACEHOLDER;
+      empty.disabled = true;
+      select.appendChild(empty);
+      return;
+    }
+    if (!hasWanted) {
+      const cur = options.find((o) => o.value === wanted);
+      const hold = View.el("option", "", cur ? `${cur.label} (current)` : "Select a match…");
+      hold.value = MODEL_PICK_PLACEHOLDER;
+      hold.disabled = true;
+      select.appendChild(hold);
+    }
+    for (const g of groups) {
+      const target = g.provider ? select.appendChild(Object.assign(View.el("optgroup"), { label: g.provider })) : select;
+      for (const o of g.options) { const opt = View.el("option", "", o.label); opt.value = o.value; target.appendChild(opt); }
+    }
   }
 
   function ensureAccountModels(name) {
-    if (!name || S.accountModels.has(name)) return;
-    S.accountModels.set(name, { status: "loading", models: [] });
+    if (!name) return;
+    const cached = S.accountModels.get(name);
+    if (cached && (cached.status === "loading" || cached.status === "ok" || Date.now() - cached.at < ACCOUNT_MODELS_RETRY_MS)) return;
+    S.accountModels.set(name, { status: "loading", models: [], at: Date.now() });
     call("GET", `/v1/llm/accounts/${encodeURIComponent(name)}/models`).then(
-      (r) => { S.accountModels.set(name, { status: "ok", models: (r && r.models) || [] }); schedule(); },
-      () => { S.accountModels.set(name, { status: "err", models: [] }); schedule(); },
+      (r) => { S.accountModels.set(name, { status: "ok", models: (r && r.models) || [], at: Date.now() }); schedule(); },
+      () => { S.accountModels.set(name, { status: "err", models: [], at: Date.now() }); schedule(); },
     );
   }
 
@@ -1292,7 +1311,8 @@
   async function makeSession(ws, lead) {
     const norm = Model.normalizeSDK(S.draftSDK);
     const sdk = norm !== "claude" ? norm : "";
-    const advisor = sdk ? "" : S.draftAdvisor;
+    const draftAcct = !sdk && S.draftAccount ? S.accounts.find((a) => a.name === S.draftAccount) || null : null;
+    const advisor = sdk || Model.isCustomAccount(draftAcct) ? "" : S.draftAdvisor;
     const extra = sdk ? { sdk } : (S.draftAccount ? { llmAccount: S.draftAccount } : {});
     const plain = { cwd: ws.repoPath, workspaceId: ws.id, ...extra, model: S.draftModel, advisor };
     if (lead) return call("POST", "/v1/sessions", { ...plain, kind: "lead" });
@@ -1487,6 +1507,7 @@
   }
 
   async function pickAccount(value) {
+    if (value && S.accountModels.get(value)?.status === "err") S.accountModels.delete(value);
     const acct = S.accounts.find((a) => a.name === value) || null;
     const nextModel = Model.isCustomAccount(acct) ? "" : Model.defaultModelForSDK("claude", S.sdks);
     const sess = session();
@@ -1507,6 +1528,7 @@
   }
 
   async function pickModel(value) {
+    if (value === MODEL_PICK_PLACEHOLDER) return;
     const sess = session();
     if (!sess) { S.draftModel = value; return; }
     await act(async () => {

@@ -152,7 +152,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	w.api.SetThreads(team)
 	sup.Changed = sessionChanged(w.mgr, w.peers, team, w.llm)
 	sup.CleanStarted = cleanStartStandsHelpersDown(team)
-	syncRunnerLLMRoutes(w.st, w.llm)
+	syncRunnerLLMRoutes(w.st, w.llm, paths)
 	// Only now: what Recover does reaches the sessions through the
 	// supervisor, which has to tell the panes and the bus of it (Changed).
 	team.Recover()
@@ -226,13 +226,15 @@ func runnerDoors(root, agy, opencode string, paths runner.Paths, sup *runner.Sup
 		Conversations: func(ctx context.Context, sess store.RunnerSession) ([]agent.OpencodeSession, error) {
 			switch sess.SDKName() {
 			case store.SDKAntigravity:
-				if agy != "" {
-					return agent.AgyOfflineSessions(ctx, root, agy, sess.Cwd)
+				if agy == "" {
+					return nil, nil
 				}
+				return agent.AgyOfflineSessions(ctx, root, agy, sess.Cwd)
 			case store.SDKOpenCode:
-				if opencode != "" {
-					return agent.OpenCodeOfflineSessions(ctx, root, opencode, sess.Cwd)
+				if opencode == "" {
+					return nil, nil
 				}
+				return agent.OpenCodeOfflineSessions(ctx, root, opencode, sess.Cwd)
 			}
 			return agent.ClaudeOfflineSessions(ctx, root, sess.Cwd)
 		},
@@ -286,40 +288,45 @@ func runnerConfig(w runnerWiring, claude, agy, opencode string) runner.Config {
 		Agent: w.api.AgentStart,
 		// Redacted account metadata for Claude third-party compat env vars.
 		AccountInfo: llmAccountInfo(w.llm),
+		// Sync the pane's LLM route right before a runner starts/restarts so
+		// account and SDK changes only take effect on restart.
+		SyncPaneRoute: llmSyncPaneRoute(w.llm),
 	}
 }
 
-func llmAccountInfo(llm *llmproxy.Service) func(string) (string, bool, bool) {
+func llmAccountInfo(llm *llmproxy.Service) func(string) (string, bool, bool, error) {
 	if llm == nil {
 		return nil
 	}
-	return func(name string) (string, bool, bool) {
+	return func(name string) (string, bool, bool, error) {
 		acct, ok, err := llm.AccountByName(name)
-		if err != nil || !ok {
-			return "", false, false
+		if err != nil {
+			return "", false, false, err
 		}
-		return acct.Kind, acct.ManualOnly, true
+		if !ok {
+			return "", false, false, nil
+		}
+		return acct.Kind, acct.ManualOnly, true, nil
 	}
 }
 
-func syncSessionLLMRoute(llm *llmproxy.Service, sess store.RunnerSession) {
-	if llm == nil || sess.PaneID == "" {
+func llmSyncPaneRoute(llm *llmproxy.Service) func(string, string) error {
+	if llm == nil {
+		return nil
+	}
+	return llm.SetPaneRoute
+}
+
+func clearEndedSessionLLMRoute(llm *llmproxy.Service, sess store.RunnerSession) {
+	if llm == nil || sess.PaneID == "" || sess.Wanted != store.SessionDone {
 		return
 	}
-	if sess.Wanted == store.SessionDone {
-		if err := llm.SetPaneRoute(sess.PaneID, ""); err != nil {
-			log.Printf("llm: session %s: pane route not cleared: %v", sess.ID, err)
-		}
-		return
-	}
-	if sess.SDKName() == store.SDKClaude && sess.LLMAccount != "" {
-		if err := llm.SetPaneRoute(sess.PaneID, sess.LLMAccount); err != nil {
-			log.Printf("llm: session %s: pane route %q not synced: %v", sess.ID, sess.LLMAccount, err)
-		}
+	if err := llm.SetPaneRoute(sess.PaneID, ""); err != nil {
+		log.Printf("llm: session %s: pane route not cleared: %v", sess.ID, err)
 	}
 }
 
-func syncRunnerLLMRoutes(st *store.SQLite, llm *llmproxy.Service) {
+func syncRunnerLLMRoutes(st *store.SQLite, llm *llmproxy.Service, paths runner.Paths) {
 	if st == nil || llm == nil {
 		return
 	}
@@ -329,8 +336,33 @@ func syncRunnerLLMRoutes(st *store.SQLite, llm *llmproxy.Service) {
 		return
 	}
 	for _, sess := range rows {
-		syncSessionLLMRoute(llm, sess)
+		if sess.PaneID == "" {
+			continue
+		}
+		if sess.Wanted == store.SessionDone {
+			clearEndedSessionLLMRoute(llm, sess)
+			continue
+		}
+		route := startupSessionRoute(sess, paths)
+		if route != "" {
+			if err := llm.SetPaneRoute(sess.PaneID, route); err != nil {
+				log.Printf("llm: session %s: pane route %q not synced: %v", sess.ID, route, err)
+			}
+		}
 	}
+}
+
+func startupSessionRoute(sess store.RunnerSession, paths runner.Paths) string {
+	if sp, err := runner.ReadSpec(paths.SpecFile(sess.ID)); err == nil {
+		if store.NormalizeSDK(sp.SDK) == store.SDKClaude {
+			return sp.LLMAccount
+		}
+		return ""
+	}
+	if sess.SDKName() == store.SDKClaude {
+		return sess.LLMAccount
+	}
+	return ""
 }
 
 // newThreads makes the threads service (internal/threads): threads with
@@ -413,7 +445,7 @@ func expireSideHelpers(ctx context.Context, team *threads.Service, planners func
 func sessionChanged(mgr *manager.Manager, bus *peers.Service, team *threads.Service, llm *llmproxy.Service) func(store.RunnerSession) {
 	return func(sess store.RunnerSession) {
 		mgr.SyncRunnerPane(sess)
-		syncSessionLLMRoute(llm, sess)
+		clearEndedSessionLLMRoute(llm, sess)
 		mgr.SessionsChanged(sess.WorkspaceID)
 		if sess.WorkspaceID != "" {
 			mgr.NotifyDevhost()

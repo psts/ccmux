@@ -4489,7 +4489,13 @@ test("OpenCode session header shows OpenCode runtime, hides advisor, shows effor
   // Filter header model picker -> groups narrow to matching provider.
   p.$("model-filter").value = "qwen";
   p.$("model-filter").oninput();
-  assert.deepEqual(p.$("model").querySelectorAll("option").map((o) => o.value), ["opencode/qwen-3-free"]);
+  assert.deepEqual(p.$("model").querySelectorAll("option").map((o) => o.value), ["__ccmux_pick_model__", "opencode/qwen-3-free"]);
+  assert.equal(p.$("model").value, "__ccmux_pick_model__", "filtered-out current model stays on placeholder so clicking sole match triggers onchange");
+  p.$("model").value = "opencode/qwen-3-free";
+  p.$("model").onchange({ target: { value: "opencode/qwen-3-free" } });
+  await p.settle();
+  const modelPost = p.posts().find((c) => c.url === "/v1/sessions/oc1/model");
+  assert.deepEqual(modelPost.body, { model: "opencode/qwen-3-free" });
 
   // Switch SDK from OpenCode to Claude -> clears filter, hides filter (<=12 models), sends POST /sdk.
   p.$("sdk").value = "claude";
@@ -4506,6 +4512,7 @@ const customAccounts = [
   { name: "openrouter", kind: "openai", manualOnly: false },
   { name: "z.ai", kind: "openai", manualOnly: true },
   { name: "codex-acct", kind: "codex", manualOnly: false },
+  { name: "meridian-acct", kind: "meridian", manualOnly: false },
 ];
 
 const manyOpenRouterModels = [
@@ -4562,6 +4569,11 @@ test("+ Co-worker modal supports Claude custom accounts (OpenRouter /v1/models +
   assert.equal(modelCustom.classList.contains("hidden"), false, "custom model input shown on OpenRouter");
   assert.equal(modelFilter.classList.contains("hidden"), false, ">12 OpenRouter models shows filter");
   assert.equal(modelSel.value, "", "defaults to Provider default");
+
+  modelFilter.value = "provider";
+  modelFilter.oninput();
+  assert.deepEqual(modelSel.querySelectorAll("option").map((o) => [o.value, o.textContent]), [["", "Provider default"]]);
+  assert.equal(modelSel.value, "");
 
   modelFilter.value = "deepseek";
   modelFilter.oninput();

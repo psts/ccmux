@@ -358,6 +358,15 @@ test("3-SDK support: normalizeSDK, harnessTag, tabLabel, sdkView, modelView, and
   assert.equal(sv.wanted, "opencode");
   assert.equal(sv.wantedName, "OpenCode");
   assert.equal(sv.running, "opencode");
+
+  // claudeAccounts excludes codex and meridian (matching backend KindAllowed).
+  const accts = m.claudeAccounts([
+    { name: "max", kind: "claude" },
+    { name: "or", kind: "openai", manualOnly: true },
+    { name: "cx", kind: "codex" },
+    { name: "mer", kind: "meridian" },
+  ]);
+  assert.deepEqual(accts.map((a) => a.name), ["max", "or"]);
   assert.equal(sv.runningName, "OpenCode");
   assert.equal(sv.pending, false);
   assert.equal(sv.multi, true);

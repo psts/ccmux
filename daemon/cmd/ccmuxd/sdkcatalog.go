@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 
 	"ccmux.dev/ccmuxd/internal/agent"
@@ -38,6 +39,8 @@ func (c hostSDKCatalog) List(ctx context.Context) []api.SDKInfo {
 		if loggedIn && c.agents != nil {
 			if models, err := agent.AgyAvailableModels(ctx, c.agents.Root, c.agy); err == nil {
 				agyInfo.Models = models
+			} else {
+				log.Printf("sdks: antigravity models unreadable: %v", err)
 			}
 		}
 	}
@@ -47,6 +50,8 @@ func (c hostSDKCatalog) List(ctx context.Context) []api.SDKInfo {
 		if c.agents != nil {
 			if models, err := agent.OpenCodeAvailableModels(ctx, c.agents.Root, c.opencode); err == nil {
 				ocInfo.Models = models
+			} else {
+				log.Printf("sdks: opencode models unreadable: %v", err)
 			}
 		}
 	}
