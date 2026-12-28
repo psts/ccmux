@@ -488,3 +488,80 @@ test("check handles errors, in-flight save concurrency, double-click guard, and 
   assert.equal(els["sandbox-verdict"].textContent, "");
   assert.match(els["sandbox-host"].innerHTML, /socat is not installed/);
 });
+
+test("check error after failed save keeps save error, clears on retry, and works while a stale PUT is in flight", async () => {
+  const putGates = [];
+  const checkGates = [];
+  let putShouldFail = true;
+  const { els, open } = mountSandboxSettings(async (url, opts = {}) => {
+    if (opts.method === "GET") return { ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) };
+    if (opts.method === "PUT") {
+      if (putShouldFail) return { ok: false, status: 400, json: async () => ({ error: "bad cap" }) };
+      const g = deferred();
+      putGates.push(g);
+      return g.promise;
+    }
+    if (opts.method === "POST") {
+      const g = deferred();
+      checkGates.push(g);
+      return g.promise;
+    }
+    throw new Error("unexpected");
+  });
+  await open();
+
+  // 1) Save fails, then Check fails -> both errors shown; Check retry succeeds -> restores save error.
+  els["sandbox-mem"].value = "999";
+  await els["sandbox-mem"].fire("input");
+  await els["sandbox-mem"].fire("change");
+  assert.equal(els["sandbox-state"].textContent, "Couldn't save: bad cap");
+
+  const cf1 = els["sandbox-check"].fire("click");
+  checkGates[0].resolve({ ok: false, status: 503, json: async () => ({ error: "probe down" }) });
+  await cf1;
+  assert.equal(els["sandbox-state"].textContent, "Couldn't save: bad cap Couldn't check: probe down");
+
+  const cs1 = els["sandbox-check"].fire("click");
+  checkGates[1].resolve({ ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) });
+  await cs1;
+  assert.equal(els["sandbox-state"].textContent, "Couldn't save: bad cap");
+
+  // 2) Stale PUT in flight from prior tab open does not suppress Check error on reopened tab.
+  putShouldFail = false;
+  await open();
+  els["sandbox-mem"].value = "70";
+  await els["sandbox-mem"].fire("input");
+  const stalePut = els["sandbox-mem"].fire("change");
+  await open();
+  const cf2 = els["sandbox-check"].fire("click");
+  assert.equal(els["sandbox-state"].textContent, "Checking…");
+  checkGates[2].resolve({ ok: false, status: 503, json: async () => ({ error: "probe down" }) });
+  await cf2;
+  assert.equal(els["sandbox-state"].textContent, "Couldn't check: probe down");
+  putGates[0].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 70 }, host: goodHost }) });
+  await stalePut;
+  assert.equal(els["sandbox-state"].textContent, "Couldn't check: probe down");
+
+  // 3) Unchanged Save click preserves pending check error; active typing during save preserves it too; reopen clears it.
+  await els["sandbox-save"].fire("click");
+  assert.equal(els["sandbox-state"].textContent, "Saved. Couldn't check: probe down");
+  els["sandbox-mem"].value = "72";
+  await els["sandbox-mem"].fire("input");
+  const typingSave = els["sandbox-mem"].fire("change");
+  els["sandbox-cpu"].value = "6";
+  await els["sandbox-cpu"].fire("input");
+  putGates[1].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 72 }, host: goodHost }) });
+  await typingSave;
+  assert.equal(els["sandbox-state"].textContent, "Couldn't check: probe down");
+  await open();
+  await els["sandbox-save"].fire("click");
+  assert.equal(els["sandbox-state"].textContent, "Saved.");
+
+  // 4) Stale failing Check after tab reopen is ignored and re-enables button.
+  const staleCheck = els["sandbox-check"].fire("click");
+  await open();
+  checkGates[3].resolve({ ok: false, status: 500, json: async () => ({ error: "stale err" }) });
+  await staleCheck;
+  assert.equal(els["sandbox-check"].disabled, false);
+  assert.equal(els["sandbox-state"].textContent, "");
+});

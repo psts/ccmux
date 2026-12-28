@@ -137,13 +137,24 @@
   let loadGen = 0;
   let editGen = 0;
   let saving = false;
+  let savingGen = 0;
   let saveAgain = false;
   let lastSavedJson = null;
   let lastSaveErr = "";
   let lastCheckErr = "";
 
-  function savedText() {
-    return lastCheckErr ? "Saved. Couldn't check: " + lastCheckErr : "Saved.";
+  const savingCurrent = () => saving && savingGen === loadGen;
+
+  function renderState(note) {
+    if (savingCurrent()) {
+      el.state.textContent = "Saving…";
+      return;
+    }
+    const parts = [];
+    if (lastSaveErr) parts.push("Couldn't save: " + lastSaveErr);
+    else if (note) parts.push(note);
+    if (lastCheckErr) parts.push("Couldn't check: " + lastCheckErr);
+    el.state.textContent = parts.join(" ");
   }
 
   function applySaved(view, wantJson, startGen) {
@@ -151,7 +162,7 @@
     if (editGen === startGen && !saveAgain) {
       draw(view);
       lastSavedJson = JSON.stringify(readForm());
-      el.state.textContent = savedText();
+      renderState("Saved.");
       return;
     }
     lastSavedJson = wantJson;
@@ -159,25 +170,28 @@
       el.verdict.textContent = verdict(readForm(), view.host);
       drawHost(view.host);
     }
-    if (!saveAgain) el.state.textContent = lastCheckErr ? "Couldn't check: " + lastCheckErr : "";
+    if (!saveAgain) renderState("");
   }
 
   function shouldRetryError(e, wantJson) {
     lastSaveErr = e.message;
-    el.state.textContent = "Couldn't save: " + e.message;
+    renderState("");
     if (saveAgain && JSON.stringify(readForm()) !== wantJson) return true;
     saveAgain = false;
     return false;
   }
 
   async function saveOnce(gen, startGen, want, wantJson) {
+    savingGen = gen;
     el.state.textContent = "Saving…";
     try {
       const view = await ask("PUT", "/v1/sandbox", want);
+      if (savingGen === gen) savingGen = 0;
       if (!view.settings) throw new Error("unexpected response payload");
       if (gen === loadGen) applySaved(view, wantJson, startGen);
       return true;
     } catch (e) {
+      if (savingGen === gen) savingGen = 0;
       return gen !== loadGen || shouldRetryError(e, wantJson);
     }
   }
@@ -190,7 +204,7 @@
         const want = readForm();
         const wantJson = JSON.stringify(want);
         if (wantJson === lastSavedJson && !lastSaveErr) {
-          el.state.textContent = savedText();
+          renderState("Saved.");
           break;
         }
         const ok = await saveOnce(loadGen, editGen, want, wantJson);
@@ -198,6 +212,7 @@
       }
     } finally {
       saving = false;
+      savingGen = 0;
     }
   }
 
@@ -229,10 +244,6 @@
     }
   }
 
-  function setCheckState(text) {
-    if (!saving && !lastSaveErr) el.state.textContent = text;
-  }
-
   el.on.addEventListener("change", () => { editGen++; return requestSave(); });
   for (const field of [el.mem, el.cpu, el.tasks, el.hours, el.extra]) {
     field.addEventListener("input", () => { editGen++; });
@@ -245,19 +256,19 @@
     const gen = loadGen;
     el.check.disabled = true;
     lastCheckErr = "";
-    setCheckState("Checking…");
+    renderState("Checking…");
     try {
       const view = await ask("POST", "/v1/sandbox/check");
       if (gen !== loadGen) return;
       // Only the host: what is typed and not saved stays as it is.
       el.verdict.textContent = el.save.disabled ? "" : verdict(readForm(), view.host);
       drawHost(view.host);
-      setCheckState("Checked.");
+      renderState("Checked.");
     } catch (e) {
       console.error("sandbox: host check failed", e);
       if (gen !== loadGen) return;
       lastCheckErr = e.message;
-      if (!saving) el.state.textContent = "Couldn't check: " + e.message;
+      renderState("");
     } finally {
       el.check.disabled = false;
     }
