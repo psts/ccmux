@@ -4668,3 +4668,36 @@ test("session header shows Account picker, hides Advisor on custom account, filt
   await p.settle();
   assert.equal(p.$("account-box").classList.contains("hidden"), true, "Account picker hidden on non-Claude SDK");
 });
+
+test("draft thread with custom account posts llmAccount with empty advisor and ignores model placeholder sentinel", async () => {
+  const p = await boot({
+    sessions: [lead],
+    search: "?ws=ws1&new=thread",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: customAccounts })],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => ({ models: manyOpenRouterModels })],
+      [/^POST \/v1\/threads$/, () => ({ thread: { id: 9 }, session: { ...lead, id: "t9", threadId: 9, llmAccount: "openrouter", model: "deepseek/deepseek-r1" } })],
+      [/^POST \/v1\/sessions\/t9\/prompt$/, () => ({ id: "p1" })],
+    ],
+  });
+  p.$("advisor").value = "opus";
+  p.$("advisor").onchange({ target: { value: "opus" } });
+  p.$("account").value = "openrouter";
+  p.$("account").onchange({ target: { value: "openrouter" } });
+  await p.settle();
+
+  // Filter out current selection -> placeholder is a no-op if onchange fires with sentinel.
+  p.$("model-filter").value = "deepseek";
+  p.$("model-filter").oninput();
+  assert.equal(p.$("model").value, "__ccmux_pick_model__");
+  p.$("model").onchange({ target: { value: "__ccmux_pick_model__" } });
+  p.$("model").value = "deepseek/deepseek-r1";
+  p.$("model").onchange({ target: { value: "deepseek/deepseek-r1" } });
+
+  p.$("input").value = "hello thread";
+  p.$("composer").onsubmit({ preventDefault() {} });
+  await p.settle();
+  const thPost = p.posts().find((c) => c.url === "/v1/threads");
+  assert.deepEqual(thPost.body, { workspaceId: "ws1", llmAccount: "openrouter", model: "deepseek/deepseek-r1", advisor: "" });
+});

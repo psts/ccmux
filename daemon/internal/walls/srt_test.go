@@ -135,8 +135,10 @@ func TestSrtHarnessWriteAndDenyHelpers(t *testing.T) {
 			t.Errorf("opencode allowWrite must never contain %s", forbidden)
 		}
 	}
-	if !slices.Contains(SrtOpenCodeDenyWrite(home), filepath.Join(home, ".config", "opencode")) {
-		t.Errorf("opencode denyWrite missing ~/.config/opencode")
+	for _, want := range []string{filepath.Join(home, ".config", "opencode"), filepath.Join(home, ".local", "share", "opencode")} {
+		if !slices.Contains(SrtOpenCodeDenyWrite(home), want) {
+			t.Errorf("opencode denyWrite missing %s", want)
+		}
 	}
 	if SrtOpenCodeWrite(home, "") != nil || SrtOpenCodeEnv("") != nil {
 		t.Errorf("empty ownDir must return nil for opencode helpers")
@@ -205,6 +207,8 @@ func TestSrtStrictDenyReadIncludesAllSecretsAndSockets(t *testing.T) {
 		"/home/alice/.config/ccmux",
 		"/home/alice/.config/ccmuxd",
 		"/home/alice/.config/gh",
+		"/home/alice/.config/opencode",
+		"/home/alice/.local/share/opencode",
 		"/home/alice/.aws",
 		"/home/alice/.claude/.credentials.json",
 		"/tmp/tmux-1000",

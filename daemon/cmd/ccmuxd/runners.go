@@ -314,7 +314,14 @@ func llmSyncPaneRoute(llm *llmproxy.Service) func(string, string) error {
 	if llm == nil {
 		return nil
 	}
-	return llm.SetPaneRoute
+	return func(paneID, route string) error {
+		err := llm.SetPaneRoute(paneID, route)
+		if err != nil && route != "" && errors.Is(err, llmproxy.ErrUnknownAccount) {
+			log.Printf("llm: pane %s: pinned account %q no longer exists; clearing pane route", paneID, route)
+			return llm.SetPaneRoute(paneID, "")
+		}
+		return err
+	}
 }
 
 func clearEndedSessionLLMRoute(llm *llmproxy.Service, sess store.RunnerSession) {
@@ -353,10 +360,15 @@ func syncRunnerLLMRoutes(st *store.SQLite, llm *llmproxy.Service, paths runner.P
 }
 
 func startupSessionRoute(sess store.RunnerSession, paths runner.Paths) string {
-	if sp, err := runner.ReadSpec(paths.SpecFile(sess.ID)); err == nil {
+	sp, err := runner.ReadSpec(paths.SpecFile(sess.ID))
+	if err == nil {
 		if store.NormalizeSDK(sp.SDK) == store.SDKClaude {
 			return sp.LLMAccount
 		}
+		return ""
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		log.Printf("llm: session %s: spec unreadable on startup, leaving pane route unchanged: %v", sess.ID, err)
 		return ""
 	}
 	if sess.SDKName() == store.SDKClaude {

@@ -223,7 +223,7 @@ func sideMember(th store.Thread, ws *model.Workspace, lead store.RunnerSession, 
 		}
 	}
 	return runner.NewSession{
-		Cwd: ws.RepoPath, Name: sideHelperNameFor(ws.RepoPath, leadRepo, lead.Kind, leadBusName), Model: lead.Model, SDK: lead.SDK, WorkspaceID: ws.ID,
+		Cwd: ws.RepoPath, Name: sideHelperNameFor(ws.RepoPath, leadRepo, lead.Kind, leadBusName), Model: lead.Model, SDK: lead.SDK, LLMAccount: lead.LLMAccount, WorkspaceID: ws.ID,
 		Title: title, ThreadID: th.ID, Role: store.RoleHelper, Repo: ws.RepoPath, ReadOnly: true,
 	}
 }

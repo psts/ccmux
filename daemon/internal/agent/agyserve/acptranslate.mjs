@@ -257,14 +257,16 @@ function askedAbout(tc, input, tool) {
 }
 
 // permissionFromACP turns an ACP session/request_permission payload into a
-// ccmux permission card + option-id lookup for the reply.
-export function permissionFromACP(id, sessionID, params) {
+// ccmux permission card + option-id lookup for the reply. When opts.noAlways
+// is set (e.g. a fenced OpenCode session without a PreToolUse hook), "Always"
+// is suppressed so the runtime keeps asking on every call for fence checks.
+export function permissionFromACP(id, sessionID, params, opts = {}) {
   const tc = params?.toolCall || {};
   const input = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
   const tool = toolNameOf(tc);
   const options = Array.isArray(params?.options) ? params.options : [];
   const allowOnce = options.find((o) => o.kind === "allow_once") || options.find((o) => /allow/i.test(o.kind || o.optionId || ""));
-  const allowAlways = options.find((o) => o.kind === "allow_always");
+  const allowAlways = opts.noAlways ? null : options.find((o) => o.kind === "allow_always");
   const rejectOnce = options.find((o) => o.kind === "reject_once") || options.find((o) => /reject|deny/i.test(o.kind || o.optionId || ""));
   const request = {
     id,

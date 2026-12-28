@@ -50,6 +50,15 @@ test("mapToolForFence maps Antigravity file, shell, workflow, and isolated subag
   // Explicit write/edit tool names win over an extra CommandLine field.
   assert.equal(mapToolForFence("write_file", { Path: "/repo/a.js", CommandLine: "ls" }).name, "Write");
   assert.equal(mapToolForFence("edit_file", { Path: "/repo/a.js", CommandLine: "ls" }).name, "Edit");
+  // OpenCode lowercase tool names and camelCase filePath / workdir fields.
+  assert.deepEqual(mapToolForFence("edit", { filePath: "/repo/a.go" }), {
+    name: "Edit",
+    input: { filePath: "/repo/a.go", file_path: "/repo/a.go" },
+  });
+  assert.equal(mapToolForFence("write", { filePath: "/repo/b.go" }).name, "Write");
+  assert.equal(mapToolForFence("read", { filePath: "/repo/c.go" }).name, "Read");
+  assert.equal(mapToolForFence("shell", { command: "rm -rf x", workdir: "/repo" }).name, "Bash");
+  assert.deepEqual(fenceCandidates("bash", { command: "rm -f x", workdir: "/repo" }).cmdCwds, ["/repo"]);
 });
 
 test("fenceCandidates expands multi-path, Read paths, and shadowed fields/cwds; commandCwdVerdict blocks keepOut Cwd/cwd", () => {

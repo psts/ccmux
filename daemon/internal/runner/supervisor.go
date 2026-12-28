@@ -744,11 +744,10 @@ func (s *Supervisor) syncPaneRoute(sess store.RunnerSession) error {
 
 // writeSpec writes the session's spec fresh from its row (the sidecar, the
 // model, the session's own environment or what its group and repo have on
-// may have changed), and records the loadout it names on the row.
+// may have changed), and records the loadout it names on the row. The pane's
+// LLM route is synced last so any build/wall/write failure leaves an already
+// running process's route untouched.
 func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
-	if err := s.syncPaneRoute(sess); err != nil {
-		return err
-	}
 	sp, err := s.cfg.BuildSpec(sess, s.paths)
 	if err != nil {
 		return err
@@ -773,7 +772,10 @@ func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
 	if err := s.st.SetRunnerSessionLoadout(sess.ID, sp.LoadoutRecord); err != nil {
 		return err
 	}
-	return s.keepAgentVersion(sess, sp.AgentVersion)
+	if err := s.keepAgentVersion(sess, sp.AgentVersion); err != nil {
+		return err
+	}
+	return s.syncPaneRoute(sess)
 }
 
 // start writes the spec and starts the session's unit. The runner resumes

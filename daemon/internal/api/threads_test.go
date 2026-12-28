@@ -4,10 +4,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/threads"
@@ -266,5 +268,47 @@ func TestAThreadHearsWhenItsLeadsTitleOrModelChanges(t *testing.T) {
 	}
 	if w := callSessions(t, s, "POST", "/v1/sessions/s1/model", `{}`); w.Code != http.StatusBadRequest || len(f.changed) != 1 {
 		t.Fatalf("a model that was not saved is not passed on: %d %v", w.Code, f.changed)
+	}
+}
+
+func TestCreateThreadWithLLMAccount(t *testing.T) {
+	s, f := threadsAPI(t)
+	s.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true})
+	st, err := store.Open(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	llm := llmproxy.New(st)
+	accs := []llmproxy.Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-secret", ManualOnly: true},
+		{Name: "mer", Kind: "meridian", APIKey: "sk-ant-oat01-m"},
+	}
+	if err := llm.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	s.SetLLMProxy(llm)
+
+	// Rejects non-Claude SDK or disallowed/unknown account before creating thread.
+	for _, body := range []string{
+		`{"workspaceId":"ws-app","sdk":"antigravity","llmAccount":"openrouter"}`,
+		`{"workspaceId":"ws-app","llmAccount":"mer"}`,
+		`{"workspaceId":"ws-app","llmAccount":"missing"}`,
+	} {
+		if w := callSessions(t, s, "POST", "/v1/threads", body); w.Code != http.StatusBadRequest {
+			t.Fatalf("POST /v1/threads %s = %d %s, want 400", body, w.Code, w.Body.String())
+		}
+	}
+	if len(f.made) != 0 {
+		t.Fatalf("invalid thread requests should not call Create: %+v", f.made)
+	}
+
+	// Valid llmAccount trims whitespace and forwards to threads.Create.
+	w := callSessions(t, s, "POST", "/v1/threads", `{"workspaceId":"ws-app","llmAccount":" openrouter ","model":"deepseek/deepseek-r1"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST /v1/threads valid llmAccount: %d %s", w.Code, w.Body.String())
+	}
+	if len(f.made) != 1 || f.made[0].LLMAccount != "openrouter" || f.made[0].Model != "deepseek/deepseek-r1" {
+		t.Fatalf("threads.Create got %+v, want LLMAccount=openrouter", f.made)
 	}
 }

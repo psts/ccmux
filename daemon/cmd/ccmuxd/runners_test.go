@@ -270,14 +270,22 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 		t.Fatalf("llmAccountInfo(missing) = ok:%v err:%v, want false nil", ok, err)
 	}
 
-	// Startup recovery syncs live Claude sessions (preferring active spec on disk) and clears done ones.
+	// Startup recovery syncs live Claude sessions (preferring active spec on disk), skips corrupt specs, and clears done ones.
 	paths := runner.Paths{State: t.TempDir(), Runtime: t.TempDir()}
 	live := store.RunnerSession{ID: "s-live", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-live", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 1, UpdatedAt: 1}
-	done := store.RunnerSession{ID: "s-done", Cwd: "/tmp", Wanted: store.SessionDone, PaneID: "p-done", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 2, UpdatedAt: 2}
-	for _, r := range []store.RunnerSession{live, done} {
+	pending := store.RunnerSession{ID: "s-pending", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-pending", SDK: store.SDKAntigravity, LLMAccount: "", CreatedAt: 2, UpdatedAt: 2}
+	corrupt := store.RunnerSession{ID: "s-corrupt", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-corrupt", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 3, UpdatedAt: 3}
+	done := store.RunnerSession{ID: "s-done", Cwd: "/tmp", Wanted: store.SessionDone, PaneID: "p-done", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 4, UpdatedAt: 4}
+	for _, r := range []store.RunnerSession{live, pending, corrupt, done} {
 		if err := st.AddRunnerSession(r); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := runner.WriteSpec(paths.SpecFile("s-pending"), runner.Spec{Node: "/usr/bin/node", Script: "/bin/claude.mjs", SDK: store.SDKClaude, LLMAccount: "openrouter"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(paths.SpecFile("s-corrupt"), []byte("{not-json"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	syncRunnerLLMRoutes(st, llm, paths)
 	routes, err := llm.PaneRoutes()
@@ -287,11 +295,38 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 	if routes["p-live"] != "openrouter" {
 		t.Fatalf("startup sync missed live session: %v", routes)
 	}
+	if routes["p-pending"] != "openrouter" {
+		t.Fatalf("startup sync should prefer on-disk active spec over pending DB row: %v", routes)
+	}
+	if _, ok := routes["p-corrupt"]; ok {
+		t.Fatalf("corrupt spec must not guess from DB row: %v", routes)
+	}
 	if _, ok := routes["p-done"]; ok {
 		t.Fatalf("done session should not have a pane route: %v", routes)
 	}
 
+	// Deleted pinned account falls back to clearing pane route instead of failing restarts forever.
+	if err := llmSyncPaneRoute(llm)("p-live", "deleted-acct"); err != nil {
+		t.Fatalf("llmSyncPaneRoute(deleted) failed: %v", err)
+	}
+	routes, _ = llm.PaneRoutes()
+	if _, ok := routes["p-live"]; ok {
+		t.Fatalf("deleted pinned account should clear pane route: %v", routes)
+	}
+
+	// runnerDoors.Conversations returns nil when agy/opencode binary is absent rather than falling through to Claude.
+	doors := runnerDoors(t.TempDir(), "", "", paths, nil)
+	for _, sdk := range []string{store.SDKAntigravity, store.SDKOpenCode} {
+		list, err := doors.Conversations(context.Background(), store.RunnerSession{Cwd: t.TempDir(), SDK: sdk})
+		if err != nil || len(list) != 0 {
+			t.Fatalf("Conversations(%s) with missing binary = %v, %v; want nil, nil", sdk, list, err)
+		}
+	}
+
 	// Ending a live session clears its pane route.
+	if err := llm.SetPaneRoute("p-live", "openrouter"); err != nil {
+		t.Fatal(err)
+	}
 	live.Wanted = store.SessionDone
 	clearEndedSessionLLMRoute(llm, live)
 	routes, _ = llm.PaneRoutes()

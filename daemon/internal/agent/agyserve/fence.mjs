@@ -100,7 +100,7 @@ function extractCommands(raw) {
 function extractCommandCwds(raw) {
   const seen = new Set();
   if (raw && typeof raw === "object") {
-    for (const key of ["Cwd", "cwd"]) {
+    for (const key of ["Cwd", "cwd", "workdir", "workingDirectory"]) {
       if (typeof raw[key] === "string" && raw[key].trim()) seen.add(raw[key].trim());
     }
   }

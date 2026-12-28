@@ -833,7 +833,7 @@ export class AgyAgent {
   async handlePermissionRequest(params) {
     const tc = params?.toolCall || {};
     const tool = toolNameOf(tc);
-    const card = permissionFromACP(askID(), this.sid, params);
+    const card = permissionFromACP(askID(), this.sid, params, { noAlways: this.isOpenCode && this.hasFence });
     if (this.isOpenCode) {
       const auto = await this.openCodeAutoPermission(tool, tc, card);
       if (auto) return auto;

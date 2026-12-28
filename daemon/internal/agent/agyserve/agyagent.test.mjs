@@ -1504,14 +1504,33 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     });
     assert.deepEqual(roMissingPathDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
 
-    // 7. keepOut fence also blocks OpenCode writes targeting the kept-out folder.
+    // 7. keepOut fence also blocks OpenCode writes and bash workdir targeting the kept-out folder.
     agent.o.readOnly = false;
     agent.o.keepOut = tmp;
     const keepOutDeny = await spawnedOpts.onRequest("session/request_permission", {
-      toolCall: { toolCallId: "t8", name: "edit", kind: "edit", title: "Edit main repo", rawInput: { filePath: join(tmp, "e.go") } },
+      toolCall: { toolCallId: "t8", name: "edit", title: "Edit main repo", rawInput: { filePath: join(tmp, "e.go") } },
       options: permOpts,
     });
     assert.deepEqual(keepOutDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    const workdirDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t9", name: "bash", title: "Run in main repo", rawInput: { command: "rm -f a.go", workdir: tmp } },
+      options: permOpts,
+    });
+    assert.deepEqual(workdirDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    // 7b. Fenced OpenCode permission card suppresses "always" so user cannot disable the fence.
+    await agent.setMode("default");
+    const fencedAsk = spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t10", name: "edit", kind: "edit", title: "Edit worktree", rawInput: { filePath: "/wt/other/f.go" } },
+      options: permOpts,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    const card = agent.pendingPermissions()[0];
+    assert.deepEqual(card.always, [], "fenced OpenCode card omits always option");
+    agent.replyPermission(card.id, "always");
+    assert.deepEqual(await fencedAsk, { outcome: { outcome: "selected", optionId: "allow1" } }, "always reply downgrades to allow_once");
+    await agent.setMode("auto");
     agent.o.keepOut = "";
 
     // 8. setEffort handles "", "default", and rejects unsupported effort levels on OpenCode.

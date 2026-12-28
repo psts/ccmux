@@ -824,16 +824,18 @@
     const groups = Model.filterModelGroups(options, query);
     const matched = groups.flatMap((g) => g.options);
     const hasWanted = matched.some((o) => o.value === wanted);
-    const sig = JSON.stringify([query, hasWanted ? wanted : MODEL_PICK_PLACEHOLDER, groups]);
+    const cur = hasWanted ? null : options.find((o) => o.value === wanted);
+    const holdLabel = hasWanted ? "" : (cur ? `${cur.label} (current)` : "Select a match…");
+    const sig = JSON.stringify([query, holdLabel, groups]);
     if (select.dataset.sig !== sig) {
       select.dataset.sig = sig;
       select.textContent = "";
-      appendFilteredModelOptions(select, groups, matched, options, wanted, hasWanted);
+      appendFilteredModelOptions(select, groups, matched, holdLabel, hasWanted);
     }
     select.value = hasWanted ? wanted : MODEL_PICK_PLACEHOLDER;
   }
 
-  function appendFilteredModelOptions(select, groups, matched, options, wanted, hasWanted) {
+  function appendFilteredModelOptions(select, groups, matched, holdLabel, hasWanted) {
     if (!matched.length) {
       const empty = View.el("option", "", "No matching models");
       empty.value = MODEL_PICK_PLACEHOLDER;
@@ -842,8 +844,7 @@
       return;
     }
     if (!hasWanted) {
-      const cur = options.find((o) => o.value === wanted);
-      const hold = View.el("option", "", cur ? `${cur.label} (current)` : "Select a match…");
+      const hold = View.el("option", "", holdLabel);
       hold.value = MODEL_PICK_PLACEHOLDER;
       hold.disabled = true;
       select.appendChild(hold);
@@ -861,7 +862,7 @@
     S.accountModels.set(name, { status: "loading", models: [], at: Date.now() });
     call("GET", `/v1/llm/accounts/${encodeURIComponent(name)}/models`).then(
       (r) => { S.accountModels.set(name, { status: "ok", models: (r && r.models) || [], at: Date.now() }); schedule(); },
-      () => { S.accountModels.set(name, { status: "err", models: [], at: Date.now() }); schedule(); },
+      (e) => { S.accountModels.set(name, { status: "err", error: (e && e.message) || "could not load models", models: [], at: Date.now() }); schedule(); },
     );
   }
 
@@ -874,7 +875,8 @@
     const runningId = S.stream.info && S.stream.info.model ? S.stream.info.model : "";
     const pending = !!runningId && !!wanted && runningId !== wanted;
     const wantedName = wanted ? wantedOpt.label : `${acv.wanted} (default)`;
-    return { options, wanted: wantedOpt.value, wantedName, runningName: runningId, pending };
+    const loadError = cached && cached.status === "err" ? cached.error : "";
+    return { options, wanted: wantedOpt.value, wantedName, runningName: runningId, pending, loadError };
   }
 
   // drawModel is the header's SDK, Account, Model and Advisor pickers and the
@@ -895,6 +897,7 @@
       show("model-filter", canPick && mv.options.length > Model.MODEL_FILTER_THRESHOLD);
     }
     fillModelSelect($("model"), mv.options, filterEl ? filterEl.value : "", mv.wanted);
+    $("model").title = mv.loadError ? "Couldn't load models: " + mv.loadError : "";
     const live = !!sess && sess.state !== "done";
     const av = drawAdvisor(sess, live, mv, sv, acv);
     const advPending = live && sv.wanted === "claude" && !acv.custom && av.pending;
@@ -1530,7 +1533,7 @@
   async function pickModel(value) {
     if (value === MODEL_PICK_PLACEHOLDER) return;
     const sess = session();
-    if (!sess) { S.draftModel = value; return; }
+    if (!sess) { S.draftModel = value; drawAll(); return; }
     await act(async () => {
       await call("POST", `/v1/sessions/${sess.id}/model`, { model: value });
       sess.model = value;

@@ -116,6 +116,7 @@ func (s *Service) StartHelper(threadID int64, repo string) error {
 	}
 	helper := memberSession(th, ws, store.RoleHelper)
 	helper.SDK = lead.SDK
+	helper.LLMAccount = lead.LLMAccount
 	if lead.Model != "" {
 		helper.Model = lead.Model
 	}

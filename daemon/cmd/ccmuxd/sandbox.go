@@ -832,6 +832,8 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 		privateDir(),
 		configDir(),
 		filepath.Join(s.home, ".claude", ".credentials.json"),
+		filepath.Join(s.home, ".config", "opencode"),
+		filepath.Join(s.home, ".local", "share", "opencode"),
 		ctlSock,
 		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", uid)),
 		fmt.Sprintf("/run/user/%d/bus", uid),

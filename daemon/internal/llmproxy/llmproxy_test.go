@@ -2,9 +2,11 @@ package llmproxy
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -505,5 +507,55 @@ func TestManualOnlyRoundTripAndAccountByName(t *testing.T) {
 	}
 	if _, _, err := New(brokenStore{}).AccountByName("openrouter"); err == nil {
 		t.Fatal("AccountByName on broken store returned no error")
+	}
+}
+
+type syncStore struct {
+	mu sync.Mutex
+	m  map[string]string
+}
+
+func (s *syncStore) GetSetting(k string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.m[k], nil
+}
+
+func (s *syncStore) SetSetting(k, v string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[k] = v
+	return nil
+}
+
+func TestSetPaneRouteConcurrentPreservesAllPanes(t *testing.T) {
+	s := New(&syncStore{m: map[string]string{}})
+	accs := []Account{{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-k", ManualOnly: true}}
+	if err := s.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	const n = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs <- s.SetPaneRoute(fmt.Sprintf("p-%d", i), "openrouter")
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent SetPaneRoute error: %v", err)
+		}
+	}
+	routes, err := s.PaneRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != n {
+		t.Fatalf("lost concurrent pane routes: got %d, want %d (%v)", len(routes), n, routes)
 	}
 }

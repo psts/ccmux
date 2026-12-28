@@ -417,12 +417,15 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 	if err := sup.Restart(sess.ID); err != nil {
 		t.Fatal(err)
 	}
+	if len(synced) != 2 || synced[1] != sess.PaneID+"=" {
+		t.Fatalf("Restart after clearing account should clear pane route, got %v", synced)
+	}
 	sp2, _ := ReadSpec(paths.SpecFile(sess.ID))
 	if sp2.LLMAccount != "" || slices.Contains(sp2.Env, "CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1") {
 		t.Fatalf("after clearing account + restart, spec still had third-party env: %+v", sp2)
 	}
 
-	// Re-pin account, then switch SDK away from Claude -> clears LLMAccount.
+	// Re-pin account, then switch SDK away from Claude -> clears LLMAccount and syncs empty route on restart.
 	if err := sup.SetAccount(sess.ID, "openrouter", "qwen/qwen3-coder"); err != nil {
 		t.Fatal(err)
 	}
@@ -432,6 +435,12 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 	row, _ := st.RunnerSession(sess.ID)
 	if row.LLMAccount != "" {
 		t.Fatalf("SetSDK(antigravity) left LLMAccount=%q, want empty", row.LLMAccount)
+	}
+	if err := sup.Restart(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 3 || synced[2] != sess.PaneID+"=" {
+		t.Fatalf("Restart after SDK switch should clear pane route, got %v", synced)
 	}
 
 	// Done session refuses SetAccount.
