@@ -600,9 +600,14 @@ func TestSrtDropInTextOnlyBindsSafeTmpSSHAgentSockets(t *testing.T) {
 		SSHAgentSockets: []string{
 			"/tmp/ssh-abc/agent.1",
 			"/run/user/1000/openssh_agent",
+			"/tmp",
+			"/tmp/sub/..",
+			"/tmp/../etc/passwd",
 			"/tmp/evil\nProtectSystem=no",
 			"/tmp/bad:colon",
 			"/tmp/has space",
+			"/tmp/single'quote",
+			"/tmp/pct%h",
 		},
 	}
 	got := srtDropInText(spec)
@@ -612,7 +617,7 @@ func TestSrtDropInTextOnlyBindsSafeTmpSSHAgentSockets(t *testing.T) {
 	if !strings.Contains(got, "BindReadOnlyPaths=/tmp/ssh-abc/agent.1\n") {
 		t.Fatalf("missing safe /tmp ssh agent bind: %q", got)
 	}
-	for _, forbidden := range []string{"runner.sock", "dev-mux.sock", "openssh_agent", "ProtectSystem=no", "bad:colon", "has space"} {
+	for _, forbidden := range []string{"runner.sock", "dev-mux.sock", "openssh_agent", "etc/passwd", "ProtectSystem=no", "bad:colon", "has space", "single'quote", "pct%h", "BindReadOnlyPaths=/tmp\n"} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("drop-in unexpectedly contained %q: %q", forbidden, got)
 		}

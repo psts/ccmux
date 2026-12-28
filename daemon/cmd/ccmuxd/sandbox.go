@@ -371,16 +371,16 @@ func (s *sandbox) effectiveSSHOptIn(sess store.RunnerSession, res resolvedSessio
 
 func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) string {
 	type sigInput struct {
-		GlobalOn       bool             `json:"globalOn"`
-		Mode           walls.RepoMode   `json:"mode"`
-		GlobalExtra    []string         `json:"globalExtra,omitempty"`
-		Role           string           `json:"role,omitempty"`
-		Policy         walls.RepoPolicy `json:"policy,omitempty"`
-		SharedRepo     string           `json:"sharedRepo,omitempty"`
-		ChromePoolPort int              `json:"chromePoolPort,omitempty"`
-		SiblingPorts   []siblingSig     `json:"siblingPorts,omitempty"`
-		TunnelPorts    []int            `json:"tunnelPorts,omitempty"`
-		SSHAuthSock    string           `json:"sshAuthSock,omitempty"`
+		GlobalOn        bool             `json:"globalOn"`
+		Mode            walls.RepoMode   `json:"mode"`
+		GlobalExtra     []string         `json:"globalExtra,omitempty"`
+		Role            string           `json:"role,omitempty"`
+		Policy          walls.RepoPolicy `json:"policy,omitempty"`
+		SharedRepo      string           `json:"sharedRepo,omitempty"`
+		ChromePoolPort  int              `json:"chromePoolPort,omitempty"`
+		SiblingPorts    []siblingSig     `json:"siblingPorts,omitempty"`
+		TunnelPorts     []int            `json:"tunnelPorts,omitempty"`
+		SSHAgentSockets []string         `json:"sshAgentSockets,omitempty"`
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
@@ -395,7 +395,7 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 				}
 				in.SiblingPorts = s.siblingSignature(sess, res)
 				if res.policy.SSHOptIn == walls.SSHOptInAgent {
-					in.SSHAuthSock = walls.SrtSSHAuthSock(s.hostSSHAuthSock())
+					in.SSHAgentSockets = walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())
 				}
 			} else {
 				// Strict mode ignores Standard-only allowlists; hash only Mode and DenyRepoEnv.
@@ -815,8 +815,14 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 	case walls.SSHOptInReadOnly:
 		// ~/.ssh is intentionally exposed read-only for this repo's Standard sessions.
 	case walls.SSHOptInAgent:
-		// Verify private key files inside ~/.ssh remain hidden while config/known_hosts are readable.
-		checks = append(checks, walls.SrtSSHAgentDenyRead(s.home)...)
+		// Verify private key files inside ~/.ssh remain hidden while
+		// config/known_hosts (and any forwarded SSH_AUTH_SOCK under ~/.ssh) stay readable.
+		agentSocks := walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())
+		for _, p := range walls.SrtSSHAgentDenyRead(s.home) {
+			if !slices.Contains(agentSocks, p) {
+				checks = append(checks, p)
+			}
+		}
 	default:
 		checks = append(checks, filepath.Join(s.home, ".ssh"))
 	}

@@ -489,17 +489,46 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 		filepath.Join(git.Common, "config"),
 		filepath.Join(git.Common, "config.worktree"),
 		filepath.Join(git.Common, "modules"),
-		filepath.Join(git.Common, "worktrees"),
 	}
-	if git.Dir != git.Common {
-		deny = append(deny,
-			filepath.Join(repo, ".git"),
-			filepath.Join(git.Dir, "commondir"),
-			filepath.Join(git.Dir, "gitdir"),
-			filepath.Join(git.Dir, "config.worktree"),
-		)
+	wtDeny, err := worktreeMetaDenyWrite(git, repo)
+	if err != nil {
+		return nil, err
 	}
+	deny = append(deny, wtDeny...)
 	return clean(deny), nil
+}
+
+// worktreeMetaDenyWrite seals sibling worktrees' admin metadata without
+// overlaying a linked worktree's own git.Dir read-only.
+func worktreeMetaDenyWrite(git Git, repo string) ([]string, error) {
+	worktreesDir := filepath.Join(git.Common, "worktrees")
+	if git.Dir == git.Common {
+		return []string{worktreesDir}, nil
+	}
+	deny := []string{
+		filepath.Join(repo, ".git"),
+		filepath.Join(git.Dir, "commondir"),
+		filepath.Join(git.Dir, "gitdir"),
+		filepath.Join(git.Dir, "config.worktree"),
+	}
+	if !pathUnderAny(git.Dir, []string{worktreesDir}) {
+		return append(deny, worktreesDir), nil
+	}
+	entries, err := os.ReadDir(worktreesDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return deny, nil
+		}
+		return nil, fmt.Errorf("read %s to seal sibling worktrees: %w", worktreesDir, err)
+	}
+	cleanDir := filepath.Clean(git.Dir)
+	for _, e := range entries {
+		p := filepath.Clean(filepath.Join(worktreesDir, e.Name()))
+		if p != cleanDir {
+			deny = append(deny, p)
+		}
+	}
+	return deny, nil
 }
 
 func repoGitIfPresent(repo string) (Git, bool, error) {
@@ -637,7 +666,7 @@ func SrtApplySSHOptIn(denyRead []string, home, sshOptIn, sshAuthSock string) (de
 	}
 	out := filterOutSet(denyRead, drop)
 	if sshOptIn == SSHOptInAgent {
-		out = append(out, SrtSSHAgentDenyRead(home)...)
+		out = append(out, filterOutSet(SrtSSHAgentDenyRead(home), hostSocks)...)
 	} else {
 		out = append(out, hostSocks...)
 	}

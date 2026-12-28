@@ -215,7 +215,7 @@ func isSafeTmpBindPath(clean string) bool {
 		return false
 	}
 	for _, r := range clean {
-		if r <= 0x20 || r == 0x7f || r == ':' || r == '"' || r == '\\' {
+		if r <= 0x20 || r == 0x7f || r == ':' || r == '"' || r == '\\' || r == '\'' || r == '%' {
 			return false
 		}
 	}

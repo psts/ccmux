@@ -52,8 +52,11 @@ type Status struct {
 // none/unresolved). A non-repo returns {IsGitRepo:false}; a transient exec
 // failure returns an error so the caller keeps its previous status.
 func Full(ctx context.Context, repoPath, defaultBranch string) (*Status, error) {
-	statusArgs := append(neutralizeFilterFlags(ctx, repoPath), "status", "--porcelain=v2", "--branch", "--ignore-submodules=all")
-	out, code, err := run(ctx, repoPath, statusArgs...)
+	filterEnv, err := neutralizeFilterEnv(ctx, repoPath)
+	if err != nil {
+		return nil, err
+	}
+	out, code, err := runWithEnv(ctx, repoPath, filterEnv, "status", "--porcelain=v2", "--branch", "--ignore-submodules=all")
 	if code == 128 {
 		return &Status{}, nil // genuinely not a git repo
 	}
@@ -217,11 +220,27 @@ func appendFile(bucket *[]File, f File) {
 }
 
 // pollEnv is git's environment for the status poll. GIT_OPTIONAL_LOCKS=0
-// stops "git status" from taking .git/index.lock to refresh the index:
-// polling every repo every few seconds, it would otherwise hold that lock
-// often enough to make the task merge read the repo as busy, and to make
-// a person's own git command fail with "index.lock exists".
-func pollEnv() []string { return append(os.Environ(), "GIT_OPTIONAL_LOCKS=0") }
+// stops "git status" from taking .git/index.lock to refresh the index. Any
+// inherited GIT_CONFIG_* override vars are stripped so neutralizeFilterEnv has
+// exclusive control over GIT_CONFIG_COUNT/KEY/VALUE.
+func pollEnv() []string {
+	raw := os.Environ()
+	out := make([]string, 0, len(raw)+1)
+	for _, kv := range raw {
+		if isGitConfigOverrideEnv(kv) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "GIT_OPTIONAL_LOCKS=0")
+}
+
+func isGitConfigOverrideEnv(kv string) bool {
+	return strings.HasPrefix(kv, "GIT_CONFIG_COUNT=") ||
+		strings.HasPrefix(kv, "GIT_CONFIG_KEY_") ||
+		strings.HasPrefix(kv, "GIT_CONFIG_VALUE_") ||
+		strings.HasPrefix(kv, "GIT_CONFIG_PARAMETERS=")
+}
 
 // safeGitFlags prevents host-side git polling from executing repo-controlled
 // fsmonitor, hook, or submodule commands if a workspace's .git is tampered with.
@@ -233,29 +252,57 @@ var safeGitFlags = []string{
 	"-c", "diff.ignoreSubmodules=all",
 }
 
-// neutralizeFilterFlags discovers any filter.<name>.(clean|smudge|process)
+// neutralizeFilterEnv discovers any filter.<name>.(clean|smudge|process)
 // entries in repoPath's git config (git config never runs filters) and returns
-// `-c <key>=` overrides so `git status` cannot execute repo-defined filters.
-func neutralizeFilterFlags(ctx context.Context, repoPath string) []string {
+// GIT_CONFIG_COUNT/KEY/VALUE env overrides (Git >= 2.31) so filter subsection
+// names containing '=' cannot bypass `-c` parsing. Fails closed on config
+// scan errors other than exit 1 (no matches).
+func neutralizeFilterEnv(ctx context.Context, repoPath string) ([]string, error) {
 	out, code, err := run(ctx, repoPath, "config", "--name-only", "-z", "--get-regexp", `^filter\..*\.(clean|smudge|process)$`)
-	if err != nil || code != 0 || out == "" {
+	if err != nil {
+		return nil, fmt.Errorf("git config filter scan: %w", err)
+	}
+	if code == 1 {
+		return nil, nil
+	}
+	if code != 0 {
+		return nil, fmt.Errorf("git config filter scan exit %d", code)
+	}
+	return buildFilterOverrideEnv(out), nil
+}
+
+func buildFilterOverrideEnv(out string) []string {
+	if out == "" {
 		return nil
 	}
 	seen := map[string]bool{}
-	var flags []string
+	var keys []string
 	for _, key := range strings.Split(out, "\x00") {
 		if key == "" || seen[key] {
 			continue
 		}
 		seen[key] = true
-		flags = append(flags, "-c", key+"=")
+		keys = append(keys, key)
 	}
-	return flags
+	if len(keys) == 0 {
+		return nil
+	}
+	env := make([]string, 0, 1+2*len(keys))
+	env = append(env, "GIT_CONFIG_COUNT="+strconv.Itoa(len(keys)))
+	for i, key := range keys {
+		env = append(env, fmt.Sprintf("GIT_CONFIG_KEY_%d=%s", i, key))
+		env = append(env, fmt.Sprintf("GIT_CONFIG_VALUE_%d=", i))
+	}
+	return env
 }
 
 // run executes git in dir with a hard timeout, returning stdout and the exit
 // code. code -1 with an error means git couldn't run at all (transient).
 func run(ctx context.Context, dir string, args ...string) (string, int, error) {
+	return runWithEnv(ctx, dir, nil, args...)
+}
+
+func runWithEnv(ctx context.Context, dir string, extraEnv []string, args ...string) (string, int, error) {
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	full := make([]string, 0, len(safeGitFlags)+len(args))
@@ -263,7 +310,7 @@ func run(ctx context.Context, dir string, args ...string) (string, int, error) {
 	full = append(full, args...)
 	cmd := exec.CommandContext(cctx, "git", full...)
 	cmd.Dir = dir
-	cmd.Env = pollEnv()
+	cmd.Env = append(pollEnv(), extraEnv...)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
 	if err := cmd.Run(); err != nil {

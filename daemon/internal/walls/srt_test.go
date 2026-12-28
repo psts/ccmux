@@ -401,4 +401,68 @@ func TestSrtApplySSHOptIn(t *testing.T) {
 	if gotSymAgentSock != symLinkSock || !slices.Contains(gotSymAllow, customSock) {
 		t.Fatalf("symlink agent: sock=%q allow=%v deny=%v", gotSymAgentSock, gotSymAllow, gotSymAgent)
 	}
+
+	// 5. Socket living inside ~/.ssh/ must not remain in denyRead under "agent".
+	inSSHSock := filepath.Join(sshDir, "ssh_auth_sock")
+	if err := os.Symlink(customSock, inSSHSock); err != nil {
+		t.Fatal(err)
+	}
+	gotInSSH, _, gotInSSHSock := SrtApplySSHOptIn(baseDeny, home, SSHOptInAgent, inSSHSock)
+	if gotInSSHSock != inSSHSock || slices.Contains(gotInSSH, inSSHSock) || slices.Contains(gotInSSH, customSock) {
+		t.Fatalf("in-ssh agent sock must be unmasked: sock=%q deny=%v", gotInSSHSock, gotInSSH)
+	}
+}
+
+func TestSrtRepoStandardDenyWriteLinkedWorktreeKeepsOwnGitDirWritable(t *testing.T) {
+	base := t.TempDir()
+	mainRepo := filepath.Join(base, "main")
+	dotGit := filepath.Join(mainRepo, ".git")
+	ownWTDir := filepath.Join(dotGit, "worktrees", "wt-own")
+	sibWTDir := filepath.Join(dotGit, "worktrees", "wt-sibling")
+	wtPath := filepath.Join(base, "wt-own")
+	for _, d := range []string{dotGit, ownWTDir, sibWTDir, wtPath} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ownWTDir, "commondir"), []byte("../..\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ownWTDir, "gitdir"), []byte(filepath.Join(wtPath, ".git")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wtPath, ".git"), []byte("gitdir: "+ownWTDir+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Main repo seals all of .git/worktrees.
+	mainDeny, err := SrtRepoStandardDenyWrite(mainRepo)
+	if err != nil {
+		t.Fatalf("main SrtRepoStandardDenyWrite: %v", err)
+	}
+	if !slices.Contains(mainDeny, filepath.Join(dotGit, "worktrees")) {
+		t.Fatalf("main repo denyWrite missing .git/worktrees: %v", mainDeny)
+	}
+
+	// Linked worktree keeps its own git.Dir writable while sealing sibling worktrees and metadata.
+	wtDeny, err := SrtRepoStandardDenyWrite(wtPath)
+	if err != nil {
+		t.Fatalf("linked worktree SrtRepoStandardDenyWrite: %v", err)
+	}
+	if slices.Contains(wtDeny, filepath.Join(dotGit, "worktrees")) || slices.Contains(wtDeny, ownWTDir) {
+		t.Fatalf("linked worktree denyWrite must not overlay own git.Dir: %v", wtDeny)
+	}
+	for _, want := range []string{
+		sibWTDir,
+		filepath.Join(wtPath, ".git"),
+		filepath.Join(ownWTDir, "commondir"),
+		filepath.Join(ownWTDir, "gitdir"),
+		filepath.Join(ownWTDir, "config.worktree"),
+		filepath.Join(dotGit, "hooks"),
+		filepath.Join(dotGit, "config"),
+	} {
+		if !slices.Contains(wtDeny, want) {
+			t.Errorf("linked worktree denyWrite missing %s: %v", want, wtDeny)
+		}
+	}
 }
