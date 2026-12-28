@@ -2,6 +2,7 @@ package llmproxy
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -915,5 +916,43 @@ func TestPaneOverridePinsManualOnlyAndOpenAI(t *testing.T) {
 	ok, err := s.PoolAllKeyed("p-or", []string{"anthropic", "openai", "claude"}, nil, true)
 	if err != nil || !ok {
 		t.Fatalf("PoolAllKeyed(p-or) = %v, %v; want true, nil", ok, err)
+	}
+}
+
+func TestPoolAllKeyedForRoute(t *testing.T) {
+	accs := []Account{
+		{Name: "anth-keyless", Kind: "anthropic", BaseURL: "https://api.anthropic.com"},
+		{Name: "sub-keyed", Kind: "claude", BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-oat01-a"},
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "or-key", ManualOnly: true},
+	}
+	s := configured(t, accs, "")
+	if err := s.SetPaneRoute("p-live", "openrouter"); err != nil {
+		t.Fatal(err)
+	}
+	kinds := []string{"claude", "anthropic"}
+
+	// Mixed keyed+keyless tier-2 pool: clearing override (route="") returns false.
+	if ok, err := s.PoolAllKeyedForRoute("p-live", "", kinds, nil, true); err != nil || ok {
+		t.Fatalf("PoolAllKeyedForRoute(p-live, \"\") = %v, %v; want false, nil", ok, err)
+	}
+	// Non-manual keyed override can still fail over to keyless sibling -> false.
+	if ok, err := s.PoolAllKeyedForRoute("p-new", "sub-keyed", kinds, nil, true); err != nil || ok {
+		t.Fatalf("PoolAllKeyedForRoute(p-new, sub-keyed) = %v, %v; want false, nil", ok, err)
+	}
+	// Keyed ManualOnly/openai override pins alone -> true.
+	if ok, err := s.PoolAllKeyedForRoute("p-new", "openrouter", kinds, nil, true); err != nil || !ok {
+		t.Fatalf("PoolAllKeyedForRoute(p-new, openrouter) = %v, %v; want true, nil", ok, err)
+	}
+	// Unknown non-empty target route fails closed with ErrUnknownAccount even when tier-2 has a pool.
+	if ok, err := s.PoolAllKeyedForRoute("p-new", "deleted-acct", kinds, nil, true); ok || !errors.Is(err, ErrUnknownAccount) {
+		t.Fatalf("PoolAllKeyedForRoute(p-new, deleted-acct) = %v, %v; want false, ErrUnknownAccount", ok, err)
+	}
+	// None of the prospective evaluations mutated llm_pane_routes.
+	routes, err := s.PaneRoutes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(routes) != 1 || routes["p-live"] != "openrouter" {
+		t.Fatalf("llm_pane_routes mutated by PoolAllKeyedForRoute: %v", routes)
 	}
 }

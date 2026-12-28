@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
@@ -306,16 +307,67 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 		t.Fatalf("done session should not have a pane route: %v", routes)
 	}
 
-	// Deleted pinned account fails closed in llmSyncPaneRoute with ErrUnknownAccount.
+	// Deleted pinned account fails closed in llmSyncPaneRoute with ErrUnknownAccount without mutating routes.
 	if err := llmSyncPaneRoute(llm)("p-live", "deleted-acct"); !errors.Is(err, llmproxy.ErrUnknownAccount) {
 		t.Fatalf("llmSyncPaneRoute(deleted) = %v, want ErrUnknownAccount", err)
 	}
-	// proxyHoldsAuthForRoute evaluates target route without mutating llm_pane_routes.
-	if !proxyHoldsAuthForRoute(llm, nil, "p-new", "claude", "openrouter") {
+	routes, _ = llm.PaneRoutes()
+	if routes["p-live"] != "openrouter" {
+		t.Fatalf("failed llmSyncPaneRoute mutated p-live route: %v", routes)
+	}
+
+	// proxyHoldsAuthForRoute with a real harness registry evaluates tier-2 rules without mutating llm_pane_routes.
+	reg := harness.New(st)
+	if !proxyHoldsAuthForRoute(llm, reg, "p-new", "claude", "openrouter") {
 		t.Fatal("proxyHoldsAuthForRoute(openrouter) = false, want true")
 	}
-	if proxyHoldsAuthForRoute(llm, nil, "p-live", "claude", "") {
-		t.Fatal("proxyHoldsAuthForRoute(passthrough default) = true, want false")
+	// Harness tier-2 pool for "claude" contains keyed account "sub", so route="" is all-keyed.
+	if !proxyHoldsAuthForRoute(llm, reg, "p-live", "claude", "") {
+		t.Fatal("proxyHoldsAuthForRoute(tier-2 keyed claude pool) = false, want true")
+	}
+	// Unknown account fails closed to false.
+	if proxyHoldsAuthForRoute(llm, reg, "p-new", "claude", "deleted-acct") {
+		t.Fatal("proxyHoldsAuthForRoute(deleted-acct) = true, want false")
+	}
+	// Adding a keyless anthropic account makes the tier-2 pool mixed (not all keyed).
+	accsWithKeyless := append(append([]llmproxy.Account(nil), accs...), llmproxy.Account{Name: "anth-pass", Kind: "anthropic", BaseURL: "https://api.anthropic.com"})
+	if err := llm.Apply(&accsWithKeyless, nil); err != nil {
+		t.Fatal(err)
+	}
+	if proxyHoldsAuthForRoute(llm, reg, "p-live", "claude", "") {
+		t.Fatal("proxyHoldsAuthForRoute(mixed tier-2 pool) = true, want false")
+	}
+
+	// runnerSessionEnv updates CLAUDE_CODE_OAUTH_TOKEN for keyed <-> passthrough transitions,
+	// skips non-Claude SDKs, and requires ANTHROPIC_BASE_URL to be present.
+	mgr := manager.New(context.Background(), &tmux.Server{Socket: "ccmux-env-test"}, st)
+	mgr.Harnesses = reg
+	mgr.LocalURL = "http://127.0.0.1:7900"
+	mgr.ProxyHoldsAuth = func(paneID, h string) bool { return proxyHoldsAuth(llm, mgr.Harnesses, paneID, h) }
+	// Stored route on p-live is openrouter (keyed), target is "" (mixed/passthrough) -> placeholder must be deleted.
+	envToPass := runnerSessionEnv(mgr, llm, store.RunnerSession{ID: "s-live", PaneID: "p-live", SDK: store.SDKClaude, LLMAccount: ""})
+	if _, has := envToPass["CLAUDE_CODE_OAUTH_TOKEN"]; has {
+		t.Fatalf("keyed->passthrough transition leaked CLAUDE_CODE_OAUTH_TOKEN: %v", envToPass)
+	}
+	// Stored route on p-new is empty (mixed/passthrough), target is openrouter (keyed) -> placeholder must be stamped.
+	envToKeyed := runnerSessionEnv(mgr, llm, store.RunnerSession{ID: "s-new", PaneID: "p-new", SDK: store.SDKClaude, LLMAccount: "openrouter"})
+	if envToKeyed["CLAUDE_CODE_OAUTH_TOKEN"] != llmproxy.ProxyOAuthPlaceholder {
+		t.Fatalf("passthrough->keyed transition missing placeholder: %v", envToKeyed)
+	}
+	// Non-Claude SDK must not get placeholder stamped via runnerSessionEnv.
+	envAgy := runnerSessionEnv(mgr, llm, store.RunnerSession{ID: "s-agy", PaneID: "p-new", SDK: store.SDKAntigravity, LLMAccount: "openrouter"})
+	if _, has := envAgy["CLAUDE_CODE_OAUTH_TOKEN"]; has {
+		t.Fatalf("non-Claude SDK should not stamp CLAUDE_CODE_OAUTH_TOKEN: %v", envAgy)
+	}
+	// Without ANTHROPIC_BASE_URL (LocalURL empty), runnerSessionEnv must not stamp CLAUDE_CODE_OAUTH_TOKEN.
+	mgr.LocalURL = ""
+	envNoProxy := runnerSessionEnv(mgr, llm, store.RunnerSession{ID: "s-noproxy", PaneID: "p-new", SDK: store.SDKClaude, LLMAccount: "openrouter"})
+	if _, has := envNoProxy["CLAUDE_CODE_OAUTH_TOKEN"]; has {
+		t.Fatalf("without ANTHROPIC_BASE_URL, runnerSessionEnv must not stamp placeholder: %v", envNoProxy)
+	}
+	routes, _ = llm.PaneRoutes()
+	if _, leaked := routes["p-new"]; leaked {
+		t.Fatalf("prospective auth checks mutated llm_pane_routes: %v", routes)
 	}
 
 	// runnerDoors.Conversations returns nil when agy/opencode binary is absent rather than falling through to Claude.

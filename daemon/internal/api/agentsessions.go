@@ -280,7 +280,7 @@ func (s *Server) AgentStart(sess store.RunnerSession) (runner.AgentStart, error)
 	if h.Name != harness.Builtin {
 		return runner.AgentStart{}, fmt.Errorf("its base now runs on the %s harness, which starts in a terminal: remove this agent from the window and add it again", h.Name)
 	}
-	opts, err := s.agentSessionOpts(d, h, sess)
+	opts, route, err := s.agentSessionOpts(d, h, sess)
 	if err != nil {
 		return runner.AgentStart{}, err
 	}
@@ -291,30 +291,28 @@ func (s *Server) AgentStart(sess store.RunnerSession) (runner.AgentStart, error)
 	for _, p := range problems {
 		log.Printf("agent %s: %s", d.Name, p)
 	}
-	return runner.AgentStart{Args: agent.ClaudeRunnerArgs(d, s.agents.Dir(d.Name), opts), Env: vars, Model: d.Model, Version: d.Version}, nil
+	return runner.AgentStart{Args: agent.ClaudeRunnerArgs(d, s.agents.Dir(d.Name), opts), Env: vars, Model: d.Model, Version: d.Version, Route: route}, nil
 }
 
 // agentSessionOpts prepares one start of d's session and returns what its
-// flags are made from: the window's folders, the env files, the walls and,
-// for an isolated base, its capabilities.
-func (s *Server) agentSessionOpts(d agent.Definition, h harness.Harness, sess store.RunnerSession) (agent.LaunchOpts, error) {
+// flags are made from (the window's folders, the env files, the walls and,
+// for an isolated base, its capabilities) plus the LLM route its base pins.
+// The supervisor commits the route to llm_pane_routes after the spec writes.
+func (s *Server) agentSessionOpts(d agent.Definition, h harness.Harness, sess store.RunnerSession) (agent.LaunchOpts, string, error) {
 	dirs, shared, _, msg := s.windowDirsOfPane(sess.PaneID)
 	if msg != "" {
-		return agent.LaunchOpts{}, errors.New(msg)
+		return agent.LaunchOpts{}, "", errors.New(msg)
 	}
 	route, err := s.agentHomeReady(d, h, sess.Cwd)
 	if err != nil {
-		return agent.LaunchOpts{}, err
-	}
-	if err := s.mgr.RouteLLM(sess.PaneID, route); err != nil {
-		return agent.LaunchOpts{}, err
+		return agent.LaunchOpts{}, "", err
 	}
 	opts, err := launchOpts(d, h.Name, sess.Cwd, dirs, shared, "", 0)
 	if err != nil || !d.Isolated {
-		return opts, err
+		return opts, route, err
 	}
 	opts.Isolated, err = s.isolatedSession(d)
-	return opts, err
+	return opts, route, err
 }
 
 // isolatedSession resolves an isolated base's capabilities for a session.

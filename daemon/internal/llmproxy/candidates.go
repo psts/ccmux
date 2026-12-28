@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"strings"
 )
 
 // Candidate resolution: which accounts may answer one pane's request, and in
@@ -178,6 +179,10 @@ func (s *Service) PoolAllKeyedForRoute(paneID, route string, kinds, order []stri
 	st, err := s.readRouteState()
 	if err != nil {
 		return false, err
+	}
+	route = strings.TrimSpace(route)
+	if route != "" && findAccount(st.accounts, route) == nil {
+		return false, fmt.Errorf("pane route %q %w", route, ErrUnknownAccount)
 	}
 	routes := make(map[string]string, len(st.paneRoutes)+1)
 	for k, v := range st.paneRoutes {

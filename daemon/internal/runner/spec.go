@@ -336,6 +336,9 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	if err != nil {
 		return Spec{}, fmt.Errorf("session runner: %w", err)
 	}
+	if sess.Kind == store.SessionAgent {
+		return c.agentSpec(sess, paths, script, node)
+	}
 	env, err := c.claudeCompatEnv(sess, c.env(sess))
 	if err != nil {
 		return Spec{}, fmt.Errorf("session runner: %w", err)
@@ -343,9 +346,6 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	sp := Spec{
 		Node: node, Script: script, Dir: sess.Cwd, Env: env,
 		Runs: RunsMark(c.Claude, script, c.RunnerCode), SDK: store.SDKClaude, LLMAccount: sess.LLMAccount,
-	}
-	if sess.Kind == store.SessionAgent {
-		return c.agentSpec(sp, sess, paths)
 	}
 	files, err := c.attach(&sp, sess, paths)
 	if err != nil {

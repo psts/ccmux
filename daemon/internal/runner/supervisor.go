@@ -728,13 +728,12 @@ func (s *Supervisor) park(id, text string) error {
 	return nil
 }
 
-func (s *Supervisor) syncPaneRoute(sess store.RunnerSession) error {
+func (s *Supervisor) syncPaneRoute(sess store.RunnerSession, route string) error {
 	if s.cfg.SyncPaneRoute == nil || sess.PaneID == "" {
 		return nil
 	}
-	route := ""
-	if sess.SDKName() == store.SDKClaude {
-		route = sess.LLMAccount
+	if sess.SDKName() != store.SDKClaude {
+		route = ""
 	}
 	if err := s.cfg.SyncPaneRoute(sess.PaneID, route); err != nil {
 		return fmt.Errorf("sync pane llm route: %w", err)
@@ -775,7 +774,7 @@ func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
 	if err := s.keepAgentVersion(sess, sp.AgentVersion); err != nil {
 		return err
 	}
-	return s.syncPaneRoute(sess)
+	return s.syncPaneRoute(sess, sp.LLMAccount)
 }
 
 // start writes the spec and starts the session's unit. The runner resumes

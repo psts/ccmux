@@ -265,9 +265,10 @@ export function permissionFromACP(id, sessionID, params, opts = {}) {
   const input = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
   const tool = toolNameOf(tc);
   const options = Array.isArray(params?.options) ? params.options : [];
-  const isAlwaysOption = (o) => o.kind === "allow_always" || /always/i.test(o.kind || o.optionId || "");
+  const isAlwaysOption = (o) => o.kind === "allow_always"
+    || /always/i.test(`${o.kind || ""} ${o.optionId || ""} ${o.name || ""}`);
   const allowOnce = options.find((o) => o.kind === "allow_once")
-    || options.find((o) => /allow/i.test(o.kind || o.optionId || "") && !isAlwaysOption(o));
+    || options.find((o) => /allow/i.test(`${o.kind || ""} ${o.optionId || ""}`) && !isAlwaysOption(o));
   const allowAlways = opts.noAlways ? null : options.find((o) => o.kind === "allow_always");
   const rejectOnce = options.find((o) => o.kind === "reject_once") || options.find((o) => /reject|deny/i.test(o.kind || o.optionId || ""));
   const request = {

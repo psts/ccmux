@@ -328,3 +328,55 @@ test("infoFromSessionResult and effortConfigIdFromSessionResult handle opencode 
   assert.equal(legacy.model, "openai/gpt-5.6-max");
   assert.equal(legacy.models[0].value, "openai/gpt-5.6-max");
 });
+
+test("permissionFromACP with noAlways never binds allowOnce to always-allow option shapes", () => {
+  const baseParams = { toolCall: { toolCallId: "tc-1", kind: "execute", title: "bash", rawInput: { command: "ls" } } };
+
+  // Truthy non-always kind with always in optionId must not slip past isAlwaysOption.
+  const c1 = permissionFromACP("p1", "s1", {
+    ...baseParams,
+    options: [
+      { optionId: "allow_always", kind: "allow" },
+      { optionId: "reject1", kind: "reject_once" },
+    ],
+  }, { noAlways: true });
+  assert.deepEqual(c1.request.always, []);
+  assert.deepEqual(c1.resolveReply("once"), { outcome: { outcome: "selected", optionId: "reject1" } });
+
+  // Omitted kind with always in optionId must not bind allowOnce.
+  const c2 = permissionFromACP("p2", "s1", {
+    ...baseParams,
+    options: [
+      { optionId: "allow_always" },
+      { optionId: "reject1", kind: "reject_once" },
+    ],
+  }, { noAlways: true });
+  assert.deepEqual(c2.resolveReply("once"), { outcome: { outcome: "selected", optionId: "reject1" } });
+
+  // Always in option name with generic kind/optionId must not bind allowOnce.
+  const c3 = permissionFromACP("p3", "s1", {
+    ...baseParams,
+    options: [
+      { optionId: "allow1", kind: "allow", name: "Always allow" },
+      { optionId: "reject1", kind: "reject_once" },
+    ],
+  }, { noAlways: true });
+  assert.deepEqual(c3.resolveReply("once"), { outcome: { outcome: "selected", optionId: "reject1" } });
+
+  // Always-only payload with no reject_once cancels instead of selecting allow_always.
+  const c4 = permissionFromACP("p4", "s1", {
+    ...baseParams,
+    options: [{ optionId: "always1", kind: "allow_always" }],
+  }, { noAlways: true });
+  assert.deepEqual(c4.resolveReply("once"), { outcome: { outcome: "cancelled" } });
+
+  // Non-always custom allow option still works for allowOnce fallback.
+  const c5 = permissionFromACP("p5", "s1", {
+    ...baseParams,
+    options: [
+      { optionId: "allow_once_custom", kind: "allow" },
+      { optionId: "reject1", kind: "reject_once" },
+    ],
+  }, { noAlways: true });
+  assert.deepEqual(c5.resolveReply("once"), { outcome: { outcome: "selected", optionId: "allow_once_custom" } });
+});

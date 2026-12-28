@@ -277,3 +277,51 @@ func TestAStartCanSayWhichConversationItWants(t *testing.T) {
 		t.Fatalf("an ended session does not sleep: %v", err)
 	}
 }
+
+func TestAnAgentPinnedRouteReachesSessionEnvAndSyncPaneRoute(t *testing.T) {
+	a := newAgentRig(t)
+	a.start.Route = "zai"
+	a.sup.cfg.AccountInfo = func(name string) (string, bool, bool, error) {
+		if name == "zai" {
+			return "anthropic", true, true, nil
+		}
+		return "", false, false, nil
+	}
+	var seenEnvAccount string
+	a.sup.cfg.SessionEnv = func(sess store.RunnerSession) map[string]string {
+		seenEnvAccount = sess.LLMAccount
+		return map[string]string{"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-ccmux-proxy"}
+	}
+	var syncedPane, syncedRoute string
+	a.sup.cfg.SyncPaneRoute = func(paneID, route string) error {
+		syncedPane, syncedRoute = paneID, route
+		return nil
+	}
+
+	sess, err := a.sup.Create(agentSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := argsOf(t, a.rig, sess.ID)
+	if seenEnvAccount != "zai" {
+		t.Fatalf("SessionEnv saw LLMAccount = %q, want zai", seenEnvAccount)
+	}
+	if sp.LLMAccount != "zai" {
+		t.Fatalf("spec.LLMAccount = %q, want zai", sp.LLMAccount)
+	}
+	if syncedPane != "pane-radar" || syncedRoute != "zai" {
+		t.Fatalf("SyncPaneRoute got (%q, %q), want (pane-radar, zai)", syncedPane, syncedRoute)
+	}
+	envMap := map[string]string{}
+	for _, kv := range sp.Env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			envMap[k] = v
+		}
+	}
+	if envMap["CLAUDE_CODE_OAUTH_TOKEN"] != "sk-ant-oat01-ccmux-proxy" {
+		t.Fatalf("missing proxy oauth placeholder in agent spec env: %v", envMap)
+	}
+	if envMap["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] != "1" || envMap["ANTHROPIC_DEFAULT_HAIKU_MODEL"] != "sonnet" {
+		t.Fatalf("missing third-party compat env for pinned agent route: %v", envMap)
+	}
+}

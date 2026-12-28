@@ -271,15 +271,7 @@ func runnerConfig(w runnerWiring, claude, agy, opencode string) runner.Config {
 		// sessions, evaluate ProxyOAuthPlaceholder against the target
 		// LLMAccount so BuildSpec is accurate before syncPaneRoute runs.
 		SessionEnv: func(sess store.RunnerSession) map[string]string {
-			env := sessionEnv(w.mgr, sess)
-			if w.llm != nil && sess.PaneID != "" && sess.SDKName() == store.SDKClaude {
-				if proxyHoldsAuthForRoute(w.llm, w.mgr.Harnesses, sess.PaneID, "claude", sess.LLMAccount) {
-					env["CLAUDE_CODE_OAUTH_TOKEN"] = llmproxy.ProxyOAuthPlaceholder
-				} else {
-					delete(env, "CLAUDE_CODE_OAUTH_TOKEN")
-				}
-			}
-			return env
+			return runnerSessionEnv(w.mgr, w.llm, sess)
 		},
 		// What its group and repo chose from the catalog, and nothing else of
 		// the user's Claude setup (loadouts.go). The day-one choices are
@@ -304,6 +296,18 @@ func runnerConfig(w runnerWiring, claude, agy, opencode string) runner.Config {
 		// account and SDK changes only take effect on restart.
 		SyncPaneRoute: llmSyncPaneRoute(w.llm),
 	}
+}
+
+func runnerSessionEnv(mgr *manager.Manager, llm *llmproxy.Service, sess store.RunnerSession) map[string]string {
+	env := sessionEnv(mgr, sess)
+	if llm != nil && sess.PaneID != "" && sess.SDKName() == store.SDKClaude && env["ANTHROPIC_BASE_URL"] != "" {
+		if proxyHoldsAuthForRoute(llm, mgr.Harnesses, sess.PaneID, "claude", sess.LLMAccount) {
+			env["CLAUDE_CODE_OAUTH_TOKEN"] = llmproxy.ProxyOAuthPlaceholder
+		} else {
+			delete(env, "CLAUDE_CODE_OAUTH_TOKEN")
+		}
+	}
+	return env
 }
 
 func llmAccountInfo(llm *llmproxy.Service) func(string) (string, bool, bool, error) {
