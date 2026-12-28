@@ -67,3 +67,28 @@ fresh); its typed `/clear` is refused with that.
 - **Scope:** OpenCode is enabled for interactive repo co-workers (and header
   SDK switching) only; task builders and planners stay on Claude or
   Antigravity for now (`taskq/edit.go`, `api/tasks_pane.go`).
+
+## Per-session Claude custom accounts (Linux)
+
+- **Pinning a Claude session to a custom account** (tasks #386–#387): any
+  Claude-compatible LLM account configured in Settings > Accounts (such as
+  OpenRouter at `https://openrouter.ai/api` or Z.ai at
+  `https://api.z.ai/api/anthropic`, typically marked `Manual only`) can be
+  selected per co-worker in the `+ Co-worker` modal (`POST /v1/sessions` with
+  `llmAccount`) or switched in a Claude session's header Account picker
+  (`POST /v1/sessions/{id}/account`, taking effect on the next restart).
+- **Model selection:** picking a custom account queries
+  `GET /v1/llm/accounts/{name}/models` and offers `Provider default` (for
+  gateways like Z.ai that map `opus`/`sonnet`/`haiku` server-side), a
+  searchable/grouped picker when more than 12 models are returned, and a custom
+  model input in `+ Co-worker` when an upstream does not serve `/v1/models`.
+  Claude-only features like the header Advisor picker are hidden on custom
+  accounts.
+- **Third-party Claude compatibility env:** when a Claude session is pinned to
+  an `openai`-kind or non-`claude` `manualOnly` account, `runner/spec.go`
+  (`claudeCompatEnv`) automatically sets
+  `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS=1` and, when an explicit model is
+  configured, maps `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and
+  `CLAUDE_CODE_SUBAGENT_MODEL` to that model so background and subagent calls
+  do not hit hardcoded `claude-haiku-*` IDs.

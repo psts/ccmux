@@ -375,6 +375,26 @@
       select.value = hasPreferred ? preferredValue : firstVal;
     }
 
+    function buildCoworkerAccountField(accounts, initSDK) {
+      const acctSel = el("select", "nr-select");
+      acctSel.id = "cw-account";
+      add(acctSel, Object.assign(el("option", "", "Default (Claude pool)"), { value: "" }));
+      for (const a of accounts) add(acctSel, Object.assign(el("option", "", Model.accountLabel(a)), { value: a.name }));
+      acctSel.value = "";
+      const acctLbl = el("label", "", "Account");
+      acctLbl.setAttribute("for", "cw-account");
+      const field = add(el("div", "cw-field"), acctLbl, acctSel);
+      field.id = "cw-account-field";
+      const syncVisibility = (sdk) => {
+        const show = Model.normalizeSDK(sdk) === "claude" && Model.hasCustomAccounts(accounts);
+        field.classList.toggle("hidden", !show);
+        if (!show) acctSel.value = "";
+      };
+      syncVisibility(initSDK);
+      const selected = () => accounts.find((a) => a.name === acctSel.value) || null;
+      return { field, acctSel, syncVisibility, selected };
+    }
+
     function buildCoworkerModelField(initSDK) {
       const modelFilter = Object.assign(el("input", "nr-input cw-model-filter hidden"), {
         id: "cw-model-filter",
@@ -384,8 +404,15 @@
       modelFilter.setAttribute("aria-label", "Filter models");
       const modelSel = el("select", "nr-select");
       modelSel.id = "cw-model";
+      const modelCustom = Object.assign(el("input", "nr-input cw-model-custom hidden"), {
+        id: "cw-model-custom",
+        type: "text",
+        placeholder: "Or type a model ID (optional)",
+      });
+      modelCustom.setAttribute("aria-label", "Custom model ID");
       let allModels = [];
       let wantedModel = "";
+      let fetchGen = 0;
 
       const drawModels = (preferred) => {
         if (allModels.length > Model.MODEL_FILTER_THRESHOLD) {
@@ -397,29 +424,54 @@
         modelSel.value = preferred;
       };
 
-      const fillModels = (sdk) => {
-        const mv = Model.modelView({ sdk, model: Model.defaultModelForSDK(sdk, d.sdks()) }, null, d.sdks());
-        allModels = mv.options;
-        wantedModel = mv.wanted;
+      const applyOptions = (options, wanted) => {
+        allModels = options;
+        wantedModel = wanted;
         modelFilter.value = "";
         modelFilter.classList.toggle("hidden", allModels.length <= Model.MODEL_FILTER_THRESHOLD);
         drawModels(wantedModel);
       };
-      fillModels(initSDK);
+
+      const fillAccountModels = (acct, gen) => {
+        modelCustom.value = "";
+        modelCustom.classList.remove("hidden");
+        applyOptions(Model.accountModelOptions([], ""), "");
+        d.call("GET", `/v1/llm/accounts/${enc(acct.name)}/models`).then((res) => {
+          if (gen !== fetchGen || !modalOpen()) return;
+          applyOptions(Model.accountModelOptions(res && res.models, ""), "");
+        }, () => {});
+      };
+
+      const fillModels = (sdk, acct) => {
+        const gen = ++fetchGen;
+        if (Model.normalizeSDK(sdk) === "claude" && Model.isCustomAccount(acct)) {
+          fillAccountModels(acct, gen);
+          return;
+        }
+        modelCustom.value = "";
+        modelCustom.classList.add("hidden");
+        const mv = Model.modelView({ sdk, model: Model.defaultModelForSDK(sdk, d.sdks()) }, null, d.sdks());
+        applyOptions(mv.options, mv.wanted);
+      };
+      fillModels(initSDK, null);
       modelFilter.oninput = () => drawModels(modelSel.value || wantedModel);
       const modelLbl = el("label", "", "Model");
       modelLbl.setAttribute("for", "cw-model");
-      return { field: add(el("div", "cw-field"), modelLbl, modelFilter, modelSel), modelSel, fillModels };
+      return { field: add(el("div", "cw-field"), modelLbl, modelFilter, modelSel, modelCustom), modelSel, modelCustom, fillModels };
     }
 
     async function submitCoworker(ws, fields, err, submit) {
       submit.disabled = true;
       err.classList.add("hidden");
       const name = fields.nameIn.value.trim();
+      const custom = fields.modelCustom && !fields.modelCustom.classList.contains("hidden") ? fields.modelCustom.value.trim() : "";
       const body = {
         workspaceId: ws.id, cwd: ws.repoPath, kind: "coworker",
-        name, title: name, sdk: fields.sdkSel.value, model: fields.modelSel.value,
+        name, title: name, sdk: fields.sdkSel.value, model: custom || fields.modelSel.value,
       };
+      if (Model.normalizeSDK(fields.sdkSel.value) === "claude" && fields.acctSel && fields.acctSel.value) {
+        body.llmAccount = fields.acctSel.value;
+      }
       try {
         const made = await d.call("POST", "/v1/sessions", body);
         closeCoworker();
@@ -436,6 +488,7 @@
       st.cwWs = ws;
       const mine = (d.sessions() || []).filter((s) => s.workspaceId === ws.id && s.state !== "done");
       const init = Dash.defaultCoworkerForm(mine, d.sdks());
+      const accounts = Model.claudeAccounts(d.accounts ? d.accounts() : []);
       const sheet = d.sheet();
       sheet.textContent = "";
 
@@ -455,19 +508,29 @@
       sdkSel.value = init.sdk;
       const sdkField = add(el("label", "cw-field"), el("span", "", "Harness"), sdkSel);
 
+      const acct = buildCoworkerAccountField(accounts, init.sdk);
       const mod = buildCoworkerModelField(init.sdk);
-      sdkSel.onchange = () => {
-        mod.fillModels(sdkSel.value);
-        if (!nameIn.dataset.edited) nameIn.value = Dash.suggestedCoworkerName(sdkSel.value, mine);
+      const syncPickers = () => {
+        const picked = acct.selected();
+        mod.fillModels(sdkSel.value, picked);
+        if (!nameIn.dataset.edited) {
+          const suggestAcct = picked && Model.isCustomAccount(picked) ? picked.name : "";
+          nameIn.value = Dash.suggestedCoworkerName(sdkSel.value, mine, suggestAcct);
+        }
       };
+      sdkSel.onchange = () => { acct.syncVisibility(sdkSel.value); syncPickers(); };
+      acct.acctSel.onchange = syncPickers;
       nameIn.oninput = () => { nameIn.dataset.edited = "1"; };
 
       const err = Object.assign(el("div", "cw-error hidden"), { id: "cw-error" });
       const cancel = Object.assign(el("button", "plain", "Cancel"), { type: "button", onclick: closeCoworker });
       const submit = Object.assign(el("button", "primary", "Start co-worker"), { type: "submit", id: "cw-submit" });
-      form.onsubmit = (e) => { e.preventDefault(); submitCoworker(ws, { nameIn, sdkSel, modelSel: mod.modelSel }, err, submit); };
+      form.onsubmit = (e) => {
+        e.preventDefault();
+        submitCoworker(ws, { nameIn, sdkSel, acctSel: acct.acctSel, modelSel: mod.modelSel, modelCustom: mod.modelCustom }, err, submit);
+      };
 
-      add(form, intro, nameField, sdkField, mod.field, err, add(el("div", "cw-foot"), cancel, submit));
+      add(form, intro, nameField, sdkField, acct.field, mod.field, err, add(el("div", "cw-foot"), cancel, submit));
       add(sheet, head, form);
       d.overlay().classList.remove("hidden");
       nameIn.focus();

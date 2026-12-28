@@ -27,11 +27,17 @@ test("only a meridian account has a sidecar line", () => {
   assert.equal(L.healthLine({ kind: "openai" }, undefined, undefined), "");
 });
 
-test("the key box says what an empty key means for this account", () => {
+test("the url and key boxes hint per account kind, including OpenRouter and Z.ai for openai", () => {
+  assert.match(L.urlHintFor({ kind: "meridian" }), /127\.0\.0\.1:3456/);
+  assert.match(L.urlHintFor({ kind: "openai" }), /https:\/\/openrouter\.ai\/api/);
+  assert.match(L.urlHintFor({ kind: "openai" }), /https:\/\/api\.z\.ai\/api\/anthropic/);
+  assert.match(L.urlHintFor({ kind: "anthropic" }), /11434/);
   assert.equal(L.keyHintFor({ kind: "claude", apiKeySet: true }), "set — empty keeps it");
   assert.match(L.keyHintFor({ kind: "claude" }), /setup-token/);
   assert.match(L.keyHintFor({ kind: "meridian" }), /starts the sidecar/);
-  assert.equal(L.keyHintFor({ kind: "openai" }), "empty = your own login");
+  assert.match(L.keyHintFor({ kind: "openai" }), /OpenRouter/);
+  assert.match(L.keyHintFor({ kind: "openai" }), /Z\.ai/);
+  assert.equal(L.keyHintFor({ kind: "anthropic" }), "empty = your own login");
 });
 
 test("Check is offered only where the daemon's own row says a claude account holds a token", () => {
@@ -74,10 +80,18 @@ test("a remove is by name", () => {
   assert.deepEqual(names(L.removed(three(), "gone")), ["a", "b", "c"]);
 });
 
-test("an edit lands on the account it was opened on, a new one at the end", () => {
-  const edited = L.upserted(three(), "b", { name: "b", kind: "openai" });
-  assert.deepEqual(edited, [{ name: "a" }, { name: "b", kind: "openai" }, { name: "c" }]);
-  assert.deepEqual(names(L.upserted(three(), "", { name: "d" })), ["a", "b", "c", "d"]);
+test("an edit lands on the account it was opened on, a new one at the end, preserving manualOnly", () => {
+  const edited = L.upserted(three(), "b", { name: "b", kind: "openai", manualOnly: true });
+  assert.deepEqual(edited, [
+    { name: "a", manualOnly: false },
+    { name: "b", kind: "openai", manualOnly: true },
+    { name: "c", manualOnly: false },
+  ]);
+  const added = L.upserted(three(), "", { name: "d", manualOnly: false });
+  assert.deepEqual(names(added), ["a", "b", "c", "d"]);
+  assert.equal(added[3].manualOnly, false);
+  assert.equal(L.normalizeAccount({ name: "z.ai", manualOnly: true }).manualOnly, true);
+  assert.equal(L.normalizeAccount({ name: "cl" }).manualOnly, false);
 });
 
 test("an edit of an account deleted meanwhile is refused, never re-added without its key", () => {

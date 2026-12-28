@@ -343,6 +343,38 @@
 
   const OPENCODE_DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free";
   const MODEL_FILTER_THRESHOLD = 12;
+  const CLAUDE_ACCOUNT_KINDS = new Set(["anthropic", "openai", "claude", "meridian"]);
+
+  function claudeAccounts(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((a) => a && a.name && CLAUDE_ACCOUNT_KINDS.has(a.kind || "anthropic"));
+  }
+
+  const isCustomAccount = (acct) => !!acct && (acct.kind === "openai" || !!acct.manualOnly);
+  const hasCustomAccounts = (list) => claudeAccounts(list).some(isCustomAccount);
+
+  function accountLabel(a) {
+    const tags = [a.kind || "anthropic", a.manualOnly ? "manual" : ""].filter(Boolean).join(", ");
+    return `${a.name} (${tags})`;
+  }
+
+  function accountView(session, accounts) {
+    const wanted = (session && session.llmAccount) || "";
+    const list = claudeAccounts(accounts);
+    const options = [{ value: "", label: "Default" }, ...list.map((a) => ({ value: a.name, label: accountLabel(a) }))];
+    if (wanted && !options.some((o) => o.value === wanted)) options.push({ value: wanted, label: wanted });
+    const selected = list.find((a) => a.name === wanted) || null;
+    return { options, wanted, selected, custom: isCustomAccount(selected), show: !!wanted || hasCustomAccounts(list) };
+  }
+
+  function accountModelOptions(models, currentModel) {
+    const options = [{ value: "", label: "Provider default", model: "" }];
+    for (const m of models || []) options.push({ value: m, label: m, model: m });
+    if (currentModel && !options.some((o) => o.value === currentModel)) {
+      options.push({ value: currentModel, label: currentModel, model: currentModel });
+    }
+    return options;
+  }
 
   // Fallback Antigravity models before the host catalog (/v1/sdks) or live
   // runner info arrives.
@@ -502,6 +534,7 @@
     SDKS, MODEL_FILTER_THRESHOLD, normalizeSDK, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, harnessTag,
     repoAlert, rollupRepo, repoClickTarget, repoTabs, readLastTab, saveLastTab, TAB_KEY,
     tree, sdkView, defaultModelForSDK, modelView, filterModelGroups, ago,
+    claudeAccounts, isCustomAccount, hasCustomAccounts, accountLabel, accountView, accountModelOptions,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadModel = api;

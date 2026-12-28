@@ -109,13 +109,15 @@
     ));
   }
 
-  // suggestedCoworkerName returns the default co-worker name when picking sdk:
-  // "agy" when Antigravity has no live co-worker yet, "opencode" when OpenCode
-  // has no live co-worker yet, else "".
-  function suggestedCoworkerName(sdk, sessions) {
+  // suggestedCoworkerName returns the default co-worker name when picking sdk
+  // (and optional custom Claude account): "agy" when Antigravity has no live
+  // co-worker yet, "opencode" when OpenCode has no live co-worker yet, the
+  // account name when a custom Claude account is picked, else "".
+  function suggestedCoworkerName(sdk, sessions, accountName) {
     const norm = Model.normalizeSDK(sdk);
     if (norm === "antigravity") return hasLiveSDK(sessions, "antigravity", "agy") ? "" : "agy";
     if (norm === "opencode") return hasLiveSDK(sessions, "opencode", "opencode") ? "" : "opencode";
+    if (norm === "claude" && accountName) return String(accountName);
     return "";
   }
 

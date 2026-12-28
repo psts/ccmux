@@ -91,6 +91,8 @@ test("defaultCoworkerForm includes OpenCode and suggestedCoworkerName suggests o
   assert.equal(D.suggestedCoworkerName("opencode", [{ id: "oc1", kind: "coworker", sdk: "opencode", state: "running" }]), "");
   assert.equal(D.suggestedCoworkerName("opencode", [{ id: "oc0", kind: "coworker", sdk: "opencode", state: "done" }]), "opencode");
   assert.equal(D.suggestedCoworkerName("claude", []), "");
+  assert.equal(D.suggestedCoworkerName("claude", [], "openrouter"), "openrouter");
+  assert.equal(D.suggestedCoworkerName("claude", [], "z.ai"), "z.ai");
 });
 
 test("applySettingsUpdate, applyPromote, and applyDelete update dashboard doc state cleanly", () => {

@@ -2267,7 +2267,91 @@ async function peersFailureCases() {
   await peersRetryCases();
   await boardCases();
   await boardChatTileCases();
+// Settings > Accounts: manualOnly pill renders on rows and round-trips through
+// the account editor modal.
+async function settingsAccountsManualCases() {
+  const r = run();
+  await settle();
+  const rows = [];
+  const elems = {
+    "llm-accounts": { innerHTML: "", appendChild: (el) => rows.push(el) },
+    "llm-route": { innerHTML: "", value: "", appendChild() {}, addEventListener() {} },
+    "llm-route-state": { textContent: "" },
+    "llm-state": { textContent: "" },
+    "llm-account-add": { addEventListener() {} },
+    "llm-modal-title": { textContent: "" },
+    "llm-modal-state": { textContent: "" },
+    "llm-modal-close": { onclick: null },
+    "llm-modal-save": { onclick: null, disabled: false },
+  };
+  const inputs = {
+    ".lm-name": { value: "", readOnly: false, title: "", focus() {} },
+    ".lm-kind": { value: "openai", addEventListener() {} },
+    ".lm-url": { value: "", placeholder: "" },
+    ".lm-key": { value: "", placeholder: "" },
+    ".lm-key-show": { classList: { toggle() {} }, addEventListener() {} },
+    ".lm-key-shown": { classList: { add() {}, remove() {} } },
+    ".lm-key-value": { textContent: "" },
+    ".lm-key-copy": { addEventListener() {} },
+    ".lm-aliases": { value: "" },
+    ".lm-model-pick": { innerHTML: "", options: [{ textContent: "" }], addEventListener() {}, appendChild() {} },
+    ".lm-manual": { checked: false },
+    ".lm-status": { textContent: "" },
+    ".llm-modal-body": { innerHTML: "" },
+  };
+  let savedList = null;
+  const modal = {
+    dataset: {},
+    classList: { add() {}, remove() {} },
+    querySelector: (sel) => inputs[sel] || el(),
+  };
+  const fakeSettings = {
+    addTab: (t) => { fakeSettings.tab = t; },
+    addEditor: () => modal,
+    read: async () => ({
+      llmAccounts: [
+        { name: "openrouter", kind: "openai", baseURL: "https://openrouter.ai/api", apiKeySet: true, manualOnly: true },
+        { name: "claude-main", kind: "claude", apiKeySet: true, manualOnly: false },
+      ],
+      llmAccountStatus: [],
+      llmRoute: "",
+    }),
+    put: async (body) => {
+      savedList = body.llmAccounts;
+      return { llmAccounts: body.llmAccounts, llmAccountStatus: [], llmRoute: "" };
+    },
+  };
+  r.ctx.ccmuxSettings = fakeSettings;
+  r.ctx.document = new Proxy({}, {
+    get: (_t, k) => (k === "getElementById" ? (id) => elems[id] || el()
+      : k === "createElement" ? () => ({ className: "", innerHTML: "", querySelector: () => ({ onclick: null }) })
+      : el()),
+  });
+  r.ctx.fetch = async (u) => {
+    if (String(u) === "/v1/settings") return { ok: true, status: 200, json: async () => fakeSettings.read() };
+    return { ok: true, status: 200, json: async () => ({ models: [] }) };
+  };
+  for (const f of ["settingsllm.js", "settingsllmedit.js", "settingsaccounts.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), r.ctx, { filename: f });
+  }
+  await fakeSettings.tab.opened();
+  check("manualOnly account row renders a manual pill",
+    rows.length === 2 && rows[0].innerHTML.includes("llm-manual-pill") && !rows[1].innerHTML.includes("llm-manual-pill"),
+    rows.map((x) => x.innerHTML).join(" || "));
+  r.ctx.ccmuxLLMEditor.open(
+    { name: "openrouter", kind: "openai", baseURL: "https://openrouter.ai/api", apiKeySet: true, manualOnly: true },
+    { health: "", CANCELLED: Symbol("c"), say() {}, queueSave: async (fn) => fakeSettings.put({ llmAccounts: fn((await fakeSettings.read()).llmAccounts) }) },
+  );
+  check("account editor populates lm-manual checkbox from account", inputs[".lm-manual"].checked === true);
+  inputs[".lm-manual"].checked = false;
+  await elems["llm-modal-save"].onclick();
+  check("saving account editor sends updated manualOnly value",
+    Array.isArray(savedList) && savedList[0].name === "openrouter" && savedList[0].manualOnly === false,
+    JSON.stringify(savedList));
+}
+
   await ownsEditorCases();
+  await settingsAccountsManualCases();
 
   console.log(failures === 0 ? "web lens smoke: ok" : `web lens smoke: ${failures} failure(s)`);
   process.exit(failures === 0 ? 0 : 1);

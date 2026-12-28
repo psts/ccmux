@@ -54,6 +54,7 @@
       `<span class="llm-pos">${i + 1}</span>` +
       `<span class="llm-acct-name grow">${esc(a.name || "(unnamed)")}</span>` +
       `<span class="llm-kind">${esc(a.kind || "anthropic")}</span>` +
+      (a.manualOnly ? `<span class="llm-manual-pill" title="Manual only: skipped in automatic failover">manual</span>` : "") +
       `<button class="ord-up" type="button" title="Try this account earlier">▲</button>` +
       `<button class="ord-dn" type="button" title="Try this account later">▼</button>` +
       checkButton(a) +
@@ -153,7 +154,7 @@
   // this tab, put ["doomed","keep"] back.
   async function saveOnFresh(mutate) {
     const cfg = await currentSettings();
-    accounts = cfg.llmAccounts.map((a) => ({ ...a }));
+    accounts = cfg.llmAccounts.map(L.normalizeAccount);
     let candidate;
     try {
       candidate = mutate(accounts.slice());
@@ -249,7 +250,7 @@
       statuses = {};
       seedStatuses(cfg);
       sidecars = cfg.llmSidecars || {};
-      accounts = (cfg.llmAccounts || []).map((a) => ({ ...a }));
+      accounts = (cfg.llmAccounts || []).map(L.normalizeAccount);
       renderAccounts();
       renderRoute(accounts, cfg.llmRoute);
       say("Order decides who answers first; a limited account drops to the back on its own. Applies to every pane's next request — no restarts.");

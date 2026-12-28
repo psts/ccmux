@@ -4500,3 +4500,159 @@ test("OpenCode session header shows OpenCode runtime, hides advisor, shows effor
   assert.equal(p.$("model-filter").classList.contains("hidden"), true, "Claude hides model filter");
   assert.equal(p.$("advisor-box").classList.contains("hidden"), false, "switching back to Claude shows advisor");
 });
+
+const customAccounts = [
+  { name: "claude-max", kind: "claude", manualOnly: false },
+  { name: "openrouter", kind: "openai", manualOnly: false },
+  { name: "z.ai", kind: "openai", manualOnly: true },
+  { name: "codex-acct", kind: "codex", manualOnly: false },
+];
+
+const manyOpenRouterModels = [
+  "anthropic/claude-sonnet-4",
+  "deepseek/deepseek-r1",
+  ...Array.from({ length: 12 }, (_, i) => `openai/gpt-5-${i}`),
+];
+
+test("+ Co-worker modal supports Claude custom accounts (OpenRouter /v1/models + filter, Z.ai 404 fallback + custom model)", async () => {
+  const p = await boot({
+    sessions: [lead],
+    search: "?ws=ws1&tab=dashboard",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: customAccounts })],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => ({ models: manyOpenRouterModels })],
+      [/^GET \/v1\/llm\/accounts\/z\.ai\/models$/, () => ({ fail: 404, error: "not found" })],
+    ],
+  });
+
+  // 1. OpenRouter co-worker with >12 models + filter.
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  const sheet = p.$("cw-sheet");
+  const sdkSel = sheet.querySelector("#cw-sdk");
+  const acctField = sheet.querySelector("#cw-account-field");
+  const acctSel = sheet.querySelector("#cw-account");
+  const nameIn = sheet.querySelector("#cw-name");
+  const modelFilter = sheet.querySelector("#cw-model-filter");
+  const modelSel = sheet.querySelector("#cw-model");
+  const modelCustom = sheet.querySelector("#cw-model-custom");
+
+  // Initial SDK is Antigravity -> Account field hidden.
+  assert.equal(sdkSel.value, "antigravity");
+  assert.equal(acctField.classList.contains("hidden"), true, "Account hidden on Antigravity");
+
+  // Switch Harness to Claude -> Account field shown, codex filtered out.
+  sdkSel.value = "claude";
+  sdkSel.onchange();
+  assert.equal(acctField.classList.contains("hidden"), false, "Account shown on Claude");
+  assert.deepEqual(acctSel.querySelectorAll("option").map((o) => [o.value, o.textContent]), [
+    ["", "Default (Claude pool)"],
+    ["claude-max", "claude-max (claude)"],
+    ["openrouter", "openrouter (openai)"],
+    ["z.ai", "z.ai (openai, manual)"],
+  ]);
+  assert.equal(modelCustom.classList.contains("hidden"), true, "custom model input hidden on Default pool");
+
+  // Pick OpenRouter -> suggests name "openrouter", fetches models, shows filter & custom input.
+  acctSel.value = "openrouter";
+  acctSel.onchange();
+  await p.settle();
+  assert.equal(nameIn.value, "openrouter");
+  assert.equal(modelCustom.classList.contains("hidden"), false, "custom model input shown on OpenRouter");
+  assert.equal(modelFilter.classList.contains("hidden"), false, ">12 OpenRouter models shows filter");
+  assert.equal(modelSel.value, "", "defaults to Provider default");
+
+  modelFilter.value = "deepseek";
+  modelFilter.oninput();
+  assert.deepEqual(modelSel.querySelectorAll("option").map((o) => o.value), ["deepseek/deepseek-r1"]);
+  assert.equal(modelSel.value, "deepseek/deepseek-r1");
+
+  sheet.querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  const orPost = p.posts().find((c) => c.url === "/v1/sessions");
+  assert.deepEqual(orPost.body, {
+    workspaceId: "ws1",
+    cwd: "/p/app",
+    kind: "coworker",
+    name: "openrouter",
+    title: "openrouter",
+    sdk: "claude",
+    model: "deepseek/deepseek-r1",
+    llmAccount: "openrouter",
+  });
+
+  // 2. Z.ai co-worker when /v1/models returns 404 -> falls back to Provider default or custom typed model.
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  const sdk2 = p.$("cw-sheet").querySelector("#cw-sdk");
+  const acct2 = p.$("cw-sheet").querySelector("#cw-account");
+  const name2 = p.$("cw-sheet").querySelector("#cw-name");
+  const filter2 = p.$("cw-sheet").querySelector("#cw-model-filter");
+  const model2 = p.$("cw-sheet").querySelector("#cw-model");
+  const custom2 = p.$("cw-sheet").querySelector("#cw-model-custom");
+
+  sdk2.value = "claude";
+  sdk2.onchange();
+  acct2.value = "z.ai";
+  acct2.onchange();
+  await p.settle();
+  assert.equal(name2.value, "z.ai");
+  assert.equal(filter2.classList.contains("hidden"), true, "404 leaves only Provider default, hiding filter");
+  assert.deepEqual(model2.querySelectorAll("option").map((o) => [o.value, o.textContent]), [["", "Provider default"]]);
+  assert.equal(custom2.classList.contains("hidden"), false, "custom model input available on Z.ai");
+  custom2.value = "glm-4.7";
+  p.$("cw-sheet").querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+
+  const zaiPost = p.posts().filter((c) => c.url === "/v1/sessions")[1];
+  assert.deepEqual(zaiPost.body, {
+    workspaceId: "ws1",
+    cwd: "/p/app",
+    kind: "coworker",
+    name: "z.ai",
+    title: "z.ai",
+    sdk: "claude",
+    model: "glm-4.7",
+    llmAccount: "z.ai",
+  });
+});
+
+test("session header shows Account picker, hides Advisor on custom account, filters >12 models, and posts /account", async () => {
+  const pinned = { ...lead, id: "or1", kind: "coworker", title: "openrouter", sdk: "claude", llmAccount: "openrouter", model: "deepseek/deepseek-r1", createdAt: 2 };
+  const p = await boot({
+    sessions: [lead, pinned],
+    search: "?s=or1",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: customAccounts })],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => ({ models: manyOpenRouterModels })],
+      [/^GET \/v1\/llm\/accounts\/z\.ai\/models$/, () => ({ fail: 404, error: "not found" })],
+      [/^POST \/v1\/sessions\/or1\/account$/, () => ({ account: "z.ai", model: "", applies: "on the next restart" })],
+      [/^POST \/v1\/sessions\/or1\/sdk$/, () => ({ ok: true })],
+    ],
+  });
+  await p.frame(snapshot({ info: { model: "deepseek/deepseek-r1" } }));
+
+  assert.equal(p.$("account-box").classList.contains("hidden"), false, "Account picker shown on Claude session");
+  assert.equal(p.$("account").value, "openrouter");
+  assert.equal(p.$("account-shown").textContent, "openrouter");
+  assert.equal(p.$("advisor-box").classList.contains("hidden"), true, "Advisor hidden on openai account");
+  assert.equal(p.$("model-filter").classList.contains("hidden"), false, ">12 OpenRouter models shows header filter");
+  assert.equal(p.$("model").value, "deepseek/deepseek-r1");
+
+  // Switch account to z.ai -> POST /v1/sessions/or1/account and show restart bar.
+  p.$("account").value = "z.ai";
+  p.$("account").onchange({ target: { value: "z.ai" } });
+  await p.settle();
+  const acctPost = p.posts().find((c) => c.url === "/v1/sessions/or1/account");
+  assert.deepEqual(acctPost.body, { account: "z.ai", model: "" });
+  assert.equal(p.$("model-bar").classList.contains("hidden"), false, "restart bar shown after account change");
+  assert.equal(p.$("advisor-box").classList.contains("hidden"), true, "Advisor stays hidden on manualOnly z.ai account");
+
+  // Switch SDK away from Claude -> hides #account-box.
+  p.$("sdk").value = "antigravity";
+  p.$("sdk").onchange({ target: { value: "antigravity" } });
+  await p.settle();
+  assert.equal(p.$("account-box").classList.contains("hidden"), true, "Account picker hidden on non-Claude SDK");
+});

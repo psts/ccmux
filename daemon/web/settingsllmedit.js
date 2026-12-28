@@ -44,6 +44,7 @@
     `<select class="setting-input lm-model-pick" title="List the upstream's models; picking one maps every claude-* request to it">` +
     `<option value="">map claude → …</option></select>` +
     `</div>` +
+    `<label class="sandbox-switch"><input class="lm-manual" type="checkbox">Manual only (skip in automatic failover; pick per co-worker)</label>` +
     `<p class="hint lm-status"></p>`;
 
   function build() {
@@ -59,7 +60,9 @@
       field.value = L.aliasesWithModel(field.value, e.target.value);
     });
     mq(".lm-kind").addEventListener("change", () => {
-      mq(".lm-key").placeholder = "token / api key: " + L.keyHintFor({ kind: mq(".lm-kind").value });
+      const kind = mq(".lm-kind").value;
+      mq(".lm-url").placeholder = L.urlHintFor({ kind });
+      mq(".lm-key").placeholder = "token / api key: " + L.keyHintFor({ kind });
     });
     mq(".lm-key-show").addEventListener("click", revealKey);
     mq(".lm-key-copy").addEventListener("click", () => copyToClipboard(mq(".lm-key-value").textContent, $("llm-modal-state")));
@@ -102,8 +105,7 @@
     mq(".lm-name").title = a.name ? "Names are fixed; delete and re-add to rename" : "";
     mq(".lm-kind").value = a.kind || "anthropic";
     mq(".lm-url").value = a.baseURL || "";
-    mq(".lm-url").placeholder = a.kind === "meridian"
-      ? "base URL (empty = http://127.0.0.1:3456)" : "base URL, e.g. http://localhost:11434";
+    mq(".lm-url").placeholder = L.urlHintFor(a);
     mq(".lm-key").value = "";
     mq(".lm-key").placeholder = "token / api key: " + L.keyHintFor(a);
     // Show only when there is something stored to show: a new account or a
@@ -112,6 +114,7 @@
     mq(".lm-key-shown").classList.add("hidden");
     mq(".lm-key-value").textContent = "";
     mq(".lm-aliases").value = L.aliasText(a.modelAliases);
+    mq(".lm-manual").checked = !!a.manualOnly;
   }
 
   // open shows the sheet on account a ({} for a new one) for the tab h.
@@ -179,6 +182,7 @@
       kind: mq(".lm-kind").value,
       baseURL: mq(".lm-url").value.trim(),
       modelAliases: L.parseAliases(mq(".lm-aliases").value),
+      manualOnly: mq(".lm-manual").checked,
     };
     // Write-only key: an empty box KEEPS the stored one, which is what lets
     // this form round-trip a redacted account without wiping its secret.

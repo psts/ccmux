@@ -23,7 +23,7 @@
     win: Win.fresh(), // how much of a long earlier conversation is drawn (threadwindow.js)
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
-    draftSDK: "claude", draftModel: "", draftAdvisor: "", sdks: [], picked: "", later: new Set(), awaitBoot: null, restarted: false,
+    draftSDK: "claude", draftModel: "", draftAdvisor: "", draftAccount: "", sdks: [], accounts: [], accountModels: new Map(), picked: "", later: new Set(), awaitBoot: null, restarted: false,
     sandboxGlobalOn: false,
     cmds: Cmds.load(storage()), cmdsFrom: null, // each repo's last command list, for its drafts (threadcmds.js)
   };
@@ -222,7 +222,7 @@
     sheet: () => $("cw-sheet"),
     call, fetch: (url, init) => fetch(url, init), user: () => S.user, storage,
     later: (fn, ms) => setTimeout(fn, ms), cancel: (t) => clearTimeout(t), listen: (type, fn) => window.addEventListener(type, fn),
-    sdks: () => S.sdks, sessions: () => S.sessions,
+    sdks: () => S.sdks, accounts: () => S.accounts, sessions: () => S.sessions,
     groupOf: (ws) => windowObjOf(ws),
     repoRow: (ws) => repoRowOf(ws),
     repoTasks: (ws) => { const g = windowObjOf(ws); return g ? Tasks.sidebar.repoTasks(g, { id: ws.id, name: Model.repoName(ws), path: ws.repoPath || "" }) : []; },
@@ -837,15 +837,39 @@
     select.value = matched.some((o) => o.value === wanted) ? wanted : matched[0].value;
   }
 
-  // drawModel is the header's SDK, Model and Advisor pickers and the bar that
-  // says a pick applies on the next restart. All apply then; one bar and one
-  // Restart now serve all three.
+  function ensureAccountModels(name) {
+    if (!name || S.accountModels.has(name)) return;
+    S.accountModels.set(name, { status: "loading", models: [] });
+    call("GET", `/v1/llm/accounts/${encodeURIComponent(name)}/models`).then(
+      (r) => { S.accountModels.set(name, { status: "ok", models: (r && r.models) || [] }); schedule(); },
+      () => { S.accountModels.set(name, { status: "err", models: [] }); schedule(); },
+    );
+  }
+
+  function accountModelView(target, acv) {
+    ensureAccountModels(acv.wanted);
+    const cached = S.accountModels.get(acv.wanted);
+    const options = Model.accountModelOptions(cached ? cached.models : [], target.model || "");
+    const wanted = target.model || "";
+    const wantedOpt = options.find((o) => o.value === wanted) || options[0];
+    const runningId = S.stream.info && S.stream.info.model ? S.stream.info.model : "";
+    const pending = !!runningId && !!wanted && runningId !== wanted;
+    const wantedName = wanted ? wantedOpt.label : `${acv.wanted} (default)`;
+    return { options, wanted: wantedOpt.value, wantedName, runningName: runningId, pending };
+  }
+
+  // drawModel is the header's SDK, Account, Model and Advisor pickers and the
+  // bar that says a pick applies on the next restart. All apply then; one bar
+  // and one Restart now serve all of them.
   function drawModel(sess, canPick = !$("model-box").classList.contains("hidden")) {
-    const target = sess || { sdk: S.draftSDK, model: S.draftModel };
+    const target = sess || { sdk: S.draftSDK, model: S.draftModel, llmAccount: S.draftAccount };
     const sv = Model.sdkView(target, S.stream.info, S.sdks);
+    const acv = Model.accountView(target, S.accounts);
     fillSelect($("sdk"), sv.options, sv.wanted);
-    const mv = Model.modelView(target, S.stream.info, S.sdks);
-    const filterKey = (sess ? sess.id : "draft") + ":" + sv.wanted;
+    show("account-box", canPick && sv.wanted === "claude" && acv.show);
+    fillSelect($("account"), acv.options, acv.wanted);
+    const mv = sv.wanted === "claude" && acv.custom ? accountModelView(target, acv) : Model.modelView(target, S.stream.info, S.sdks);
+    const filterKey = (sess ? sess.id : "draft") + ":" + sv.wanted + ":" + acv.wanted;
     const filterEl = $("model-filter");
     if (filterEl) {
       if (S.modelFilterFor !== filterKey) { S.modelFilterFor = filterKey; filterEl.value = ""; }
@@ -853,8 +877,8 @@
     }
     fillModelSelect($("model"), mv.options, filterEl ? filterEl.value : "", mv.wanted);
     const live = !!sess && sess.state !== "done";
-    const av = drawAdvisor(sess, live, mv, sv);
-    const advPending = live && sv.wanted === "claude" && av.pending;
+    const av = drawAdvisor(sess, live, mv, sv, acv);
+    const advPending = live && sv.wanted === "claude" && !acv.custom && av.pending;
     const modPending = live && (mv.pending || S.picked === sess.id);
     drawRestartBar(sess, Advisor.restartBar(mv, av, modPending, advPending, live ? sv : null), mv);
     window.ccmuxThreadPill.sync($);
@@ -862,10 +886,10 @@
 
   // drawAdvisor is the Advisor picker, beside the Model one: for a live Claude
   // session that is not a role agent's, and for a new Claude draft. Hidden on
-  // non-Claude SDKs (advisorModel is a Claude Code feature).
-  function drawAdvisor(sess, live, mv, sv) {
+  // non-Claude SDKs and third-party/manual accounts (advisorModel is Claude-only).
+  function drawAdvisor(sess, live, mv, sv, acv) {
     const draft = !sess && S.sel.kind === "draft" && !!workspace();
-    const isClaude = !sv || sv.wanted === "claude";
+    const isClaude = (!sv || sv.wanted === "claude") && !(acv && acv.custom);
     const av = Advisor.advisorView(sess || { advisor: S.draftAdvisor }, sess ? S.stream.info : null, mv.wanted || (S.stream.info && S.stream.info.model));
     show("advisor-box", isClaude && ((live && sess.kind !== "agent") || draft));
     fillSelect($("advisor"), av.options, av.wanted);
@@ -1269,7 +1293,7 @@
     const norm = Model.normalizeSDK(S.draftSDK);
     const sdk = norm !== "claude" ? norm : "";
     const advisor = sdk ? "" : S.draftAdvisor;
-    const extra = sdk ? { sdk } : {};
+    const extra = sdk ? { sdk } : (S.draftAccount ? { llmAccount: S.draftAccount } : {});
     const plain = { cwd: ws.repoPath, workspaceId: ws.id, ...extra, model: S.draftModel, advisor };
     if (lead) return call("POST", "/v1/sessions", { ...plain, kind: "lead" });
     if (ws.git && ws.git.isGitRepo === false) return call("POST", "/v1/sessions", plain);
@@ -1445,6 +1469,7 @@
     if (!sess) {
       S.draftSDK = value;
       S.draftModel = nextModel;
+      if (Model.normalizeSDK(value) !== "claude") S.draftAccount = "";
       drawAll();
       return;
     }
@@ -1452,9 +1477,30 @@
       await call("POST", `/v1/sessions/${sess.id}/sdk`, { sdk: value, model: nextModel });
       sess.sdk = value;
       sess.model = nextModel;
+      if (Model.normalizeSDK(value) !== "claude") sess.llmAccount = "";
       const sv = Model.sdkView(sess, S.stream.info, S.sdks);
       const mv = Model.modelView(sess, S.stream.info, S.sdks);
       S.picked = sv.pending || mv.pending ? sess.id : "";
+      S.later.delete(sess.id);
+      S.restarted = false;
+    });
+  }
+
+  async function pickAccount(value) {
+    const acct = S.accounts.find((a) => a.name === value) || null;
+    const nextModel = Model.isCustomAccount(acct) ? "" : Model.defaultModelForSDK("claude", S.sdks);
+    const sess = session();
+    if (!sess) {
+      S.draftAccount = value;
+      S.draftModel = nextModel;
+      drawAll();
+      return;
+    }
+    await act(async () => {
+      await call("POST", `/v1/sessions/${sess.id}/account`, { account: value, model: nextModel });
+      sess.llmAccount = value;
+      sess.model = nextModel;
+      S.picked = sess.id;
       S.later.delete(sess.id);
       S.restarted = false;
     });
@@ -1741,6 +1787,7 @@
 
   function wireHead() {
     $("sdk").onchange = (e) => pickSDK(e.target.value);
+    $("account").onchange = (e) => pickAccount(e.target.value);
     $("model").onchange = (e) => pickModel(e.target.value);
     if ($("model-filter")) $("model-filter").oninput = () => drawModel(session());
     $("advisor").onchange = (e) => pickAdvisor(e.target.value);
@@ -1789,6 +1836,7 @@
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });
     S.user = await identity();
     call("GET", "/v1/sdks").then((r) => { S.sdks = (r && r.sdks) || []; drawAll(); }).catch(() => {});
+    call("GET", "/v1/settings").then((r) => { S.accounts = Model.claudeAccounts(r && r.llmAccounts); drawAll(); }).catch(() => {});
     await Side.load(); // before the first draw, so the groups do not jump into place
     Phone.land(Side.keepAlone(R.THREADS));
     Tasks.refresh();

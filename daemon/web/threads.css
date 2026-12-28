@@ -258,6 +258,7 @@ a:hover { color: var(--blue-d); }
    a blank place holds its room, each label has a floor, the gauge a width. */
 .blank { visibility: hidden; }
 .pick-shown { display: inline-block; }
+#account-shown { min-width: 6ch; }
 #model-shown { min-width: 8ch; }
 #advisor-shown { min-width: 5ch; }
 #effort-shown { min-width: 7.5ch; }

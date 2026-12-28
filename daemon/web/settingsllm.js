@@ -52,12 +52,21 @@
   // Both lines of one account, as the row and the editor show them.
   const healthLine = (a, st, sc) => [statusLine(st), sidecarLine(a, sc)].filter(Boolean).join(" · ");
 
+  function urlHintFor(a) {
+    if (a && a.kind === "meridian") return "base URL (empty = http://127.0.0.1:3456)";
+    if (a && a.kind === "openai") return "base URL, e.g. https://openrouter.ai/api or https://api.z.ai/api/anthropic";
+    return "base URL, e.g. http://localhost:11434";
+  }
+
   function keyHintFor(a) {
     if (a.apiKeySet) return "set — empty keeps it";
     if (a.kind === "claude") return "paste `claude setup-token` output";
     if (a.kind === "meridian") return "paste `claude setup-token` output (starts the sidecar)";
+    if (a.kind === "openai") return "API key (OpenRouter, Z.ai, etc.; empty for local Ollama)";
     return "empty = your own login";
   }
+
+  const normalizeAccount = (a) => ({ ...a, manualOnly: !!(a && a.manualOnly) });
 
   // Only a claude account holding its own setup-token reports quota, and the
   // daemon's own row is what says so (llmproxy/probe.go checkable): an
@@ -119,13 +128,14 @@
       // pane's own login. Fail loudly; the sheet stays open.
       throw new Error(`"${wasNamed}" was deleted while you had it open — its stored key is gone. Re-add it to set a new one.`);
     }
-    const candidate = list.slice();
-    if (at >= 0) candidate[at] = next;
-    else candidate.push(next);
+    const candidate = list.map(normalizeAccount);
+    const entry = normalizeAccount(next);
+    if (at >= 0) candidate[at] = entry;
+    else candidate.push(entry);
     return candidate;
   }
 
-  const api = { KINDS, statusLine, sidecarLine, healthLine, keyHintFor, checkable, parseAliases, aliasText, aliasesWithModel, mappedModel, moved, removed, upserted };
+  const api = { KINDS, statusLine, sidecarLine, healthLine, urlHintFor, keyHintFor, normalizeAccount, checkable, parseAliases, aliasText, aliasesWithModel, mappedModel, moved, removed, upserted };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxSettingsLLM = api;
 })(typeof window !== "undefined" ? window : this);
