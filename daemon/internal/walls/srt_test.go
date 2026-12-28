@@ -444,7 +444,28 @@ func TestSrtRepoStandardDenyWriteLinkedWorktreeKeepsOwnGitDirWritable(t *testing
 		t.Fatalf("main repo denyWrite missing .git/worktrees: %v", mainDeny)
 	}
 
-	// Linked worktree keeps its own git.Dir writable while sealing sibling worktrees and metadata.
+	// Linked worktree narrows allowWrite to git.Dir + objects/refs/logs (never
+	// opening dotGit or dotGit/worktrees writable for existing or future siblings),
+	// while keeping its own git.Dir writable and sealing pointer/config files.
+	wtAllow, err := SrtRepoStandardWrite(wtPath, "")
+	if err != nil {
+		t.Fatalf("linked worktree SrtRepoStandardWrite: %v", err)
+	}
+	if slices.Contains(wtAllow, dotGit) || slices.Contains(wtAllow, filepath.Join(dotGit, "worktrees")) {
+		t.Fatalf("linked worktree allowWrite must not open whole .git or .git/worktrees: %v", wtAllow)
+	}
+	for _, want := range []string{
+		wtPath,
+		ownWTDir,
+		filepath.Join(dotGit, "objects"),
+		filepath.Join(dotGit, "refs"),
+		filepath.Join(dotGit, "logs"),
+	} {
+		if !slices.Contains(wtAllow, want) {
+			t.Errorf("linked worktree allowWrite missing %s: %v", want, wtAllow)
+		}
+	}
+
 	wtDeny, err := SrtRepoStandardDenyWrite(wtPath)
 	if err != nil {
 		t.Fatalf("linked worktree SrtRepoStandardDenyWrite: %v", err)
@@ -453,7 +474,6 @@ func TestSrtRepoStandardDenyWriteLinkedWorktreeKeepsOwnGitDirWritable(t *testing
 		t.Fatalf("linked worktree denyWrite must not overlay own git.Dir: %v", wtDeny)
 	}
 	for _, want := range []string{
-		sibWTDir,
 		filepath.Join(wtPath, ".git"),
 		filepath.Join(ownWTDir, "commondir"),
 		filepath.Join(ownWTDir, "gitdir"),

@@ -1379,4 +1379,37 @@ func TestSessionSrtSSHOptIn(t *testing.T) {
 			t.Errorf("strict repo mode must never forward SSH_AUTH_SOCK: %v", spStrict.AllowUnixSockets)
 		}
 	}
+
+	// 5. SSH_AUTH_SOCK inside a subdirectory of ~/.ssh (e.g. ~/.ssh/agent/s.sock)
+	// must NOT leave ~/.ssh/agent in CheckHiddenPaths under sshOptIn="agent"
+	// (which would fail selfcheck exit 97), while private keys stay checked.
+	nestedDir := filepath.Join(sshDir, "agent")
+	if err := os.MkdirAll(nestedDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nestedSock := filepath.Join(nestedDir, "s.sock")
+	nestedLn, err := net.Listen("unix", nestedSock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { nestedLn.Close() })
+	sb.sshAuthSock = func() string { return nestedSock }
+	pol.Mode = walls.RepoModeStandard
+	pol.SSHOptIn = walls.SSHOptInAgent
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	spNested, err := sb.sessionSrtSpec(stdSess, paths)
+	if err != nil || spNested == nil {
+		t.Fatalf("nested agent spec: %+v %v", spNested, err)
+	}
+	if !slices.Contains(spNested.AllowRead, nestedSock) || !slices.Contains(spNested.DenyRead, nestedDir) {
+		t.Fatalf("nested agent must keep %s in denyRead and re-allow %s: allowRead=%v denyRead=%v", nestedDir, nestedSock, spNested.AllowRead, spNested.DenyRead)
+	}
+	if slices.Contains(spNested.CheckHiddenPaths, nestedDir) {
+		t.Fatalf("nested agent must not fail selfcheck on %s: checkHidden=%v", nestedDir, spNested.CheckHiddenPaths)
+	}
+	if !slices.Contains(spNested.CheckHiddenPaths, filepath.Join(sshDir, "id_ed25519")) {
+		t.Fatalf("nested agent must still check private keys: checkHidden=%v", spNested.CheckHiddenPaths)
+	}
 }

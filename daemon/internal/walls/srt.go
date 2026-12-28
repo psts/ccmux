@@ -442,8 +442,12 @@ func SrtWorktree(worktree string) (allowWrite, denyWrite []string, err error) {
 }
 
 // SrtRepoStandardWrite returns the writable paths for a Standard-mode repo
-// session or co-worker: the repo folder itself, its .git folder (when present),
-// <repo>/.ccmux/docs, and the repo's optional window shared/<repo> folder.
+// session or co-worker: the repo folder itself, <repo>/.ccmux/docs, the repo's
+// optional window shared/<repo> folder, and its git metadata. Main repos open
+// git.Common (with sensitive subpaths sealed in SrtRepoStandardDenyWrite);
+// linked worktrees open only git.Dir plus objects/refs/logs (matching
+// SrtWorktree) so git.Common/worktrees is never writable for existing or future
+// sibling worktrees.
 func SrtRepoStandardWrite(repo, sharedRepoDir string) ([]string, error) {
 	out := []string{repo, filepath.Join(repo, ".ccmux", "docs")}
 	if sharedRepoDir != "" {
@@ -454,9 +458,15 @@ func SrtRepoStandardWrite(repo, sharedRepoDir string) ([]string, error) {
 		return nil, err
 	}
 	if hasGit {
-		out = append(out, git.Common)
-		if git.Dir != git.Common {
-			out = append(out, git.Dir)
+		if git.Dir == git.Common {
+			out = append(out, git.Common)
+		} else {
+			out = append(out,
+				git.Dir,
+				filepath.Join(git.Common, "objects"),
+				filepath.Join(git.Common, "refs"),
+				filepath.Join(git.Common, "logs"),
+			)
 		}
 	}
 	return clean(out), nil
@@ -464,8 +474,9 @@ func SrtRepoStandardWrite(repo, sharedRepoDir string) ([]string, error) {
 
 // SrtRepoStandardDenyWrite returns the paths sealed read-only inside a
 // Standard-mode repo: .git/hooks, .git/config, .git/config.worktree,
-// .git/modules (plus worktree pointer files when repo is a linked worktree).
-// Ensures .git/hooks exists before sealing so bwrap can mount it read-only.
+// .git/modules, plus .git/worktrees on main repos (or the linked worktree's
+// own pointer/config files on linked worktrees, where git.Common/worktrees is
+// already outside allowWrite). Ensures .git/hooks exists before sealing.
 func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 	git, hasGit, err := repoGitIfPresent(repo)
 	if err != nil {
@@ -490,45 +501,17 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 		filepath.Join(git.Common, "config.worktree"),
 		filepath.Join(git.Common, "modules"),
 	}
-	wtDeny, err := worktreeMetaDenyWrite(git, repo)
-	if err != nil {
-		return nil, err
-	}
-	deny = append(deny, wtDeny...)
-	return clean(deny), nil
-}
-
-// worktreeMetaDenyWrite seals sibling worktrees' admin metadata without
-// overlaying a linked worktree's own git.Dir read-only.
-func worktreeMetaDenyWrite(git Git, repo string) ([]string, error) {
-	worktreesDir := filepath.Join(git.Common, "worktrees")
 	if git.Dir == git.Common {
-		return []string{worktreesDir}, nil
+		deny = append(deny, filepath.Join(git.Common, "worktrees"))
+	} else {
+		deny = append(deny,
+			filepath.Join(repo, ".git"),
+			filepath.Join(git.Dir, "commondir"),
+			filepath.Join(git.Dir, "gitdir"),
+			filepath.Join(git.Dir, "config.worktree"),
+		)
 	}
-	deny := []string{
-		filepath.Join(repo, ".git"),
-		filepath.Join(git.Dir, "commondir"),
-		filepath.Join(git.Dir, "gitdir"),
-		filepath.Join(git.Dir, "config.worktree"),
-	}
-	if !pathUnderAny(git.Dir, []string{worktreesDir}) {
-		return append(deny, worktreesDir), nil
-	}
-	entries, err := os.ReadDir(worktreesDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return deny, nil
-		}
-		return nil, fmt.Errorf("read %s to seal sibling worktrees: %w", worktreesDir, err)
-	}
-	cleanDir := filepath.Clean(git.Dir)
-	for _, e := range entries {
-		p := filepath.Clean(filepath.Join(worktreesDir, e.Name()))
-		if p != cleanDir {
-			deny = append(deny, p)
-		}
-	}
-	return deny, nil
+	return clean(deny), nil
 }
 
 func repoGitIfPresent(repo string) (Git, bool, error) {

@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strings"
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/api"
@@ -816,10 +817,11 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 		// ~/.ssh is intentionally exposed read-only for this repo's Standard sessions.
 	case walls.SSHOptInAgent:
 		// Verify private key files inside ~/.ssh remain hidden while
-		// config/known_hosts (and any forwarded SSH_AUTH_SOCK under ~/.ssh) stay readable.
+		// config/known_hosts (and any forwarded SSH_AUTH_SOCK under ~/.ssh,
+		// including inside a subdir like ~/.ssh/agent/s.sock) stay readable.
 		agentSocks := walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())
 		for _, p := range walls.SrtSSHAgentDenyRead(s.home) {
-			if !slices.Contains(agentSocks, p) {
+			if !pathMatchesOrContains(p, agentSocks) {
 				checks = append(checks, p)
 			}
 		}
@@ -830,6 +832,18 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 		checks = append(checks, walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())...)
 	}
 	return checks
+}
+
+func pathMatchesOrContains(dir string, targets []string) bool {
+	cleanDir := filepath.Clean(dir)
+	prefix := cleanDir + string(filepath.Separator)
+	for _, t := range targets {
+		ct := filepath.Clean(t)
+		if ct == cleanDir || strings.HasPrefix(ct, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // jobWalls is jobs.Manager.Walls: a merge or a tidy-up is walled into the
