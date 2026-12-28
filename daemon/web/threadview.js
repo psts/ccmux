@@ -66,7 +66,7 @@
     const st = s.part.state || {};
     const more = el("div", "step-more");
     if (st.diff) add(more, diff(st.diff, s.what));
-    if (s.kind === "TodoWrite" && st.input && st.input.todos) add(more, todoList(st.input.todos.map((t) => ({ text: t.content, status: t.status }))));
+    if ((s.kind === "TodoWrite" || s.kind === "todowrite") && st.input && st.input.todos) add(more, todoList(st.input.todos.map((t) => ({ text: t.content, status: t.status }))));
     const pics = el("div", "thumbs");
     (st.images || []).forEach((f, i) => add(pics, thumb(ctx.sessionId, f, `Image ${i + 1} of ${st.images.length}`)));
     if (pics.childElementCount) add(more, pics);

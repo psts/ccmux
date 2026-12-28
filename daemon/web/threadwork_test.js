@@ -200,3 +200,39 @@ test("blocks uses each text part's own timestamp when present, falling back to t
     ["Morning check-in", 36001000],
   ]);
 });
+
+test("OpenCode ACP tool names and input keys summarize and step cleanly", () => {
+  const ocTurns = [
+    assistant("m1", [
+      tool("m1.0", "read", { filePath: "/p/app/src/a.go" }),
+      tool("m1.1", "edit", { filePath: "/p/app/src/a.go" }, { diff: diff("/p/app/src/a.go", 5, 2) }),
+      tool("m1.2", "write", { path: "/p/app/src/b.go" }),
+      tool("m1.3", "shell", { command: "go test ./...\n# line 2" }, { output: "12 passed" }),
+      tool("m1.4", "glob", { pattern: "**/*.go", path: "/p/app" }),
+      tool("m1.5", "grep", { pattern: "OpenCode", path: "/p/app/src" }),
+      tool("m1.6", "list", { path: "/p/app/src" }),
+      tool("m1.7", "webfetch", { url: "https://example.com" }),
+      tool("m1.8", "websearch", { query: "acp protocol" }),
+      tool("m1.9", "task", { description: "Check docs" }),
+      tool("m1.10", "todowrite", { todos: [{ content: "Step 1", status: "in_progress" }] }),
+      tool("m1.11", "todoread", {}),
+    ]),
+  ];
+  const [run] = w.blocks(ocTurns, "/p/app", "app");
+  assert.equal(run.summary, "Edited 2 files in app, ran 1 command, read 1 file, searched 5 times, started 1 sub-agent, took 2 other steps");
+  assert.equal(run.outcome, "12 passed");
+  assert.deepEqual(run.steps.map((s) => [s.kind, s.what, s.note]), [
+    ["read", "src/a.go", ""],
+    ["edit", "src/a.go", "+5 −2"],
+    ["write", "src/b.go", ""],
+    ["shell", "go test ./...", "12 passed"],
+    ["glob", "**/*.go", ""],
+    ["grep", "OpenCode", ""],
+    ["list", "src", ""],
+    ["webfetch", "https://example.com", ""],
+    ["websearch", "acp protocol", ""],
+    ["task", "Check docs", ""],
+    ["todowrite", "", ""],
+    ["todoread", "", ""],
+  ]);
+});

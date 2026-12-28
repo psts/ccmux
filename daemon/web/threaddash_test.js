@@ -76,6 +76,23 @@ test("defaultCoworkerForm picks agy when antigravity is available and unused", (
   assert.equal(withAgy.name, "");
 });
 
+test("defaultCoworkerForm includes OpenCode and suggestedCoworkerName suggests opencode when unused", () => {
+  const catalog = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+    { id: "opencode", name: "OpenCode", available: true, models: [{ value: "opencode/deepseek-v4.1-flash-free", name: "opencode/deepseek-v4.1-flash-free", model: "opencode/deepseek-v4.1-flash-free" }] },
+  ];
+  const form = D.defaultCoworkerForm([], catalog);
+  assert.deepEqual(form.sdks.map((s) => s.value), ["claude", "antigravity", "opencode"]);
+  assert.equal(form.sdk, "antigravity");
+  assert.equal(form.name, "agy");
+
+  assert.equal(D.suggestedCoworkerName("opencode", []), "opencode");
+  assert.equal(D.suggestedCoworkerName("opencode", [{ id: "oc1", kind: "coworker", sdk: "opencode", state: "running" }]), "");
+  assert.equal(D.suggestedCoworkerName("opencode", [{ id: "oc0", kind: "coworker", sdk: "opencode", state: "done" }]), "opencode");
+  assert.equal(D.suggestedCoworkerName("claude", []), "");
+});
+
 test("applySettingsUpdate, applyPromote, and applyDelete update dashboard doc state cleanly", () => {
   const base = {
     dir: "/p/app/.ccmux/docs",

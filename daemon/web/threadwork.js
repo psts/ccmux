@@ -56,15 +56,15 @@
   const firstLine = (s) => String(s || "").split("\n")[0];
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-  // The tools of each family, Claude Code's and Antigravity's (agyserve
-  // names a call by the name agy gives it: acptranslate.mjs toolNameOf).
+  // The tools of each family: Claude Code's, Antigravity's, and OpenCode's
+  // (agyserve names a call by the name the ACP runtime gives it).
   const families = new Map();
   for (const [fam, tools] of Object.entries({
-    edit: ["Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content"],
-    read: ["Read", "read_file", "view_file"],
-    run: ["Bash", "run_command"],
-    search: ["Grep", "Glob", "ToolSearch", "WebSearch", "WebFetch", "search", "fetch", "grep_search", "find_by_name", "search_web"],
-    agent: ["Agent", "Task", "invoke_subagent"],
+    edit: ["Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "edit", "write"],
+    read: ["Read", "read_file", "view_file", "read"],
+    run: ["Bash", "run_command", "shell", "bash"],
+    search: ["Grep", "Glob", "ToolSearch", "WebSearch", "WebFetch", "search", "fetch", "grep_search", "find_by_name", "search_web", "glob", "grep", "list", "webfetch", "websearch"],
+    agent: ["Agent", "Task", "invoke_subagent", "task"],
     ask: ["AskUserQuestion", "ask_question"],
   })) for (const t of tools) families.set(t, fam);
 
@@ -72,8 +72,8 @@
   const family = (tool) => families.get(tool) || "other";
 
   // pathOf is the file a call works on: Claude Code says file_path,
-  // Antigravity Path, TargetFile or AbsolutePath.
-  const pathOf = (input) => String((input && (input.file_path || input.Path || input.TargetFile || input.AbsolutePath)) || "");
+  // Antigravity Path, TargetFile or AbsolutePath, OpenCode filePath or path.
+  const pathOf = (input) => String((input && (input.file_path || input.filePath || input.path || input.Path || input.TargetFile || input.AbsolutePath)) || "");
 
   // whatKeys are the inputs that say what a call without a file did, in the
   // order a step line prefers them: a command, a search, a sub-agent's task.
@@ -93,13 +93,15 @@
   function step(part, repo) {
     const st = part.state || {};
     const input = st.input || {};
+    const fam = family(part.tool);
     const path = pathOf(input);
     const key = whatKeys.find((k) => input[k]);
-    const what = path ? rel(path, repo) : firstLine(key ? input[key] : st.title || "");
+    const what = fam !== "search" && path ? rel(path, repo)
+      : firstLine(key ? input[key] : (path ? rel(path, repo) : st.title || ""));
     let note = "";
     if (st.status === "error") note = "failed";
     else if (st.diff) note = [st.diff.added ? "+" + st.diff.added : "", st.diff.removed ? "−" + st.diff.removed : ""].filter(Boolean).join(" ");
-    else if (family(part.tool) === "run") note = outcome(st.output);
+    else if (fam === "run") note = outcome(st.output);
     return { id: part.id, kind: part.tool || "tool", what, note, status: st.status || "", part };
   }
 

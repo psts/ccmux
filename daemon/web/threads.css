@@ -242,7 +242,12 @@ a:hover { color: var(--blue-d); }
 .pill { display: inline-flex; align-items: stretch; height: 30px; border: 1px solid var(--line3); border-radius: 8px; background: var(--card); overflow: hidden; }
 .pill:not(:has(> .pick:not(.hidden))) { display: none; }
 .pick { position: relative; display: flex; align-items: center; gap: 6px; padding: 0 24px 0 10px; font-size: 12.5px; color: var(--fg); white-space: nowrap; cursor: pointer; }
-.pick:not(.hidden) ~ .pick:not(.hidden) { border-left: 1px solid var(--line3); }
+.pick:not(.hidden) ~ .pick:not(.hidden),
+.pick:not(.hidden) ~ .pick-filter:not(.hidden),
+.pick-filter:not(.hidden) ~ .pick:not(.hidden) { border-left: 1px solid var(--line3); }
+.pick-filter { width: 128px; min-width: 0; border: 0; background: var(--card); color: var(--fg); font-size: 12px; padding: 0 8px; outline: none; }
+.pick-filter::placeholder { color: var(--muted); }
+.pick-filter:focus { background: var(--side); box-shadow: inset 0 0 0 1.5px var(--line3); }
 .pick::after { content: ""; position: absolute; right: 10px; top: 50%; width: 5px; height: 5px; margin-top: -4px; border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
 .pick:hover { background: var(--side); }
 .pick:focus-within { box-shadow: inset 0 0 0 2px var(--blue-line); }
@@ -644,7 +649,10 @@ a:hover { color: var(--blue-d); }
   .info-sheet .pill { display: flex; flex-direction: column; height: auto; }
   .info-sheet .pill:not(:has(> .pick:not(.hidden))) { display: none; }
   .info-sheet .pick { min-height: 44px; font-size: 14px; }
-  .info-sheet .pick:not(.hidden) ~ .pick:not(.hidden) { border-left: 0; border-top: 1px solid var(--line3); }
+  .info-sheet .pick-filter { width: 100%; min-height: 40px; font-size: 14px; padding: 0 12px; }
+  .info-sheet .pick:not(.hidden) ~ .pick:not(.hidden),
+  .info-sheet .pick:not(.hidden) ~ .pick-filter:not(.hidden),
+  .info-sheet .pick-filter:not(.hidden) ~ .pick:not(.hidden) { border-left: 0; border-top: 1px solid var(--line3); }
   .info-sheet .pick-shown { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .sheet-acts { display: flex; flex-direction: column; gap: 6px; }
   .sheet-acts > button { display: flex; align-items: center; width: 100%; height: 44px; font-size: 14px; justify-content: flex-start; padding: 0 14px; gap: 8px; }

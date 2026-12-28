@@ -320,3 +320,87 @@ test("repoTabs orders Dashboard, lead (or Claude draft), coworkers, live builder
     ["lead-draft", "draft", "Claude", true],
   ]);
 });
+
+test("3-SDK support: normalizeSDK, harnessTag, tabLabel, sdkView, modelView, and defaultModelForSDK for OpenCode", () => {
+  assert.deepEqual(m.SDKS.map((s) => s.value), ["claude", "antigravity", "opencode"]);
+  assert.equal(m.normalizeSDK("opencode"), "opencode");
+  assert.equal(m.normalizeSDK("antigravity"), "antigravity");
+  assert.equal(m.normalizeSDK("unknown"), "claude");
+  assert.equal(m.normalizeSDK(""), "claude");
+  assert.equal(m.harnessTag("claude"), "claude");
+  assert.equal(m.harnessTag("antigravity"), "agy");
+  assert.equal(m.harnessTag("opencode"), "opencode");
+
+  const ws = { id: "r1", name: "app" };
+  assert.equal(m.tabLabel({ kind: "coworker", sdk: "opencode" }, ws), "opencode");
+  assert.equal(m.tabLabel({ kind: "coworker", sdk: "antigravity" }, ws), "agy");
+  assert.equal(m.tabLabel({ kind: "coworker", sdk: "claude" }, ws), "Claude");
+
+  const ocModels = [
+    { value: "openai/gpt-5", name: "openai/gpt-5", model: "openai/gpt-5" },
+    { value: "opencode/qwen-3-free", name: "opencode/qwen-3-free", model: "opencode/qwen-3-free" },
+    { value: "opencode/deepseek-v4.1-flash-free", name: "opencode/deepseek-v4.1-flash-free", model: "opencode/deepseek-v4.1-flash-free" },
+  ];
+  const catalog = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+    { id: "opencode", name: "OpenCode", available: true, models: ocModels },
+  ];
+
+  // defaultModelForSDK prefers deepseek-v4.1-flash-free, then first opencode/*, then first entry, then fallback.
+  assert.equal(m.defaultModelForSDK("opencode", catalog), "opencode/deepseek-v4.1-flash-free");
+  assert.equal(m.defaultModelForSDK("opencode", [{ id: "opencode", available: true, models: [ocModels[0], ocModels[1]] }]), "opencode/qwen-3-free");
+  assert.equal(m.defaultModelForSDK("opencode", [{ id: "opencode", available: true, models: [ocModels[0]] }]), "openai/gpt-5");
+  assert.equal(m.defaultModelForSDK("opencode", []), "opencode/deepseek-v4.1-flash-free");
+
+  // sdkView recognizes opencode wanted and running.
+  const sv = m.sdkView({ sdk: "opencode" }, { runtime: "opencode", model: "opencode/deepseek-v4.1-flash-free" }, catalog);
+  assert.equal(sv.wanted, "opencode");
+  assert.equal(sv.wantedName, "OpenCode");
+  assert.equal(sv.running, "opencode");
+  assert.equal(sv.runningName, "OpenCode");
+  assert.equal(sv.pending, false);
+  assert.equal(sv.multi, true);
+  assert.deepEqual(sv.options.map((o) => o.value), ["claude", "antigravity", "opencode"]);
+
+  // modelView keeps all offered OpenCode models (no Claude currentOnly filter) and marks default.
+  const mv = m.modelView({ sdk: "opencode", model: "" }, null, catalog);
+  assert.equal(mv.options.length, 3);
+  assert.equal(mv.wanted, "opencode/deepseek-v4.1-flash-free");
+  assert.equal(mv.options.find((o) => o.value === "opencode/deepseek-v4.1-flash-free").label, "opencode/deepseek-v4.1-flash-free (default)");
+
+  // Vanished pinned model is preserved gracefully in options instead of crashing or silently dropping.
+  const vanished = m.modelView({ sdk: "opencode", model: "openrouter/retired-model" }, { runtime: "opencode", model: "openrouter/retired-model", models: ocModels }, catalog);
+  assert.equal(vanished.wanted, "openrouter/retired-model");
+  assert.equal(vanished.pending, false);
+  assert.ok(vanished.options.some((o) => o.value === "openrouter/retired-model"));
+
+  // Fallback when no catalog or info is present yet.
+  const fallback = m.modelView({ sdk: "opencode", model: "" }, null, []);
+  assert.equal(fallback.wanted, "opencode/deepseek-v4.1-flash-free");
+  assert.equal(fallback.options.length, 1);
+});
+
+test("filterModelGroups filters case-insensitively and groups by provider with opencode first", () => {
+  const opts = [
+    { value: "openai/gpt-5", label: "openai/gpt-5", model: "openai/gpt-5" },
+    { value: "openrouter/claude-sonnet", label: "openrouter/claude-sonnet", model: "openrouter/claude-sonnet" },
+    { value: "opencode/deepseek-v4.1-flash-free", label: "opencode/DeepSeek V4.1 Flash Free (default)", model: "opencode/deepseek-v4.1-flash-free" },
+    { value: "opencode/qwen-3-free", label: "opencode/qwen-3-free", model: "opencode/qwen-3-free" },
+    { value: "plain-model", label: "Plain Model", model: "plain-model" },
+  ];
+
+  const all = m.filterModelGroups(opts, "");
+  assert.deepEqual(all.map((g) => g.provider), ["opencode", "openai", "openrouter", ""]);
+  assert.deepEqual(all[0].options.map((o) => o.value), ["opencode/deepseek-v4.1-flash-free", "opencode/qwen-3-free"]);
+
+  const free = m.filterModelGroups(opts, "FREE");
+  assert.deepEqual(free.map((g) => g.provider), ["opencode"]);
+  assert.equal(free[0].options.length, 2);
+
+  const gpt = m.filterModelGroups(opts, "gpt");
+  assert.deepEqual(gpt.map((g) => g.provider), ["openai"]);
+  assert.deepEqual(gpt[0].options.map((o) => o.value), ["openai/gpt-5"]);
+
+  assert.deepEqual(m.filterModelGroups(opts, "nonexistent-xyz"), []);
+});

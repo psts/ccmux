@@ -4380,3 +4380,123 @@ test("in-chat Blocked by sandbox card and dialog Recent blocks support live allo
   await p.settle();
   assert.equal(findRow(sheet, "metrics.internal"), undefined, "Ignore dismisses block from dialog and card");
 });
+
+const manyOpenCodeModels = [
+  { value: "opencode/deepseek-v4.1-flash-free", name: "opencode/deepseek-v4.1-flash-free", model: "opencode/deepseek-v4.1-flash-free" },
+  { value: "opencode/qwen-3-free", name: "opencode/qwen-3-free", model: "opencode/qwen-3-free" },
+  ...Array.from({ length: 12 }, (_, i) => ({ value: `openai/gpt-5-${i}`, name: `openai/gpt-5-${i}`, model: `openai/gpt-5-${i}` })),
+  { value: "openrouter/claude-sonnet", name: "openrouter/claude-sonnet", model: "openrouter/claude-sonnet" },
+];
+
+const threeSDKCatalog = [
+  { id: "claude", name: "Claude", available: true },
+  { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+  { id: "opencode", name: "OpenCode", available: true, version: "1.2.3", models: manyOpenCodeModels },
+];
+
+test("+ Co-worker modal supports OpenCode, suggests name 'opencode', filters >12 models, and submits sdk/model", async () => {
+  const p = await boot({
+    sessions: [lead],
+    search: "?ws=ws1&tab=dashboard",
+    routes: [[/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })]],
+  });
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  const sheet = p.$("cw-sheet");
+  const sdkSel = sheet.querySelector("#cw-sdk");
+  const nameIn = sheet.querySelector("#cw-name");
+  const modelFilter = sheet.querySelector("#cw-model-filter");
+  const modelSel = sheet.querySelector("#cw-model");
+
+  assert.deepEqual(sdkSel.querySelectorAll("option").map((o) => o.value), ["claude", "antigravity", "opencode"]);
+  assert.equal(modelFilter.classList.contains("hidden"), true, "Antigravity (<=12 models) hides filter");
+
+  // Switch Harness to OpenCode -> suggests "opencode", unhides filter, defaults to deepseek-v4.1-flash-free.
+  sdkSel.value = "opencode";
+  sdkSel.onchange();
+  assert.equal(nameIn.value, "opencode");
+  assert.equal(modelFilter.classList.contains("hidden"), false, ">12 OpenCode models shows filter");
+  assert.equal(modelSel.value, "opencode/deepseek-v4.1-flash-free");
+  assert.deepEqual(modelSel.querySelectorAll("optgroup").map((g) => g.label), ["opencode", "openai", "openrouter"]);
+
+  // Filter to "openrouter" -> narrows options and selects matching model.
+  modelFilter.value = "openrouter";
+  modelFilter.oninput();
+  assert.deepEqual(modelSel.querySelectorAll("option").map((o) => o.value), ["openrouter/claude-sonnet"]);
+  assert.equal(modelSel.value, "openrouter/claude-sonnet");
+
+  // Filter with no match -> shows disabled "No matching models".
+  modelFilter.value = "no-such-model-xyz";
+  modelFilter.oninput();
+  assert.equal(modelSel.querySelectorAll("option")[0].textContent, "No matching models");
+  assert.equal(modelSel.querySelectorAll("option")[0].disabled, true);
+
+  // Clear filter -> restores default deepseek-v4.1-flash-free and submits.
+  modelFilter.value = "deepseek";
+  modelFilter.oninput();
+  assert.equal(modelSel.value, "opencode/deepseek-v4.1-flash-free");
+  sheet.querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+
+  const post = p.posts().find((c) => c.url === "/v1/sessions");
+  assert.ok(post);
+  assert.deepEqual(post.body, {
+    workspaceId: "ws1",
+    cwd: "/p/app",
+    kind: "coworker",
+    name: "opencode",
+    title: "opencode",
+    sdk: "opencode",
+    model: "opencode/deepseek-v4.1-flash-free",
+  });
+});
+
+test("OpenCode session header shows OpenCode runtime, hides advisor, shows effort picker, and filters >12 models", async () => {
+  const oc = { ...lead, id: "oc1", kind: "coworker", title: "opencode", sdk: "opencode", model: "opencode/deepseek-v4.1-flash-free", createdAt: 2 };
+  const p = await boot({
+    sessions: [lead, oc],
+    search: "?s=oc1",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })],
+      [/^POST \/v1\/sessions\/oc1\/sdk$/, () => ({ ok: true })],
+    ],
+  });
+  await p.frame(snapshot({
+    info: {
+      runtime: "opencode",
+      opencodeVersion: "1.2.3",
+      model: "opencode/deepseek-v4.1-flash-free",
+      models: manyOpenCodeModels,
+      permissionMode: "default",
+    },
+    messages: [
+      { info: { id: "u1", role: "user" }, parts: [{ id: "u1.0", messageID: "u1", type: "text", text: "hi" }] },
+      { info: { id: "a1", role: "assistant" }, parts: [{ id: "a1.0", messageID: "a1", type: "text", text: "hello" }] },
+    ],
+  }));
+
+  assert.equal(p.$("side-version").textContent, "OpenCode 1.2.3");
+  assert.equal(p.$("advisor-box").classList.contains("hidden"), true, "Claude advisor hidden on OpenCode");
+  assert.equal(p.$("effort-box").classList.contains("hidden"), false, "effort picker shown on OpenCode");
+  assert.deepEqual(p.$("effort").querySelectorAll("option").map((o) => o.value), ["", "low", "high", "max"]);
+  assert.equal(p.$("sdk-box").classList.contains("hidden"), false);
+  assert.equal(p.$("sdk").value, "opencode");
+  assert.equal(p.$("model-filter").classList.contains("hidden"), false, ">12 models shows header filter");
+  assert.equal(p.$("model-shown").textContent, "opencode/deepseek-v4.1-flash-free", "threadpill resolves shortLabel through optgroup");
+  assert.match(p.$("blocks").querySelector(".who").textContent, /^OpenCode · app/);
+  assert.match(p.$("hint").textContent, /if OpenCode is busy/);
+
+  // Filter header model picker -> groups narrow to matching provider.
+  p.$("model-filter").value = "qwen";
+  p.$("model-filter").oninput();
+  assert.deepEqual(p.$("model").querySelectorAll("option").map((o) => o.value), ["opencode/qwen-3-free"]);
+
+  // Switch SDK from OpenCode to Claude -> clears filter, hides filter (<=12 models), sends POST /sdk.
+  p.$("sdk").value = "claude";
+  p.$("sdk").onchange({ target: { value: "claude" } });
+  await p.settle();
+  const sdkPost = p.posts().find((c) => c.url === "/v1/sessions/oc1/sdk");
+  assert.deepEqual(sdkPost.body, { sdk: "claude", model: "opus" });
+  assert.equal(p.$("model-filter").classList.contains("hidden"), true, "Claude hides model filter");
+  assert.equal(p.$("advisor-box").classList.contains("hidden"), false, "switching back to Claude shows advisor");
+});

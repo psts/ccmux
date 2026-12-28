@@ -629,6 +629,9 @@
     if (info.runtime === "antigravity") {
       const ver = info.agyVersion || S.stream.sdk;
       $("side-version").textContent = ver ? `Antigravity ${ver}` : "Antigravity";
+    } else if (info.runtime === "opencode") {
+      const ver = info.opencodeVersion || S.stream.sdk;
+      $("side-version").textContent = ver ? `OpenCode ${ver}` : "OpenCode";
     } else {
       $("side-version").textContent = info.claudeCode || S.stream.sdk ? `Claude Code ${info.claudeCode || "?"} · SDK ${S.stream.sdk || "?"}` : "";
     }
@@ -753,7 +756,7 @@
     const canPick = !isDash && ((live && !agent) || (S.sel.kind === "draft" && !!ws));
     show("model-box", canPick);
     const sv = Model.sdkView(sess || { sdk: S.draftSDK }, S.stream.info, S.sdks);
-    show("sdk-box", canPick && (sv.multi || sv.wanted === "antigravity"));
+    show("sdk-box", canPick && (sv.multi || sv.wanted !== "claude"));
     show("past", agent);
     show("stop", !isDash && live && (S.stream.busy || S.stream.cards.length > 0));
     const bar = !isDash && (live || (S.sel.kind === "draft" && !!ws));
@@ -763,7 +766,7 @@
     show("start-over", live && !agent);
     show("restart", live && !agent); // an agent restarts from its editor
     show("rename", !!sess && sess.kind !== "lead" && !agent);
-    drawModel(sess);
+    drawModel(sess, canPick);
     drawGauge(sess, bar);
   }
 
@@ -806,18 +809,52 @@
     select.value = value;
   }
 
+  // fillModelSelect fills #model either flat (<= 12 options) or grouped by
+  // provider prefix when filtered (> 12 options). Keeps wanted visible.
+  function fillModelSelect(select, options, query, wanted) {
+    if (options.length <= Model.MODEL_FILTER_THRESHOLD) {
+      fillSelect(select, options, wanted);
+      return;
+    }
+    const groups = Model.filterModelGroups(options, query);
+    const sig = JSON.stringify([query, groups]);
+    const matched = groups.flatMap((g) => g.options);
+    if (select.dataset.sig !== sig) {
+      select.dataset.sig = sig;
+      select.textContent = "";
+      for (const g of groups) {
+        const target = g.provider ? select.appendChild(Object.assign(View.el("optgroup"), { label: g.provider })) : select;
+        for (const o of g.options) { const opt = View.el("option", "", o.label); opt.value = o.value; target.appendChild(opt); }
+      }
+      if (!matched.length) {
+        const empty = View.el("option", "", "No matching models");
+        empty.value = "";
+        empty.disabled = true;
+        select.appendChild(empty);
+      }
+    }
+    if (!matched.length) { select.value = ""; return; }
+    select.value = matched.some((o) => o.value === wanted) ? wanted : matched[0].value;
+  }
+
   // drawModel is the header's SDK, Model and Advisor pickers and the bar that
   // says a pick applies on the next restart. All apply then; one bar and one
   // Restart now serve all three.
-  function drawModel(sess) {
+  function drawModel(sess, canPick = !$("model-box").classList.contains("hidden")) {
     const target = sess || { sdk: S.draftSDK, model: S.draftModel };
     const sv = Model.sdkView(target, S.stream.info, S.sdks);
     fillSelect($("sdk"), sv.options, sv.wanted);
     const mv = Model.modelView(target, S.stream.info, S.sdks);
-    fillSelect($("model"), mv.options, mv.wanted);
+    const filterKey = (sess ? sess.id : "draft") + ":" + sv.wanted;
+    const filterEl = $("model-filter");
+    if (filterEl) {
+      if (S.modelFilterFor !== filterKey) { S.modelFilterFor = filterKey; filterEl.value = ""; }
+      show("model-filter", canPick && mv.options.length > Model.MODEL_FILTER_THRESHOLD);
+    }
+    fillModelSelect($("model"), mv.options, filterEl ? filterEl.value : "", mv.wanted);
     const live = !!sess && sess.state !== "done";
     const av = drawAdvisor(sess, live, mv, sv);
-    const advPending = live && sv.wanted !== "antigravity" && av.pending;
+    const advPending = live && sv.wanted === "claude" && av.pending;
     const modPending = live && (mv.pending || S.picked === sess.id);
     drawRestartBar(sess, Advisor.restartBar(mv, av, modPending, advPending, live ? sv : null), mv);
     window.ccmuxThreadPill.sync($);
@@ -825,12 +862,12 @@
 
   // drawAdvisor is the Advisor picker, beside the Model one: for a live Claude
   // session that is not a role agent's, and for a new Claude draft. Hidden on
-  // Antigravity (advisorModel is a Claude Code feature).
+  // non-Claude SDKs (advisorModel is a Claude Code feature).
   function drawAdvisor(sess, live, mv, sv) {
     const draft = !sess && S.sel.kind === "draft" && !!workspace();
-    const isAgy = sv && sv.wanted === "antigravity";
+    const isClaude = !sv || sv.wanted === "claude";
     const av = Advisor.advisorView(sess || { advisor: S.draftAdvisor }, sess ? S.stream.info : null, mv.wanted || (S.stream.info && S.stream.info.model));
-    show("advisor-box", !isAgy && ((live && sess.kind !== "agent") || draft));
+    show("advisor-box", isClaude && ((live && sess.kind !== "agent") || draft));
     fillSelect($("advisor"), av.options, av.wanted);
     return av;
   }
@@ -1229,7 +1266,8 @@
   // git. In a folder known not to be a git repo there is nothing to land,
   // so a thread there is a plain session, as it always was.
   async function makeSession(ws, lead) {
-    const sdk = S.draftSDK === "antigravity" ? "antigravity" : "";
+    const norm = Model.normalizeSDK(S.draftSDK);
+    const sdk = norm !== "claude" ? norm : "";
     const advisor = sdk ? "" : S.draftAdvisor;
     const extra = sdk ? { sdk } : {};
     const plain = { cwd: ws.repoPath, workspaceId: ws.id, ...extra, model: S.draftModel, advisor };
@@ -1704,6 +1742,7 @@
   function wireHead() {
     $("sdk").onchange = (e) => pickSDK(e.target.value);
     $("model").onchange = (e) => pickModel(e.target.value);
+    if ($("model-filter")) $("model-filter").oninput = () => drawModel(session());
     $("advisor").onchange = (e) => pickAdvisor(e.target.value);
     $("restart-now").onclick = () => restartNow();
     $("restart-later").onclick = () => restartNow();

@@ -250,6 +250,15 @@ shows what this host allows with the command that fixes what it lacks.
     `srt`-ready or settings/policy are unreadable, and removes the spec,
     control socket, and violations files (`CleanupPaneSandbox`) when the pane
     closes or goes cold. Role agents and plain shell panes stay unwrapped.
+  - **OpenCode ACP co-workers under `srt` (tasks #384–#385):** OpenCode
+    runner sessions (`sdk == "opencode"`) use the same `walls.SrtOpenCodeWrite`
+    and `SrtOpenCodeEnv` redirection (`XDG_DATA_HOME`, `XDG_STATE_HOME`, and
+    `XDG_CACHE_HOME` under the session's `ownDir`) while keeping host
+    `~/.config/opencode` and host `auth.json` sealed. Built-in `opencode/*`
+    free models (such as `opencode/deepseek-v4.1-flash-free`) work inside `srt`
+    without host `auth.json`. Additional providers such as OpenRouter can be
+    enabled by supplying `OPENROUTER_API_KEY` (e.g. via ccmux Keys or shared
+    `.env`) or authenticating OpenCode on the host when running unsandboxed.
   - **Strict:** Task builders and thread helpers (`sess.Role != ""`) ALWAYS run
     Strict when global Sandbox is on and are never widened by a repo's
     `standard` or `off` setting. A regular repo session whose repo mode is

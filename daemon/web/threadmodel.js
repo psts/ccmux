@@ -104,11 +104,13 @@
     return session.title || "New thread";
   }
 
+  const COWORKER_TAB_FALLBACK = { antigravity: "agy", opencode: "opencode", claude: "Claude" };
+
   // tabLabel is what a session's tab in the top repo tab strip shows.
   function tabLabel(session, ws) {
     if (!session) return "Claude";
     if (session.kind === "lead") return session.title || sdkLabel(session.sdk);
-    if (session.kind === "coworker") return session.title || shortName(session.name, ws ? repoName(ws) : "") || (normalizeSDK(session.sdk) === "antigravity" ? "agy" : "Claude");
+    if (session.kind === "coworker") return session.title || shortName(session.name, ws ? repoName(ws) : "") || COWORKER_TAB_FALLBACK[normalizeSDK(session.sdk)] || "Claude";
     if (session.kind === "planner") return session.title || "Planner";
     if (session.role === "builder") {
       const m = /task\s*#(\d+)/i.exec(session.title || "") || /-task-(\d+)$/i.exec(session.name || "");
@@ -119,7 +121,8 @@
     return session.title || "Thread";
   }
 
-  const harnessTag = (sdk) => (normalizeSDK(sdk) === "antigravity" ? "agy" : "claude");
+  const HARNESS_TAGS = { claude: "claude", antigravity: "agy", opencode: "opencode" };
+  const harnessTag = (sdk) => HARNESS_TAGS[normalizeSDK(sdk)] || "claude";
 
   function repoEntries(r) {
     const entries = [];
@@ -335,7 +338,11 @@
   const SDKS = [
     { value: "claude", label: "Claude" },
     { value: "antigravity", label: "Antigravity" },
+    { value: "opencode", label: "OpenCode" },
   ];
+
+  const OPENCODE_DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free";
+  const MODEL_FILTER_THRESHOLD = 12;
 
   // Fallback Antigravity models before the host catalog (/v1/sdks) or live
   // runner info arrives.
@@ -348,8 +355,20 @@
     { value: "gemini-pro-orchestrator-argon", name: "Orchestrator (Argon)", model: "gemini-pro-orchestrator-argon" },
   ];
 
-  const normalizeSDK = (v) => (v === "antigravity" ? "antigravity" : "claude");
+  // Fallback OpenCode model before /v1/sdks or live runner info arrives.
+  const opencodeFallbackModels = [
+    { value: OPENCODE_DEFAULT_MODEL, name: "opencode/DeepSeek V4.1 Flash Free", model: OPENCODE_DEFAULT_MODEL },
+  ];
+
+  const normalizeSDK = (v) => (SDKS.some((s) => s.value === v) ? v : "claude");
   const sdkLabel = (v) => (SDKS.find((s) => s.value === normalizeSDK(v)) || SDKS[0]).label;
+
+  function pickOpenCodeDefault(list) {
+    if (!Array.isArray(list) || !list.length) return null;
+    return list.find((m) => m.value === OPENCODE_DEFAULT_MODEL)
+      || list.find((m) => String(m.value || "").startsWith("opencode/"))
+      || list[0];
+  }
 
   // sdkView is the header's SDK picker: available SDK options, what the row
   // asks for (wanted), what the live runner is running on (running, null when
@@ -375,12 +394,24 @@
   }
 
   // defaultModelForSDK returns the default model value to pair with sdk when
-  // the person switches SDK in the header picker.
+  // the person switches SDK in the header picker or + Co-worker modal.
   function defaultModelForSDK(sdk, sdks) {
-    if (normalizeSDK(sdk) !== "antigravity") return fallbackModels[0].value;
-    const entry = Array.isArray(sdks) ? sdks.find((s) => s.id === "antigravity") : null;
-    const list = entry && Array.isArray(entry.models) && entry.models.length ? entry.models : antigravityFallbackModels;
+    const norm = normalizeSDK(sdk);
+    if (norm === "claude") return fallbackModels[0].value;
+    const entry = Array.isArray(sdks) ? sdks.find((s) => s.id === norm) : null;
+    const fallback = norm === "opencode" ? opencodeFallbackModels : antigravityFallbackModels;
+    const list = entry && Array.isArray(entry.models) && entry.models.length ? entry.models : fallback;
+    if (norm === "opencode") return (pickOpenCodeDefault(list) || opencodeFallbackModels[0]).value;
     return list[0].value;
+  }
+
+  function offeredModelsForSDK(targetSDK, sameSDK, info, sdks) {
+    const fromInfo = sameSDK && info && info.models && info.models.length ? info.models : null;
+    if (targetSDK === "claude") return fromInfo || fallbackModels;
+    if (fromInfo) return fromInfo;
+    const cat = Array.isArray(sdks) ? sdks.find((s) => s.id === targetSDK) : null;
+    if (cat && Array.isArray(cat.models) && cat.models.length) return cat.models;
+    return targetSDK === "opencode" ? opencodeFallbackModels : antigravityFallbackModels;
   }
 
   // modelView is the header's model picker: the options, the one the row
@@ -392,21 +423,19 @@
     const targetSDK = normalizeSDK(session && session.sdk);
     const runningSDK = info && (info.runtime || info.model || info.claudeCode) ? normalizeSDK(info.runtime) : targetSDK;
     const sameSDK = targetSDK === runningSDK;
-    let offered;
-    if (targetSDK === "antigravity") {
-      const cat = Array.isArray(sdks) ? sdks.find((s) => s.id === "antigravity") : null;
-      const fromInfo = sameSDK && info && info.models && info.models.length ? info.models : null;
-      offered = fromInfo || (cat && Array.isArray(cat.models) && cat.models.length ? cat.models : antigravityFallbackModels);
-    } else {
-      offered = sameSDK && info && info.models && info.models.length ? info.models : fallbackModels;
-    }
+    const offered = offeredModelsForSDK(targetSDK, sameSDK, info, sdks);
     const dflt = defaultOption(targetSDK, offered);
     const option = (m) => ({ value: m.value, label: m.name + (bare(m.model) === bare(dflt.model) ? " (default)" : ""), model: m.model });
     const all = offered.filter((m) => m.value !== "default").map(option);
-    const options = targetSDK === "antigravity" ? all.slice() : currentOnly(all);
+    const options = targetSDK === "claude" ? currentOnly(all) : all.slice();
     const within = (list, value) => list.find((o) => o.value === value) || list.find((o) => bare(o.model) === bare(value) || bare(o.value) === bare(value));
     const find = (value) => within(options, value) || within(all, value);
-    const wanted = (session && session.model ? find(session.model) : options.find((o) => bare(o.model) === bare(dflt.model))) || options[0];
+    let wanted;
+    if (session && session.model) {
+      wanted = find(session.model) || { value: session.model, label: session.model, model: session.model };
+    } else {
+      wanted = options.find((o) => bare(o.model) === bare(dflt.model)) || options[0];
+    }
     if (wanted && !options.includes(wanted)) options.push(wanted);
     const runningId = sameSDK && info && info.model ? info.model : "";
     const running = runningId ? find(runningId) || { value: runningId, label: runningId, model: runningId } : null;
@@ -419,11 +448,37 @@
   // when a session row has no explicit model pin. For Claude, ccmux defaults
   // to Opus even when Claude Code's built-in "default" alias resolves to Sonnet.
   function defaultOption(targetSDK, offered) {
-    if (targetSDK !== "antigravity") {
+    if (targetSDK === "claude") {
       const opus = offered.find((m) => m.value === "opus");
       if (opus) return opus;
     }
+    if (targetSDK === "opencode") return pickOpenCodeDefault(offered) || offered[0];
     return offered.find((m) => m.value === "default") || offered[0];
+  }
+
+  // filterModelGroups filters model options by case-insensitive substring match
+  // across label, value, and model, and groups them by provider prefix (text
+  // before "/" in value; "" when none), placing "opencode" first when present.
+  function filterModelGroups(options, query) {
+    const q = String(query || "").trim().toLowerCase();
+    const matched = (options || []).filter((o) => {
+      if (!q) return true;
+      return [o.label, o.value, o.model].some((s) => String(s || "").toLowerCase().includes(q));
+    });
+    const byProv = new Map();
+    for (const o of matched) {
+      const val = String(o.value || "");
+      const slash = val.indexOf("/");
+      const prov = slash > 0 ? val.slice(0, slash) : "";
+      if (!byProv.has(prov)) byProv.set(prov, []);
+      byProv.get(prov).push(o);
+    }
+    const keys = [...byProv.keys()];
+    if (byProv.has("opencode")) {
+      keys.splice(keys.indexOf("opencode"), 1);
+      keys.unshift("opencode");
+    }
+    return keys.map((provider) => ({ provider, options: byProv.get(provider) }));
   }
 
   // currentOnly keeps one option per current model, in the picker's order;
@@ -444,9 +499,9 @@
   }
 
   const api = {
-    SDKS, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, harnessTag,
+    SDKS, MODEL_FILTER_THRESHOLD, normalizeSDK, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, harnessTag,
     repoAlert, rollupRepo, repoClickTarget, repoTabs, readLastTab, saveLastTab, TAB_KEY,
-    tree, sdkView, defaultModelForSDK, modelView, ago,
+    tree, sdkView, defaultModelForSDK, modelView, filterModelGroups, ago,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadModel = api;

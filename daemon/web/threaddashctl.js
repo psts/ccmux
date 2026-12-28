@@ -352,6 +352,85 @@
       d.overlay().classList.add("hidden");
     }
 
+    // renderGroupedModels populates select with filtered/grouped model options
+    // and keeps preferredValue selected when it still matches.
+    function renderGroupedModels(select, allOptions, query, preferredValue) {
+      const groups = Model.filterModelGroups(allOptions, query);
+      select.textContent = "";
+      let firstVal = "";
+      let hasPreferred = false;
+      for (const g of groups) {
+        const target = g.provider ? add(select, Object.assign(el("optgroup"), { label: g.provider })) : select;
+        for (const o of g.options) {
+          if (!firstVal) firstVal = o.value;
+          if (o.value === preferredValue) hasPreferred = true;
+          add(target, Object.assign(el("option", "", o.label), { value: o.value }));
+        }
+      }
+      if (!firstVal) {
+        add(select, Object.assign(el("option", "", "No matching models"), { value: "", disabled: true }));
+        select.value = "";
+        return;
+      }
+      select.value = hasPreferred ? preferredValue : firstVal;
+    }
+
+    function buildCoworkerModelField(initSDK) {
+      const modelFilter = Object.assign(el("input", "nr-input cw-model-filter hidden"), {
+        id: "cw-model-filter",
+        type: "search",
+        placeholder: "Filter models (e.g. deepseek, free, openai)…",
+      });
+      modelFilter.setAttribute("aria-label", "Filter models");
+      const modelSel = el("select", "nr-select");
+      modelSel.id = "cw-model";
+      let allModels = [];
+      let wantedModel = "";
+
+      const drawModels = (preferred) => {
+        if (allModels.length > Model.MODEL_FILTER_THRESHOLD) {
+          renderGroupedModels(modelSel, allModels, modelFilter.value, preferred);
+          return;
+        }
+        modelSel.textContent = "";
+        for (const o of allModels) add(modelSel, Object.assign(el("option", "", o.label), { value: o.value }));
+        modelSel.value = preferred;
+      };
+
+      const fillModels = (sdk) => {
+        const mv = Model.modelView({ sdk, model: Model.defaultModelForSDK(sdk, d.sdks()) }, null, d.sdks());
+        allModels = mv.options;
+        wantedModel = mv.wanted;
+        modelFilter.value = "";
+        modelFilter.classList.toggle("hidden", allModels.length <= Model.MODEL_FILTER_THRESHOLD);
+        drawModels(wantedModel);
+      };
+      fillModels(initSDK);
+      modelFilter.oninput = () => drawModels(modelSel.value || wantedModel);
+      const modelLbl = el("label", "", "Model");
+      modelLbl.setAttribute("for", "cw-model");
+      return { field: add(el("div", "cw-field"), modelLbl, modelFilter, modelSel), modelSel, fillModels };
+    }
+
+    async function submitCoworker(ws, fields, err, submit) {
+      submit.disabled = true;
+      err.classList.add("hidden");
+      const name = fields.nameIn.value.trim();
+      const body = {
+        workspaceId: ws.id, cwd: ws.repoPath, kind: "coworker",
+        name, title: name, sdk: fields.sdkSel.value, model: fields.modelSel.value,
+      };
+      try {
+        const made = await d.call("POST", "/v1/sessions", body);
+        closeCoworker();
+        d.onCoworkerCreated(made);
+      } catch (ex) {
+        err.textContent = ex.message || "Could not start co-worker";
+        err.classList.remove("hidden");
+        submit.disabled = false;
+      }
+    }
+
     function openCoworker(ws) {
       if (!ws || ws.agent) return;
       st.cwWs = ws;
@@ -361,15 +440,13 @@
       sheet.textContent = "";
 
       const head = el("div", "sheet-head");
-      const title = el("h2", "sheet-title", `Add co-worker to ${Model.repoName(ws)}`);
       const x = Object.assign(el("button", "sheet-close", "✕"), { type: "button", title: "Close", onclick: closeCoworker });
       x.setAttribute("aria-label", "Close");
-      add(head, title, x);
+      add(head, el("h2", "sheet-title", `Add co-worker to ${Model.repoName(ws)}`), x);
 
       const form = el("form", "sheet-body cw-form");
       const intro = el("p", "cw-intro", "Runs in the same repo folder alongside your other sessions. Real code changes still go to Tasks.");
-
-      const nameIn = Object.assign(el("input", "nr-input"), { id: "cw-name", type: "text", value: init.name, placeholder: "e.g. agy, claude-2, reviewer", maxLength: 60 });
+      const nameIn = Object.assign(el("input", "nr-input"), { id: "cw-name", type: "text", value: init.name, placeholder: "e.g. agy, opencode, reviewer", maxLength: 60 });
       const nameField = add(el("label", "cw-field"), el("span", "", "Name"), nameIn);
 
       const sdkSel = el("select", "nr-select");
@@ -378,57 +455,19 @@
       sdkSel.value = init.sdk;
       const sdkField = add(el("label", "cw-field"), el("span", "", "Harness"), sdkSel);
 
-      const modelSel = el("select", "nr-select");
-      modelSel.id = "cw-model";
-      const fillModels = (sdk) => {
-        const mv = Model.modelView({ sdk, model: Model.defaultModelForSDK(sdk, d.sdks()) }, null, d.sdks());
-        modelSel.textContent = "";
-        for (const o of mv.options) add(modelSel, Object.assign(el("option", "", o.label), { value: o.value }));
-        modelSel.value = mv.wanted;
-      };
-      fillModels(init.sdk);
+      const mod = buildCoworkerModelField(init.sdk);
       sdkSel.onchange = () => {
-        fillModels(sdkSel.value);
-        if (!nameIn.dataset.edited) {
-          nameIn.value = sdkSel.value === "antigravity" && init.name === "agy" ? "agy" : "";
-        }
+        mod.fillModels(sdkSel.value);
+        if (!nameIn.dataset.edited) nameIn.value = Dash.suggestedCoworkerName(sdkSel.value, mine);
       };
       nameIn.oninput = () => { nameIn.dataset.edited = "1"; };
-      const modelField = add(el("label", "cw-field"), el("span", "", "Model"), modelSel);
 
-      const err = el("div", "cw-error hidden");
-      err.id = "cw-error";
-
+      const err = Object.assign(el("div", "cw-error hidden"), { id: "cw-error" });
       const cancel = Object.assign(el("button", "plain", "Cancel"), { type: "button", onclick: closeCoworker });
       const submit = Object.assign(el("button", "primary", "Start co-worker"), { type: "submit", id: "cw-submit" });
-      const foot = add(el("div", "cw-foot"), cancel, submit);
+      form.onsubmit = (e) => { e.preventDefault(); submitCoworker(ws, { nameIn, sdkSel, modelSel: mod.modelSel }, err, submit); };
 
-      form.onsubmit = async (e) => {
-        e.preventDefault();
-        submit.disabled = true;
-        err.classList.add("hidden");
-        const name = nameIn.value.trim();
-        const body = {
-          workspaceId: ws.id,
-          cwd: ws.repoPath,
-          kind: "coworker",
-          name,
-          title: name,
-          sdk: sdkSel.value,
-          model: modelSel.value,
-        };
-        try {
-          const made = await d.call("POST", "/v1/sessions", body);
-          closeCoworker();
-          d.onCoworkerCreated(made);
-        } catch (ex) {
-          err.textContent = ex.message || "Could not start co-worker";
-          err.classList.remove("hidden");
-          submit.disabled = false;
-        }
-      };
-
-      add(form, intro, nameField, sdkField, modelField, err, foot);
+      add(form, intro, nameField, sdkField, mod.field, err, add(el("div", "cw-foot"), cancel, submit));
       add(sheet, head, form);
       d.overlay().classList.remove("hidden");
       nameIn.focus();

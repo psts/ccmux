@@ -34,4 +34,16 @@ test("sync shows each picker's pick and follows the person's change", () => {
   els.model.value = "haiku";
   els.model.oninput();
   assert.equal(els["model-shown"].textContent, "Haiku");
+
+  // Grouped options inside <optgroup> resolve their short label cleanly too.
+  els.model.children = [
+    { tagName: "OPTGROUP", children: [opt("opencode/deepseek-v4.1-flash-free", "opencode/deepseek-v4.1-flash-free (default)")] },
+    { tagName: "OPTGROUP", children: [opt("openai/gpt-5", "openai/gpt-5")] },
+  ];
+  els.model.value = "opencode/deepseek-v4.1-flash-free";
+  els.model.oninput();
+  assert.equal(els["model-shown"].textContent, "opencode/deepseek-v4.1-flash-free");
+  els.model.value = "openai/gpt-5";
+  els.model.oninput();
+  assert.equal(els["model-shown"].textContent, "openai/gpt-5");
 });

@@ -21,9 +21,19 @@
     return m[1] === "none" ? "None" : m[1];
   }
 
+  // allOptions flattens direct options and options inside <optgroup> elements.
+  function allOptions(select) {
+    const out = [];
+    for (const c of Array.from(select.children || [])) {
+      if (c.tagName === "OPTGROUP") out.push(...Array.from(c.children || []));
+      else out.push(c);
+    }
+    return out;
+  }
+
   // chosen is the select's picked option's words, "" when none is picked.
   function chosen(select) {
-    const opt = Array.from(select.children).find((o) => o.value === select.value);
+    const opt = allOptions(select).find((o) => o.value === select.value);
     return opt ? opt.textContent : "";
   }
 

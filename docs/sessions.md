@@ -44,3 +44,26 @@ fresh); its typed `/clear` is refused with that.
   Settings > Agents. The pinned install in `.ccmux/claude-serve` stays and
   serves when nothing newer passed; a newer pin wins over `current`.
 - A scratch daemon tries no update unless given `-sdk-update-every`.
+
+## OpenCode co-workers (Linux)
+
+- **ACP over `opencode acp`** (tasks #384–#385): OpenCode runs as a third
+  session SDK (`store.SDKOpenCode = "opencode"`) via the shared `agyserve`
+  sidecar (`--runtime opencode --opencode <bin>`). When `opencode` is found on
+  `PATH` (or configured via `-opencode`), `GET /v1/sdks` advertises
+  `{id: "opencode", name: "OpenCode", available: true, version, models}` and
+  the web UI's `+ Co-worker` modal and header SDK picker offer it alongside
+  Claude and Antigravity.
+- **Dynamic models and searchable picker:** The catalog queries
+  `opencode models` (cached for 5 minutes in `agent/opencode_acp.go`) and live
+  sessions update `info.models`, `info.model`, `info.effort`, and
+  `info.permissionMode` from ACP `configOptions`. Default model prefers
+  `opencode/deepseek-v4.1-flash-free`, then the first `opencode/*` model. When
+  a harness offers more than 12 models, both the `+ Co-worker` modal and the
+  session header show a search filter that groups models by provider prefix.
+- **Instructions and permissions:** `agyserve` passes per-session instructions
+  and permission policy via `OPENCODE_CONFIG_CONTENT` (writing the session's
+  instructions to a temp file and cleaning it up on exit).
+- **Scope:** OpenCode is enabled for interactive repo co-workers (and header
+  SDK switching) only; task builders and planners stay on Claude or
+  Antigravity for now (`taskq/edit.go`, `api/tasks_pane.go`).

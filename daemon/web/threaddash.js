@@ -101,6 +101,24 @@
     return targets[0];
   }
 
+  function hasLiveSDK(sessions, sdk, shortTag) {
+    return (sessions || []).some((s) => s.state !== "done" && (
+      String(s.title || "").toLowerCase() === shortTag ||
+      String(s.name || "").toLowerCase().endsWith("-" + shortTag) ||
+      s.sdk === sdk
+    ));
+  }
+
+  // suggestedCoworkerName returns the default co-worker name when picking sdk:
+  // "agy" when Antigravity has no live co-worker yet, "opencode" when OpenCode
+  // has no live co-worker yet, else "".
+  function suggestedCoworkerName(sdk, sessions) {
+    const norm = Model.normalizeSDK(sdk);
+    if (norm === "antigravity") return hasLiveSDK(sessions, "antigravity", "agy") ? "" : "agy";
+    if (norm === "opencode") return hasLiveSDK(sessions, "opencode", "opencode") ? "" : "opencode";
+    return "";
+  }
+
   // defaultCoworkerForm returns initial field values and options for the
   // "+ Co-worker" modal given the repo's live sessions and daemon SDK catalog.
   function defaultCoworkerForm(sessions, sdks) {
@@ -108,14 +126,10 @@
       ? sdks.filter((s) => s.available !== false).map((s) => ({ value: s.id, label: s.name || s.id }))
       : Model.SDKS.map((s) => ({ value: s.value, label: s.label }));
     const options = raw.length ? raw : Model.SDKS.map((s) => ({ value: s.value, label: s.label }));
-    const hasAgy = (sessions || []).some((s) => s.state !== "done" && (
-      String(s.title || "").toLowerCase() === "agy" ||
-      String(s.name || "").toLowerCase().endsWith("-agy") ||
-      s.sdk === "antigravity"
-    ));
+    const hasAgy = hasLiveSDK(sessions, "antigravity", "agy");
     const canAgy = options.some((o) => o.value === "antigravity");
     const sdk = canAgy && !hasAgy ? "antigravity" : options[0].value;
-    const name = sdk === "antigravity" && !hasAgy ? "agy" : "";
+    const name = suggestedCoworkerName(sdk, sessions);
     const mv = Model.modelView({ sdk, model: Model.defaultModelForSDK(sdk, sdks) }, null, sdks);
     return { name, sdk, sdks: options, models: mv.options, model: mv.wanted };
   }
@@ -225,7 +239,7 @@
 
   const api = {
     folderSubtitle, emptyDocsText, statusBadge, docMeta, recentMeta, docRelPath,
-    reviewPrompt, taskTodoText, reviewTargets, pickReviewer, defaultCoworkerForm,
+    reviewPrompt, taskTodoText, reviewTargets, pickReviewer, suggestedCoworkerName, defaultCoworkerForm,
     sortDocs, applySettingsUpdate, applyPromote, applyDelete, plannerOf,
     todoPreview, taskPreview,
   };
