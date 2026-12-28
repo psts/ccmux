@@ -505,6 +505,16 @@
       return sec;
     }
 
+    function drawFooter() {
+      const foot = el("div", "sb-foot");
+      const status = el("div", "sb-foot-status");
+      if (st.error) add(status, el("p", "hn-error", st.error));
+      else if (st.note) add(status, el("p", "sb-saved", st.note));
+      const saveBtn = button(st.busy ? "Saving…" : "Save", "primary", save);
+      saveBtn.disabled = st.busy;
+      return add(foot, status, add(el("div", "hn-actions"), saveBtn));
+    }
+
     function draw() {
       const sheet = d.sheet();
       const prevBody = sheet.querySelector(".sb-body");
@@ -544,14 +554,7 @@
           el("span", "grow", SB.staleBarText(stale.length)),
           button("Restart", "primary", () => restartStale(st.repo.id))));
       }
-      const foot = el("div", "sb-foot");
-      const status = el("div", "sb-foot-status");
-      if (st.error) add(status, el("p", "hn-error", st.error));
-      else if (st.note) add(status, el("p", "sb-saved", st.note));
-      const saveBtn = button(st.busy ? "Saving…" : "Save", "primary", save);
-      saveBtn.disabled = st.busy;
-      add(foot, status, add(el("div", "hn-actions"), saveBtn));
-      add(sheet, head, body, foot);
+      add(sheet, head, body, drawFooter());
       if (scrollTop) body.scrollTop = scrollTop;
     }
 

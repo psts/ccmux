@@ -18,7 +18,7 @@ function deferred() {
 }
 
 function mountSandboxSettings(fetchImpl) {
-  const els = {};
+  const els = {}, errors = [];
   const el = (id) => (els[id] ||= {
     innerHTML: "", textContent: "", value: "", checked: false, disabled: false,
     listeners: {},
@@ -33,11 +33,12 @@ function mountSandboxSettings(fetchImpl) {
     $: el,
     ccmuxSettings: { addTab(def) { tab = def; } },
     fetch: (...args) => fetchImpl(...args),
+    console: { error: (...a) => errors.push(a.join(" ")) },
   };
   ctx.window = ctx;
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "settingssandbox.js"), "utf8"), ctx, { filename: "settingssandbox.js" });
-  return { els, tab, open: () => tab.opened() };
+  return { els, tab, errors, open: () => tab.opened() };
 }
 
 test("a host that allows everything reads as five good lines", () => {
@@ -277,4 +278,213 @@ test("all five input fields auto-save on change with shellBox false", async () =
     assert.equal(last.shellBox, false);
   }
   assert.equal(puts.length, 5);
+});
+
+test("failing PUT retries a queued valid edit, breaks on an identical queued save, and clears error on revert or reopen", async () => {
+  const puts = [];
+  const gates = [];
+  const { els, open } = mountSandboxSettings(async (url, opts = {}) => {
+    if (opts.method === "GET") return { ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) };
+    if (opts.method === "PUT") {
+      puts.push(JSON.parse(opts.body));
+      const g = deferred();
+      gates.push(g);
+      return g.promise;
+    }
+    if (opts.method === "POST") return { ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) };
+    throw new Error("unexpected");
+  });
+  await open();
+
+  // 1) Queued changed edit while PUT #1 fails -> continues and saves PUT #2, clearing lastSaveErr.
+  els["sandbox-mem"].value = "999";
+  await els["sandbox-mem"].fire("input");
+  const run1 = els["sandbox-mem"].fire("change");
+  els["sandbox-mem"].value = "55";
+  await els["sandbox-mem"].fire("input");
+  await els["sandbox-mem"].fire("change");
+  gates[0].resolve({ ok: false, status: 400, json: async () => ({ error: "too high" }) });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(puts.length, 2, "changed edit queues and flushes after failed PUT");
+  assert.equal(puts[1].memoryPercent, 55);
+  gates[1].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 55 }, host: goodHost }) });
+  await run1;
+  assert.equal(els["sandbox-state"].textContent, "Saved.");
+
+  // 2) Queued identical save (blur + Save click) while PUT #3 fails -> breaks without duplicate retry.
+  els["sandbox-mem"].value = "999";
+  await els["sandbox-mem"].fire("input");
+  const run2 = els["sandbox-mem"].fire("change");
+  await els["sandbox-save"].fire("click");
+  gates[2].resolve({ ok: false, status: 400, json: async () => ({ error: "still too high" }) });
+  await run2;
+  assert.equal(puts.length, 3, "does not auto-retry identical failing payload");
+  assert.match(els["sandbox-state"].textContent, /Couldn't save: still too high/);
+
+  // 3) Reverting back to lastSavedJson (55) while lastSaveErr is set still sends PUT and clears error.
+  els["sandbox-mem"].value = "55";
+  await els["sandbox-mem"].fire("input");
+  const run3 = els["sandbox-mem"].fire("change");
+  assert.equal(puts.length, 4, "revert after save error is not skipped by dedup");
+  gates[3].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 55 }, host: goodHost }) });
+  await run3;
+  assert.equal(els["sandbox-state"].textContent, "Saved.");
+
+  // 4) Reopening the same tab instance clears lastSaveErr so Check resumes showing Checked.
+  els["sandbox-mem"].value = "999";
+  await els["sandbox-mem"].fire("input");
+  const run4 = els["sandbox-mem"].fire("change");
+  gates[4].resolve({ ok: false, status: 400, json: async () => ({ error: "bad" }) });
+  await run4;
+  await open();
+  await els["sandbox-check"].fire("click");
+  assert.equal(els["sandbox-state"].textContent, "Checked.");
+});
+
+test("200 PUT missing settings reports an error without locking the form", async () => {
+  const { els, open } = mountSandboxSettings(async (url, opts = {}) => {
+    if (opts.method === "GET") return { ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) };
+    if (opts.method === "PUT") return { ok: true, status: 200, json: async () => ({}) };
+    throw new Error("unexpected");
+  });
+  await open();
+  els["sandbox-hours"].value = "5";
+  await els["sandbox-hours"].fire("input");
+  await els["sandbox-hours"].fire("change");
+  assert.equal(els["sandbox-save"].disabled, false, "form stays unlocked on incomplete PUT response");
+  assert.match(els["sandbox-state"].textContent, /Couldn't save: unexpected response payload/);
+});
+
+test("stale in-flight PUT settling after tab reopen is ignored and flushes post-reopen edits", async () => {
+  const puts = [];
+  const gates = [];
+  let getSettings = { ...baseSettings, memoryPercent: 60 };
+  const { els, open } = mountSandboxSettings(async (url, opts = {}) => {
+    if (opts.method === "GET") return { ok: true, status: 200, json: async () => ({ settings: getSettings, host: goodHost }) };
+    if (opts.method === "PUT") {
+      puts.push(JSON.parse(opts.body));
+      const g = deferred();
+      gates.push(g);
+      return g.promise;
+    }
+    throw new Error("unexpected");
+  });
+  await open();
+
+  // Stale PUT resolves after reopen with no new edit -> ignored.
+  els["sandbox-mem"].value = "70";
+  await els["sandbox-mem"].fire("input");
+  const staleRun1 = els["sandbox-mem"].fire("change");
+  getSettings = { ...baseSettings, memoryPercent: 40 };
+  await open();
+  gates[0].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 70 }, host: goodHost }) });
+  await staleRun1;
+  assert.equal(els["sandbox-mem"].value, 40, "stale PUT resolve does not overwrite reloaded form");
+  assert.equal(els["sandbox-state"].textContent, "");
+
+  // Stale PUT rejects after reopen while a post-reopen edit is queued -> error ignored, new edit flushed.
+  els["sandbox-mem"].value = "80";
+  await els["sandbox-mem"].fire("input");
+  const staleRun2 = els["sandbox-mem"].fire("change");
+  getSettings = { ...baseSettings, memoryPercent: 45 };
+  await open();
+  els["sandbox-mem"].value = "50";
+  await els["sandbox-mem"].fire("input");
+  await els["sandbox-mem"].fire("change");
+  gates[1].resolve({ ok: false, status: 500, json: async () => ({ error: "stale boom" }) });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(puts.length, 3, "post-reopen edit flushes after stale PUT settles");
+  assert.equal(puts[2].memoryPercent, 50);
+  gates[2].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 50 }, host: goodHost }) });
+  await staleRun2;
+  assert.equal(els["sandbox-mem"].value, 50);
+  assert.equal(els["sandbox-state"].textContent, "Saved.");
+});
+
+test("overlapping load calls ignore stale GET and 200 GET without settings locks the form", async () => {
+  const getGates = [];
+  const { els, open } = mountSandboxSettings(async () => {
+    const g = deferred();
+    getGates.push(g);
+    return g.promise;
+  });
+  const first = open();
+  const second = open();
+  getGates[1].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, memoryPercent: 42 }, host: goodHost }) });
+  await second;
+  assert.equal(els["sandbox-mem"].value, 42);
+  getGates[0].resolve({ ok: false, status: 500, json: async () => ({ error: "stale fail" }) });
+  await first;
+  assert.equal(els["sandbox-save"].disabled, false, "stale failing GET does not lock reloaded form");
+  assert.equal(els["sandbox-mem"].value, 42);
+
+  // 200 GET missing settings locks form with explicit error message.
+  const third = open();
+  getGates[2].resolve({ ok: true, status: 200, json: async () => ({}) });
+  await third;
+  assert.equal(els["sandbox-save"].disabled, true);
+  assert.equal(els["sandbox-state"].textContent, "Couldn't read the sandbox settings.");
+});
+
+test("check handles errors, in-flight save concurrency, double-click guard, and unsaved verdict", async () => {
+  const putGate = deferred();
+  const checkGates = [];
+  let posts = 0;
+  let getOk = true;
+  const { els, errors, open } = mountSandboxSettings(async (url, opts = {}) => {
+    if (opts.method === "GET") {
+      if (!getOk) return { ok: false, status: 500, json: async () => ({ error: "offline" }) };
+      return { ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) };
+    }
+    if (opts.method === "PUT") return putGate.promise;
+    if (opts.method === "POST") {
+      posts++;
+      const g = deferred();
+      checkGates.push(g);
+      return g.promise;
+    }
+    throw new Error("unexpected");
+  });
+  await open();
+
+  // 1) Check failure while idle shows error, logs to console.error, and re-enables button.
+  const c1 = els["sandbox-check"].fire("click");
+  await els["sandbox-check"].fire("click");
+  assert.equal(posts, 1, "disabled Check button blocks concurrent double-click");
+  checkGates[0].resolve({ ok: false, status: 503, json: async () => ({ error: "probe down" }) });
+  await c1;
+  assert.equal(els["sandbox-check"].disabled, false);
+  assert.equal(els["sandbox-state"].textContent, "Couldn't check: probe down");
+  assert.equal(errors.length, 1);
+
+  // 2) Check failure during an in-flight PUT does not clobber Saving… and surfaces after PUT succeeds.
+  els["sandbox-on"].checked = true;
+  const saveRun = els["sandbox-on"].fire("change");
+  assert.equal(els["sandbox-state"].textContent, "Saving…");
+  const c2 = els["sandbox-check"].fire("click");
+  assert.equal(els["sandbox-state"].textContent, "Saving…", "Check does not overwrite Saving…");
+  checkGates[1].resolve({ ok: false, status: 502, json: async () => ({ error: "systemd busy" }) });
+  await c2;
+  assert.equal(els["sandbox-state"].textContent, "Saving…");
+  putGate.resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, on: true }, host: goodHost }) });
+  await saveRun;
+  assert.equal(els["sandbox-state"].textContent, "Saved. Couldn't check: systemd busy");
+
+  // 3) Check reflects unsaved checkbox state in verdict and clears lastCheckErr on success.
+  els["sandbox-on"].checked = false;
+  const c3 = els["sandbox-check"].fire("click");
+  checkGates[2].resolve({ ok: true, status: 200, json: async () => ({ settings: { ...baseSettings, on: true }, host: goodHost }) });
+  await c3;
+  assert.match(els["sandbox-verdict"].textContent, /^Off:/, "verdict uses current form state");
+  assert.equal(els["sandbox-state"].textContent, "Checked.");
+
+  // 4) Locked form after failed GET keeps verdict empty while still updating host list on Check.
+  getOk = false;
+  await open();
+  assert.equal(els["sandbox-save"].disabled, true);
+  const c4 = els["sandbox-check"].fire("click");
+  checkGates[3].resolve({ ok: true, status: 200, json: async () => ({ settings: baseSettings, host: { ...goodHost, socat: false } }) });
+  await c4;
+  assert.equal(els["sandbox-verdict"].textContent, "");
+  assert.match(els["sandbox-host"].innerHTML, /socat is not installed/);
 });

@@ -140,51 +140,61 @@
   let saveAgain = false;
   let lastSavedJson = null;
   let lastSaveErr = "";
+  let lastCheckErr = "";
+
+  function savedText() {
+    return lastCheckErr ? "Saved. Couldn't check: " + lastCheckErr : "Saved.";
+  }
 
   function applySaved(view, wantJson, startGen) {
     lastSaveErr = "";
     if (editGen === startGen && !saveAgain) {
       draw(view);
-      lastSavedJson = view && view.settings ? JSON.stringify(readForm()) : wantJson;
-      el.state.textContent = "Saved.";
+      lastSavedJson = JSON.stringify(readForm());
+      el.state.textContent = savedText();
       return;
     }
     lastSavedJson = wantJson;
-    if (view && view.host) {
+    if (view.host) {
       el.verdict.textContent = verdict(readForm(), view.host);
       drawHost(view.host);
     }
-    if (!saveAgain) el.state.textContent = "";
+    if (!saveAgain) el.state.textContent = lastCheckErr ? "Couldn't check: " + lastCheckErr : "";
+  }
+
+  function shouldRetryError(e, wantJson) {
+    lastSaveErr = e.message;
+    el.state.textContent = "Couldn't save: " + e.message;
+    if (saveAgain && JSON.stringify(readForm()) !== wantJson) return true;
+    saveAgain = false;
+    return false;
+  }
+
+  async function saveOnce(gen, startGen, want, wantJson) {
+    el.state.textContent = "Saving…";
+    try {
+      const view = await ask("PUT", "/v1/sandbox", want);
+      if (!view.settings) throw new Error("unexpected response payload");
+      if (gen === loadGen) applySaved(view, wantJson, startGen);
+      return true;
+    } catch (e) {
+      return gen !== loadGen || shouldRetryError(e, wantJson);
+    }
   }
 
   async function flushSave() {
     saving = true;
     try {
-      while (true) {
+      while (!el.save.disabled) {
         saveAgain = false;
-        if (el.save.disabled) break;
-        const gen = loadGen;
-        const startGen = editGen;
         const want = readForm();
         const wantJson = JSON.stringify(want);
         if (wantJson === lastSavedJson && !lastSaveErr) {
-          el.state.textContent = "Saved.";
+          el.state.textContent = savedText();
           break;
         }
-        el.state.textContent = "Saving…";
-        try {
-          const view = await ask("PUT", "/v1/sandbox", want);
-          if (gen === loadGen) applySaved(view, wantJson, startGen);
-        } catch (e) {
-          if (gen === loadGen) {
-            lastSaveErr = e.message;
-            el.state.textContent = "Couldn't save: " + e.message;
-            if (saveAgain && JSON.stringify(readForm()) !== wantJson) continue;
-            saveAgain = false;
-            break;
-          }
-        }
-        if (!saveAgain) break;
+        const ok = await saveOnce(loadGen, editGen, want, wantJson);
+        if (!ok || !saveAgain) break;
       }
     } finally {
       saving = false;
@@ -204,6 +214,7 @@
     const gen = ++loadGen;
     saveAgain = false;
     lastSaveErr = "";
+    lastCheckErr = "";
     lastSavedJson = null;
     try {
       const view = await ask("GET", "/v1/sandbox");
@@ -218,6 +229,10 @@
     }
   }
 
+  function setCheckState(text) {
+    if (!saving && !lastSaveErr) el.state.textContent = text;
+  }
+
   el.on.addEventListener("change", () => { editGen++; return requestSave(); });
   for (const field of [el.mem, el.cpu, el.tasks, el.hours, el.extra]) {
     field.addEventListener("input", () => { editGen++; });
@@ -229,16 +244,19 @@
     if (el.check.disabled) return;
     const gen = loadGen;
     el.check.disabled = true;
-    if (!saving && !lastSaveErr) el.state.textContent = "Checking…";
+    lastCheckErr = "";
+    setCheckState("Checking…");
     try {
       const view = await ask("POST", "/v1/sandbox/check");
       if (gen !== loadGen) return;
       // Only the host: what is typed and not saved stays as it is.
       el.verdict.textContent = el.save.disabled ? "" : verdict(readForm(), view.host);
       drawHost(view.host);
-      if (!saving && !lastSaveErr) el.state.textContent = "Checked.";
+      setCheckState("Checked.");
     } catch (e) {
+      console.error("sandbox: host check failed", e);
       if (gen !== loadGen) return;
+      lastCheckErr = e.message;
       if (!saving) el.state.textContent = "Couldn't check: " + e.message;
     } finally {
       el.check.disabled = false;
