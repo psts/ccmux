@@ -39,16 +39,15 @@
     };
   }
 
-  // verdict is the one line under the switches: what happens to task and
-  // thread work as things stand.
+  // verdict is the one line under the switch: what happens to sessions,
+  // co-workers, and task builders as things stand.
   function verdict(settings, host) {
     if (!settings || !host) return "";
-    if (!settings.on) return "Off: task and thread work runs under the caps only, and can write wherever you can.";
+    if (!settings.on) return "Off: sessions and task builders run under the caps only, with full access to your files and local network.";
     const srtReady = !!(host.bwrap && host.socat && host.srt);
-    if (!host.walls) return "On, and this host cannot wall a unit: task and thread work will not start until the host is fixed (below) or this is switched off.";
-    if (!srtReady) return "On, and this host cannot run the srt sandbox (needs bubblewrap, socat and the srt wrapper): walled sessions will not start until the host is fixed (below) or this is switched off.";
-    if (settings.shellBox) return "On: each builder, thread member and merge writes only in its own worktree and the caches. Claude Code's separate inner shell sandbox is skipped while srt wraps the session. Applies from each one's next start.";
-    return "On: each builder, thread member and merge writes only in its own worktree and the caches. Applies from each one's next start.";
+    if (!host.walls) return "On, and this host cannot isolate units: sandboxed sessions and builders will not start until the host is fixed (below) or this is switched off.";
+    if (!srtReady) return "On, and this host cannot run the srt sandbox (needs bubblewrap, socat and the srt wrapper): sandboxed sessions will not start until the host is fixed (below) or this is switched off.";
+    return "On: task builders and helpers run in Strict mode; repo sessions and co-workers run in Standard mode (override any repo via right-click -> Sandbox…). Applies from each session's next start.";
   }
 
   const api = { hostLines, extraPaths, formSettings, verdict };
@@ -61,27 +60,25 @@
   root.ccmuxSettings.addTab({
     page: "sandbox", label: "Sandbox", opened: load,
     html:
-      `<label class="setting-label">Walls</label>` +
-      `<label class="sandbox-switch" for="sandbox-on"><input id="sandbox-on" type="checkbox">Wall task and thread work into its worktree</label>` +
-      `<label class="sandbox-switch" for="sandbox-shell"><input id="sandbox-shell" type="checkbox">Also run their shell commands in Claude Code's own sandbox</label>` +
+      `<label class="setting-label">Sandbox (srt)</label>` +
+      `<label class="sandbox-switch" for="sandbox-on"><input id="sandbox-on" type="checkbox">Run sessions and task builders in the srt sandbox</label>` +
       `<p id="sandbox-verdict" class="hint setting-hint"></p>` +
-      `<p class="hint setting-hint">The second switch is automatically skipped when srt wraps a session (nested bubblewrap is not needed); where it runs on its own, a sandboxed command reaches no loopback address and only the hosts your Claude settings allow (sandbox.network.allowedDomains).</p>` +
       `<label class="setting-label">Caps, for every session and job</label>` +
       num("sandbox-mem", "Memory, percent of the machine") +
       num("sandbox-cpu", "CPU, cores") +
       num("sandbox-tasks", "Processes and threads") +
       num("sandbox-hours", "A job's longest run, hours") +
       `<p class="hint setting-hint">The caps take hold at once, on what is running too.</p>` +
-      `<label class="setting-label" for="sandbox-extra">Extra folders walled work may write, one per line</label>` +
+      `<label class="setting-label" for="sandbox-extra">Extra folders sandboxed sessions may write, one per line</label>` +
       `<textarea id="sandbox-extra" class="setting-input" rows="3" spellcheck="false" placeholder="/home/you/.cargo"></textarea>` +
-      `<p class="hint setting-hint">Always open: the worktree, the Go, npm and ~/.cache caches, and for a session Claude Code's own folder.</p>` +
+      `<p class="hint setting-hint">Always open: the repo or worktree, shared walled caches (Go, npm, uv, pip), and each harness's own state folder.</p>` +
       `<div class="sandbox-actions"><button id="sandbox-check" class="rule-add" type="button">Check this host again</button><button id="sandbox-save" class="rule-add" type="button">Save</button></div>` +
       `<p id="sandbox-state" class="hint setting-hint"></p>` +
       `<label class="setting-label">This host</label>` +
       `<div id="sandbox-host" class="rules-list"></div>`,
   });
   const el = {
-    on: $("sandbox-on"), shell: $("sandbox-shell"), mem: $("sandbox-mem"), cpu: $("sandbox-cpu"),
+    on: $("sandbox-on"), mem: $("sandbox-mem"), cpu: $("sandbox-cpu"),
     tasks: $("sandbox-tasks"), hours: $("sandbox-hours"), extra: $("sandbox-extra"),
     save: $("sandbox-save"), check: $("sandbox-check"), state: $("sandbox-state"),
     verdict: $("sandbox-verdict"), host: $("sandbox-host"),
@@ -101,10 +98,9 @@
   // the form is locked: a save would write its blanks back.
   function draw(view) {
     const s = view && view.settings;
-    for (const box of [el.on, el.shell, el.mem, el.cpu, el.tasks, el.hours, el.extra, el.save]) box.disabled = !s;
+    for (const box of [el.on, el.mem, el.cpu, el.tasks, el.hours, el.extra, el.save]) box.disabled = !s;
     if (!s) return;
     el.on.checked = !!s.on;
-    el.shell.checked = !!s.shellBox;
     el.mem.value = s.memoryPercent;
     el.cpu.value = s.cpuCores;
     el.tasks.value = s.tasksMax;
@@ -133,7 +129,7 @@
 
   el.save.addEventListener("click", async () => {
     const want = formSettings({
-      on: el.on.checked, shellBox: el.shell.checked, memoryPercent: el.mem.value, cpuCores: el.cpu.value,
+      on: el.on.checked, shellBox: false, memoryPercent: el.mem.value, cpuCores: el.cpu.value,
       tasksMax: el.tasks.value, jobHours: el.hours.value, extraWrite: el.extra.value,
     });
     try {

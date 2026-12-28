@@ -45,14 +45,13 @@ test("an empty number box is sent as 0, which the daemon refuses with its bounds
   assert.equal(got.on, false);
 });
 
-test("the verdict says what happens to task and thread work as things stand", () => {
+test("the verdict says what happens to sessions and task builders as things stand", () => {
   assert.match(verdict({ on: false }, goodHost), /^Off:/);
-  assert.match(verdict({ on: true }, goodHost), /^On: each builder/);
+  assert.match(verdict({ on: true }, goodHost), /^On: task builders and helpers run in Strict mode; repo sessions and co-workers run in Standard mode/);
   assert.match(verdict({ on: true }, { ...goodHost, walls: false }), /will not start until the host is fixed/);
   assert.match(verdict({ on: true }, { ...goodHost, srt: false }), /cannot run the srt sandbox/);
   assert.match(verdict({ on: true }, { ...goodHost, bwrap: false }), /cannot run the srt sandbox/);
   assert.match(verdict({ on: true }, { ...goodHost, socat: false }), /cannot run the srt sandbox/);
-  assert.match(verdict({ on: true, shellBox: true }, goodHost), /inner shell sandbox is skipped while srt wraps the session/);
   assert.match(verdict({ on: true, shellBox: true }, { ...goodHost, socat: false }), /cannot run the srt sandbox/);
   assert.equal(verdict(undefined, goodHost), "", "nothing read, nothing claimed");
   assert.equal(verdict({ on: true }, undefined), "");
