@@ -4222,10 +4222,19 @@ test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves 
   assert.equal(sheet.querySelector(".sheet-title").textContent, "app · sandbox");
   assert.match(sheet.textContent, /Global Sandbox is off/);
 
+  // Footer with Save is a sibling of .sb-body so it stays pinned, and redraws preserve .sb-body scrollTop.
+  const sbBody0 = sheet.querySelector(".sb-body");
+  const sbFoot0 = sheet.querySelector(".sb-foot");
+  assert.ok(sbBody0 && sbFoot0, "dialog has both .sb-body and .sb-foot");
+  assert.equal(sbFoot0.parentNode, sheet, ".sb-foot is a direct child of sheet, not inside .sb-body");
+  assert.equal(sbBody0.querySelector(".sb-foot"), null);
+  sbBody0.scrollTop = 180;
+
   // Switch to Strict, toggle Hide repo .env files, select Remote SSH agent, add a folder/port/host, and Save.
   const radios = sheet.querySelectorAll(".sb-radio");
   radios[1].checked = true;
   radios[1].onchange();
+  assert.equal(sheet.querySelector(".sb-body").scrollTop, 180, "redraw preserves .sb-body scroll position");
   const cb = sheet.querySelector(".sb-cb");
   cb.checked = true;
   cb.onchange();
@@ -4242,10 +4251,11 @@ test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves 
   inputs[0].value = "/opt/b"; inputs[0].oninput(); addBtns[0].click();
   inputs[1].value = "3000"; inputs[1].oninput(); addBtns[1].click();
   inputs[2].value = "api.example.com"; inputs[2].oninput(); addBtns[2].click();
-  const saveBtn = sheet.querySelectorAll("button").find((b) => b.textContent === "Save");
+  const saveBtn = sheet.querySelector(".sb-foot").querySelectorAll("button").find((b) => b.textContent === "Save");
   saveBtn.click();
   await p.settle();
   assert.equal(saved.length, 1);
+  assert.ok(sheet.querySelector(".sb-foot-status .sb-saved"), "saved confirmation renders in pinned footer");
   assert.deepEqual(saved[0], {
     mode: "strict",
     denyRepoEnv: true,
@@ -4254,6 +4264,13 @@ test("repo right-click menu shows Sandbox mode, opens the Sandbox dialog, saves 
     allowedPorts: [5432, 3000],
     allowedHosts: ["db.internal:5432", "api.example.com"],
   });
+
+  // Invalid input shows error in .sb-foot-status in place of saved note.
+  const portInput = sheet.querySelectorAll(".sb-input")[1];
+  const portAdd = sheet.querySelectorAll(".sb-add-btn")[1];
+  portInput.value = "99999"; portInput.oninput(); portAdd.click();
+  assert.ok(sheet.querySelector(".sb-foot-status .hn-error"), "validation error renders in pinned footer");
+  assert.equal(sheet.querySelector(".sb-foot-status .sb-saved"), null, "error takes precedence over saved note");
 
   // Escape closes dialog.
   p.doc.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });

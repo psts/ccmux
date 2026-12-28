@@ -74,7 +74,7 @@
       `<p class="hint setting-hint">Always open: the repo or worktree, shared walled caches (Go, npm, uv, pip), and each harness's own state folder.</p>` +
       `<label class="setting-label">This host</label>` +
       `<div id="sandbox-host" class="rules-list"></div>` +
-      `<div class="sandbox-actions sandbox-sticky"><button id="sandbox-check" class="rule-add" type="button">Check this host again</button><span id="sandbox-state" class="hint setting-hint sandbox-state"></span><button id="sandbox-save" class="primary" type="button">Save</button></div>`,
+      `<div class="sandbox-actions sandbox-sticky"><button id="sandbox-check" class="rule-add" type="button">Check this host again</button><span id="sandbox-state" class="sandbox-state"></span><button id="sandbox-save" class="primary" type="button">Save</button></div>`,
   });
   const el = {
     on: $("sandbox-on"), mem: $("sandbox-mem"), cpu: $("sandbox-cpu"),
@@ -127,53 +127,121 @@
     return got;
   }
 
-  let saveSeq = 0;
-  async function save() {
-    if (el.save.disabled) return;
-    const seq = ++saveSeq;
-    const want = formSettings({
+  function readForm() {
+    return formSettings({
       on: el.on.checked, shellBox: false, memoryPercent: el.mem.value, cpuCores: el.cpu.value,
       tasksMax: el.tasks.value, jobHours: el.hours.value, extraWrite: el.extra.value,
     });
-    el.state.textContent = "Saving…";
-    try {
-      const view = await ask("PUT", "/v1/sandbox", want);
-      if (seq !== saveSeq) return;
+  }
+
+  let loadGen = 0;
+  let editGen = 0;
+  let saving = false;
+  let saveAgain = false;
+  let lastSavedJson = null;
+  let lastSaveErr = "";
+
+  function applySaved(view, wantJson, startGen) {
+    lastSaveErr = "";
+    if (editGen === startGen && !saveAgain) {
       draw(view);
+      lastSavedJson = view && view.settings ? JSON.stringify(readForm()) : wantJson;
       el.state.textContent = "Saved.";
-    } catch (e) {
-      if (seq !== saveSeq) return;
-      el.state.textContent = "Couldn't save: " + e.message;
+      return;
+    }
+    lastSavedJson = wantJson;
+    if (view && view.host) {
+      el.verdict.textContent = verdict(readForm(), view.host);
+      drawHost(view.host);
+    }
+    if (!saveAgain) el.state.textContent = "";
+  }
+
+  async function flushSave() {
+    saving = true;
+    try {
+      while (true) {
+        saveAgain = false;
+        if (el.save.disabled) break;
+        const gen = loadGen;
+        const startGen = editGen;
+        const want = readForm();
+        const wantJson = JSON.stringify(want);
+        if (wantJson === lastSavedJson && !lastSaveErr) {
+          el.state.textContent = "Saved.";
+          break;
+        }
+        el.state.textContent = "Saving…";
+        try {
+          const view = await ask("PUT", "/v1/sandbox", want);
+          if (gen === loadGen) applySaved(view, wantJson, startGen);
+        } catch (e) {
+          if (gen === loadGen) {
+            lastSaveErr = e.message;
+            el.state.textContent = "Couldn't save: " + e.message;
+            if (saveAgain && JSON.stringify(readForm()) !== wantJson) continue;
+            saveAgain = false;
+            break;
+          }
+        }
+        if (!saveAgain) break;
+      }
+    } finally {
+      saving = false;
     }
   }
 
+  function requestSave() {
+    if (el.save.disabled) return Promise.resolve();
+    if (saving) {
+      saveAgain = true;
+      return Promise.resolve();
+    }
+    return flushSave();
+  }
+
   async function load() {
+    const gen = ++loadGen;
+    saveAgain = false;
+    lastSaveErr = "";
+    lastSavedJson = null;
     try {
-      draw(await ask("GET", "/v1/sandbox"));
-      el.state.textContent = "";
+      const view = await ask("GET", "/v1/sandbox");
+      if (gen !== loadGen) return;
+      draw(view);
+      lastSavedJson = view && view.settings ? JSON.stringify(readForm()) : null;
+      el.state.textContent = view && view.settings ? "" : "Couldn't read the sandbox settings.";
     } catch (e) {
+      if (gen !== loadGen) return;
       draw(null);
       el.state.textContent = "Couldn't read the sandbox settings: " + e.message;
     }
   }
 
-  el.on.addEventListener("change", save);
+  el.on.addEventListener("change", () => { editGen++; return requestSave(); });
   for (const field of [el.mem, el.cpu, el.tasks, el.hours, el.extra]) {
-    field.addEventListener("change", save);
+    field.addEventListener("input", () => { editGen++; });
+    field.addEventListener("change", () => requestSave());
   }
-  el.save.addEventListener("click", save);
+  el.save.addEventListener("click", () => requestSave());
 
   el.check.addEventListener("click", async () => {
-    el.state.textContent = "Checking…";
+    if (el.check.disabled) return;
+    const gen = loadGen;
+    el.check.disabled = true;
+    if (!saving && !lastSaveErr) el.state.textContent = "Checking…";
     try {
       const view = await ask("POST", "/v1/sandbox/check");
+      if (gen !== loadGen) return;
       // Only the host: what is typed and not saved stays as it is.
-      const typed = el.save.disabled ? null : view.settings;
-      el.verdict.textContent = typed ? verdict(typed, view.host) : "";
+      el.verdict.textContent = el.save.disabled ? "" : verdict(readForm(), view.host);
       drawHost(view.host);
-      el.state.textContent = "Checked.";
+      if (!saving && !lastSaveErr) el.state.textContent = "Checked.";
     } catch (e) {
-      el.state.textContent = "Couldn't check: " + e.message;
+      if (gen !== loadGen) return;
+      if (!saving) el.state.textContent = "Couldn't check: " + e.message;
+    } finally {
+      el.check.disabled = false;
     }
   });
 })(typeof window !== "undefined" ? window : this);

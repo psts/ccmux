@@ -103,7 +103,10 @@
   position: sticky; bottom: 0; margin-top: 12px; padding: 10px 0 2px;
   background: var(--s-panel); border-top: 1px solid var(--s-line);
 }
-.ccmux-settings .sandbox-sticky .sandbox-state { flex: 1; margin: 0; text-align: right; background: transparent; border: 0; padding: 0; }
+.ccmux-settings .sandbox-sticky .rule-add { margin-top: 0; align-self: center; }
+.ccmux-settings .sandbox-sticky .sandbox-state {
+  flex: 1; margin: 0; font-size: 12px; line-height: 1.4; color: var(--s-muted); text-align: right;
+}
 .ccmux-settings .sandbox-sticky button.primary {
   padding: 7px 14px; border-radius: 8px; cursor: pointer;
   background: var(--s-accent); border: 1px solid var(--s-accent); color: var(--s-on-accent);

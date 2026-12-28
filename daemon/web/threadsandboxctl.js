@@ -507,6 +507,8 @@
 
     function draw() {
       const sheet = d.sheet();
+      const prevBody = sheet.querySelector(".sb-body");
+      const scrollTop = prevBody ? prevBody.scrollTop : 0;
       sheet.textContent = "";
       if (!st.repo) return;
       const head = add(el("div", "sheet-head"), el("h2", "sheet-title", `${st.repo.name} · sandbox`), button("✕", "sheet-close", close, "Close"));
@@ -550,6 +552,7 @@
       saveBtn.disabled = st.busy;
       add(foot, status, add(el("div", "hn-actions"), saveBtn));
       add(sheet, head, body, foot);
+      if (scrollTop) body.scrollTop = scrollTop;
     }
 
     d.overlay().onclick = (e) => { if (e.target === d.overlay()) close(); };
