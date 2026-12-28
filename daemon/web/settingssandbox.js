@@ -72,10 +72,9 @@
       `<label class="setting-label" for="sandbox-extra">Extra folders sandboxed sessions may write, one per line</label>` +
       `<textarea id="sandbox-extra" class="setting-input" rows="3" spellcheck="false" placeholder="/home/you/.cargo"></textarea>` +
       `<p class="hint setting-hint">Always open: the repo or worktree, shared walled caches (Go, npm, uv, pip), and each harness's own state folder.</p>` +
-      `<div class="sandbox-actions"><button id="sandbox-check" class="rule-add" type="button">Check this host again</button><button id="sandbox-save" class="rule-add" type="button">Save</button></div>` +
-      `<p id="sandbox-state" class="hint setting-hint"></p>` +
       `<label class="setting-label">This host</label>` +
-      `<div id="sandbox-host" class="rules-list"></div>`,
+      `<div id="sandbox-host" class="rules-list"></div>` +
+      `<div class="sandbox-actions sandbox-sticky"><button id="sandbox-check" class="rule-add" type="button">Check this host again</button><span id="sandbox-state" class="hint setting-hint sandbox-state"></span><button id="sandbox-save" class="primary" type="button">Save</button></div>`,
   });
   const el = {
     on: $("sandbox-on"), mem: $("sandbox-mem"), cpu: $("sandbox-cpu"),
@@ -112,9 +111,40 @@
 
   async function ask(method, url, body) {
     const r = await fetch(url, body === undefined ? { method } : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const got = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(got.error || `HTTP ${r.status}`);
+    if (!r.ok) {
+      const errBody = await r.json().catch(() => ({}));
+      throw new Error((errBody && errBody.error) || `HTTP ${r.status}`);
+    }
+    let got;
+    try {
+      got = await r.json();
+    } catch (e) {
+      throw new Error(`invalid JSON response (HTTP ${r.status}): ${e.message}`);
+    }
+    if (!got || typeof got !== "object") {
+      throw new Error(`unexpected response payload (HTTP ${r.status})`);
+    }
     return got;
+  }
+
+  let saveSeq = 0;
+  async function save() {
+    if (el.save.disabled) return;
+    const seq = ++saveSeq;
+    const want = formSettings({
+      on: el.on.checked, shellBox: false, memoryPercent: el.mem.value, cpuCores: el.cpu.value,
+      tasksMax: el.tasks.value, jobHours: el.hours.value, extraWrite: el.extra.value,
+    });
+    el.state.textContent = "Saving…";
+    try {
+      const view = await ask("PUT", "/v1/sandbox", want);
+      if (seq !== saveSeq) return;
+      draw(view);
+      el.state.textContent = "Saved.";
+    } catch (e) {
+      if (seq !== saveSeq) return;
+      el.state.textContent = "Couldn't save: " + e.message;
+    }
   }
 
   async function load() {
@@ -127,18 +157,11 @@
     }
   }
 
-  el.save.addEventListener("click", async () => {
-    const want = formSettings({
-      on: el.on.checked, shellBox: false, memoryPercent: el.mem.value, cpuCores: el.cpu.value,
-      tasksMax: el.tasks.value, jobHours: el.hours.value, extraWrite: el.extra.value,
-    });
-    try {
-      draw(await ask("PUT", "/v1/sandbox", want));
-      el.state.textContent = "Saved.";
-    } catch (e) {
-      el.state.textContent = "Couldn't save: " + e.message;
-    }
-  });
+  el.on.addEventListener("change", save);
+  for (const field of [el.mem, el.cpu, el.tasks, el.hours, el.extra]) {
+    field.addEventListener("change", save);
+  }
+  el.save.addEventListener("click", save);
 
   el.check.addEventListener("click", async () => {
     el.state.textContent = "Checking…";

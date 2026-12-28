@@ -542,12 +542,14 @@
           el("span", "grow", SB.staleBarText(stale.length)),
           button("Restart", "primary", () => restartStale(st.repo.id))));
       }
-      if (st.error) add(body, el("p", "hn-error", st.error));
-      if (st.note) add(body, el("p", "sb-saved", st.note));
+      const foot = el("div", "sb-foot");
+      const status = el("div", "sb-foot-status");
+      if (st.error) add(status, el("p", "hn-error", st.error));
+      else if (st.note) add(status, el("p", "sb-saved", st.note));
       const saveBtn = button(st.busy ? "Saving…" : "Save", "primary", save);
       saveBtn.disabled = st.busy;
-      add(body, add(el("div", "hn-actions"), saveBtn));
-      add(sheet, head, body);
+      add(foot, status, add(el("div", "hn-actions"), saveBtn));
+      add(sheet, head, body, foot);
     }
 
     d.overlay().onclick = (e) => { if (e.target === d.overlay()) close(); };

@@ -359,12 +359,11 @@ shows what this host allows with the command that fixes what it lacks.
   beside every other session's spec, which it must not be able to rewrite
   (systemd restarts a crashed session on the spec that is on disk). The file
   follows the session when it becomes walled or open (`moveState`).
-- **Claude Code's own sandbox for shell commands is a second switch, off by
-  default** (`claudeserve/shellbox.mjs`, `--shell-box-write`). When `srt` wraps
-  a session, inner `shellBox` is automatically skipped (avoiding nested
-  bubblewrap). Where it runs on its own, a sandboxed command has a network of
-  its own, so it reaches no loopback address (not a builder's dev servers, not
-  this daemon) and only the hosts the person's Claude settings allow.
+- **Claude Code's legacy inner shell sandbox (`shellBox`)**
+  (`claudeserve/shellbox.mjs`, `--shell-box-write`) has been removed from
+  **Settings > Sandbox** (the UI always sends `shellBox: false` for API
+  compatibility) because `srt` wraps the entire session and inner nested
+  bubblewrap is no longer needed.
 - **The user's bus is hidden** (`InaccessiblePaths`, `sandbox.go` `userBus`),
   and the self-check tries a real connection to it: through it
   `systemd-run --user` ran a command outside the walls (seen live).
