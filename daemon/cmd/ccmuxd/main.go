@@ -883,6 +883,23 @@ func proxyHoldsAuth(svc *llmproxy.Service, reg llmserve.Registry, paneID, harnes
 	return ok
 }
 
+// proxyHoldsAuthForRoute evaluates proxyHoldsAuth against a prospective target
+// pane route without mutating llm_pane_routes, so BuildSpec stamps or strips
+// ProxyOAuthPlaceholder accurately before syncPaneRoute commits the route.
+func proxyHoldsAuthForRoute(svc *llmproxy.Service, reg llmserve.Registry, paneID, harnessName, route string) bool {
+	var kinds, order []string
+	var known bool
+	if harnessName != "" && reg != nil {
+		kinds, order, known = llmserve.HarnessRules(func(string) string { return harnessName }, reg)(paneID)
+	}
+	ok, err := svc.PoolAllKeyedForRoute(paneID, route, kinds, order, known)
+	if err != nil {
+		log.Printf("llm: could not resolve pool for pane %s route %q auth check: %v", paneID, route, err)
+		return false
+	}
+	return ok
+}
+
 func wireTunnels(ctx context.Context, st *store.SQLite, apiSrv *api.Server) *tunnels.Manager {
 	tm := tunnels.New(st)
 	apiSrv.SetTunnels(tm)

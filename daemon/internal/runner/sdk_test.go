@@ -443,6 +443,21 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 		t.Fatalf("Restart after SDK switch should clear pane route, got %v", synced)
 	}
 
+	// Restart failure in BuildSpec (e.g. deleted pinned account) leaves live pane route untouched.
+	if err := sup.SetSDK(sess.ID, store.SDKClaude, "opus"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.SetAccount(sess.ID, "deleted-acct", "deepseek/deepseek-r1"); err != nil {
+		t.Fatal(err)
+	}
+	beforeFail := len(synced)
+	if err := sup.Restart(sess.ID); err == nil {
+		t.Fatal("Restart with deleted pinned account should fail BuildSpec")
+	}
+	if len(synced) != beforeFail {
+		t.Fatalf("failed Restart must not call SyncPaneRoute, got %v", synced)
+	}
+
 	// Done session refuses SetAccount.
 	if err := sup.SetWanted(sess.ID, store.SessionDone); err != nil {
 		t.Fatal(err)

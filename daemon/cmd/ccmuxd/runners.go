@@ -267,8 +267,20 @@ func runnerConfig(w runnerWiring, claude, agy, opencode string) runner.Config {
 		},
 		// A session's own identity: what a tmux pane's shell is given that
 		// applies to Claude (its pane id and bus token, the daemon, its
-		// hooks socket and its route through the LLM proxy).
-		SessionEnv: func(sess store.RunnerSession) map[string]string { return sessionEnv(w.mgr, sess) },
+		// hooks socket and its route through the LLM proxy). For Claude
+		// sessions, evaluate ProxyOAuthPlaceholder against the target
+		// LLMAccount so BuildSpec is accurate before syncPaneRoute runs.
+		SessionEnv: func(sess store.RunnerSession) map[string]string {
+			env := sessionEnv(w.mgr, sess)
+			if w.llm != nil && sess.PaneID != "" && sess.SDKName() == store.SDKClaude {
+				if proxyHoldsAuthForRoute(w.llm, w.mgr.Harnesses, sess.PaneID, "claude", sess.LLMAccount) {
+					env["CLAUDE_CODE_OAUTH_TOKEN"] = llmproxy.ProxyOAuthPlaceholder
+				} else {
+					delete(env, "CLAUDE_CODE_OAUTH_TOKEN")
+				}
+			}
+			return env
+		},
 		// What its group and repo chose from the catalog, and nothing else of
 		// the user's Claude setup (loadouts.go). The day-one choices are
 		// written here, before the supervisor starts a session.
@@ -314,14 +326,7 @@ func llmSyncPaneRoute(llm *llmproxy.Service) func(string, string) error {
 	if llm == nil {
 		return nil
 	}
-	return func(paneID, route string) error {
-		err := llm.SetPaneRoute(paneID, route)
-		if err != nil && route != "" && errors.Is(err, llmproxy.ErrUnknownAccount) {
-			log.Printf("llm: pane %s: pinned account %q no longer exists; clearing pane route", paneID, route)
-			return llm.SetPaneRoute(paneID, "")
-		}
-		return err
-	}
+	return llm.SetPaneRoute
 }
 
 func clearEndedSessionLLMRoute(llm *llmproxy.Service, sess store.RunnerSession) {

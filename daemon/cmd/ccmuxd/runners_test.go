@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,13 +306,16 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 		t.Fatalf("done session should not have a pane route: %v", routes)
 	}
 
-	// Deleted pinned account falls back to clearing pane route instead of failing restarts forever.
-	if err := llmSyncPaneRoute(llm)("p-live", "deleted-acct"); err != nil {
-		t.Fatalf("llmSyncPaneRoute(deleted) failed: %v", err)
+	// Deleted pinned account fails closed in llmSyncPaneRoute with ErrUnknownAccount.
+	if err := llmSyncPaneRoute(llm)("p-live", "deleted-acct"); !errors.Is(err, llmproxy.ErrUnknownAccount) {
+		t.Fatalf("llmSyncPaneRoute(deleted) = %v, want ErrUnknownAccount", err)
 	}
-	routes, _ = llm.PaneRoutes()
-	if _, ok := routes["p-live"]; ok {
-		t.Fatalf("deleted pinned account should clear pane route: %v", routes)
+	// proxyHoldsAuthForRoute evaluates target route without mutating llm_pane_routes.
+	if !proxyHoldsAuthForRoute(llm, nil, "p-new", "claude", "openrouter") {
+		t.Fatal("proxyHoldsAuthForRoute(openrouter) = false, want true")
+	}
+	if proxyHoldsAuthForRoute(llm, nil, "p-live", "claude", "") {
+		t.Fatal("proxyHoldsAuthForRoute(passthrough default) = true, want false")
 	}
 
 	// runnerDoors.Conversations returns nil when agy/opencode binary is absent rather than falling through to Claude.

@@ -167,6 +167,32 @@ func (s *Service) PoolAllKeyed(paneID string, kinds, order []string, known bool)
 	if err != nil {
 		return false, err
 	}
+	return s.poolAllKeyedIn(st, paneID, kinds, order, known)
+}
+
+// PoolAllKeyedForRoute evaluates PoolAllKeyed as if paneID's pane route were
+// set to route ("" for no override), without mutating llm_pane_routes. Used
+// during BuildSpec so a starting/restarting session gets the right auth
+// placeholder for its target account before syncPaneRoute commits the route.
+func (s *Service) PoolAllKeyedForRoute(paneID, route string, kinds, order []string, known bool) (bool, error) {
+	st, err := s.readRouteState()
+	if err != nil {
+		return false, err
+	}
+	routes := make(map[string]string, len(st.paneRoutes)+1)
+	for k, v := range st.paneRoutes {
+		routes[k] = v
+	}
+	if route == "" {
+		delete(routes, paneID)
+	} else {
+		routes[paneID] = route
+	}
+	st.paneRoutes = routes
+	return s.poolAllKeyedIn(st, paneID, kinds, order, known)
+}
+
+func (s *Service) poolAllKeyedIn(st routeState, paneID string, kinds, order []string, known bool) (bool, error) {
 	pool, passthrough, err := s.candidatesInWith(st, paneID, kinds, order, known)
 	if err != nil || passthrough || len(pool) == 0 {
 		return false, err

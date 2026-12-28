@@ -82,6 +82,37 @@ func TestCoworkerSideHelpersDistinctFromMainAndIsolated(t *testing.T) {
 		t.Fatalf("coworker helper inherits SDK: got %q", cwHelp.SDK)
 	}
 
+	// Side helper and thread helper both inherit lead.LLMAccount alongside lead.Model.
+	orCw, err := r.sess.Create(runner.NewSession{
+		Cwd: r.repo("app"), Name: "app-openrouter", WorkspaceID: "ws-app", Kind: store.SessionCoworker,
+		Title: "openrouter", SDK: store.SDKClaude, LLMAccount: "openrouter", Model: "deepseek/deepseek-r1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.svc.NoteMain(orCw)
+	orSideHelp := r.sideHelper(orCw, "backend")
+	if orSideHelp.LLMAccount != "openrouter" || orSideHelp.Model != "deepseek/deepseek-r1" {
+		t.Fatalf("side helper did not inherit LLMAccount/Model: %+v", orSideHelp)
+	}
+	th, _, err := r.svc.Create(New{WorkspaceID: "ws-app", Title: "OR thread", SDK: store.SDKClaude, LLMAccount: "openrouter", Model: "deepseek/deepseek-r1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.svc.StartHelper(th.ID, r.repo("backend")); err != nil {
+		t.Fatal(err)
+	}
+	thRows, _ := r.st.ThreadMembers(th.ID)
+	var thHelp store.RunnerSession
+	for _, s := range thRows {
+		if s.Role == store.RoleHelper {
+			thHelp = s
+		}
+	}
+	if thHelp.LLMAccount != "openrouter" || thHelp.Model != "deepseek/deepseek-r1" {
+		t.Fatalf("thread helper did not inherit LLMAccount/Model: %+v", thHelp)
+	}
+
 	// Co-worker's helper naming "app" routes back to the co-worker's pane, never main's.
 	back, ok := r.svc.Route(cwHelp.PaneID, "app")
 	if !ok || back.Pane != cw.PaneID {

@@ -370,7 +370,7 @@ func (c Config) isThirdPartyAccount(name string) (bool, error) {
 		return false, fmt.Errorf("llm account %q unreadable: %w", name, err)
 	}
 	if !ok {
-		return false, nil
+		return false, fmt.Errorf("pinned llm account %q no longer exists; pick another account in the session header", name)
 	}
 	return kind == "openai" || (manualOnly && kind != "claude"), nil
 }

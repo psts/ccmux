@@ -1435,6 +1435,7 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     // Live permission handling in auto, acceptEdits, default, and plan modes.
     const permOpts = [
       { optionId: "allow1", kind: "allow_once" },
+      { optionId: "always1", kind: "allow_always" },
       { optionId: "deny1", kind: "reject_once" },
     ];
     // 1. Auto mode auto-allows bash execute.
@@ -1471,6 +1472,7 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     });
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(agent.pendingPermissions().length, 1);
+    assert.deepEqual(agent.pendingPermissions()[0].always, ["*"], "unfenced OpenCode card preserves always option");
     agent.replyPermission(agent.pendingPermissions()[0].id, "reject");
     assert.deepEqual(await editAsk, { outcome: { outcome: "selected", optionId: "deny1" } });
 
@@ -1530,7 +1532,13 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     assert.deepEqual(card.always, [], "fenced OpenCode card omits always option");
     agent.replyPermission(card.id, "always");
     assert.deepEqual(await fencedAsk, { outcome: { outcome: "selected", optionId: "allow1" } }, "always reply downgrades to allow_once");
+    // 7c. Even if ACP payload only offers allow_always + reject_once, fenced OpenCode in auto mode never selects allow_always.
     await agent.setMode("auto");
+    const alwaysOnlyRes = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t11", name: "edit", kind: "edit", title: "Edit worktree", rawInput: { filePath: "/wt/other/g.go" } },
+      options: [{ optionId: "always1", kind: "allow_always" }, { optionId: "deny1", kind: "reject_once" }],
+    });
+    assert.deepEqual(alwaysOnlyRes, { outcome: { outcome: "selected", optionId: "deny1" } }, "allowOnce fallback never binds to allow_always");
     agent.o.keepOut = "";
 
     // 8. setEffort handles "", "default", and rejects unsupported effort levels on OpenCode.
