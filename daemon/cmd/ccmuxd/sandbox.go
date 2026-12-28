@@ -767,17 +767,41 @@ func (s *sandbox) srtDenyRead(paths runner.Paths, ctlSock string) []string {
 	})
 }
 
+func (s *sandbox) sessionSrtEnv(sess store.RunnerSession, paths runner.Paths) map[string]string {
+	env := walls.SrtCacheEnv(s.caches)
+	if sess.SDKName() == store.SDKOpenCode {
+		return mergeEnvMaps(env, walls.SrtOpenCodeEnv(paths.OwnDir(sess.ID)))
+	}
+	return env
+}
+
+func ensureOpenCodeXDGDirs(ownDir string) {
+	if ownDir == "" {
+		return
+	}
+	for _, sub := range []string{"xdg-data", "xdg-state", "xdg-cache"} {
+		if err := os.MkdirAll(filepath.Join(ownDir, sub), 0o700); err != nil {
+			log.Printf("sandbox: a folder OpenCode needs behind walls could not be made: %v", err)
+		}
+	}
+}
+
 func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allowWrite, denyWrite []string) {
-	if sess.SDKName() == store.SDKAntigravity {
+	switch sess.SDKName() {
+	case store.SDKAntigravity:
 		if err := walls.MakeAntigravityFolders(s.home); err != nil {
 			log.Printf("sandbox: a folder Antigravity needs behind walls could not be made: %v", err)
 		}
 		return walls.SrtAntigravityWrite(s.home, ownDir), walls.SrtAntigravityDenyWrite(s.home)
+	case store.SDKOpenCode:
+		ensureOpenCodeXDGDirs(ownDir)
+		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home)
+	default:
+		if err := walls.MakeClaudeFolders(s.home); err != nil {
+			log.Printf("sandbox: a folder Claude Code needs behind walls could not be made: %v", err)
+		}
+		return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home)
 	}
-	if err := walls.MakeClaudeFolders(s.home); err != nil {
-		log.Printf("sandbox: a folder Claude Code needs behind walls could not be made: %v", err)
-	}
-	return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home)
 }
 
 func (s *sandbox) srtLoopbackPorts() []int {

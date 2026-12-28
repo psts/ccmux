@@ -3,6 +3,7 @@
 // Pure: no I/O.
 
 const list = (s) => s.split(",").filter(Boolean);
+const VALID_RUNTIMES = new Set(["antigravity", "opencode"]);
 
 const flags = {
   "--port": (o, v) => { o.port = Number(v); },
@@ -19,7 +20,12 @@ const flags = {
   "--socket": (o, v) => { o.socket = v; },
   "--state": (o, v) => { o.state = v; },
   "--session-auto": (o, v) => { o.sessionAuto = v; },
+  "--runtime": (o, v) => {
+    if (!VALID_RUNTIMES.has(v)) throw new Error("unknown runtime " + v);
+    o.runtime = v;
+  },
   "--agy": (o, v) => { o.agy = v; },
+  "--opencode": (o, v) => { o.opencode = v; },
   "--detached": (o, v) => { o.detached = v === "1"; },
   "--media": (o, v) => { o.media = v; },
   "--read-only": (o, v) => { o.readOnly = v === "1"; },
@@ -35,7 +41,7 @@ const flags = {
 };
 
 export function parseAgyArgs(argv) {
-  const o = { addDirs: [], allowed: [], disallowed: [], writeRoots: [], mcpFiles: [] };
+  const o = { runtime: "antigravity", opencode: "opencode", addDirs: [], allowed: [], disallowed: [], writeRoots: [], mcpFiles: [] };
   for (let i = 0; i < argv.length; i += 2) {
     const set = flags[argv[i]];
     if (!set) throw new Error("unknown flag " + argv[i]);

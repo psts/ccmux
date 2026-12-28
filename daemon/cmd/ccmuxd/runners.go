@@ -25,7 +25,6 @@ import (
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/threads"
 	"ccmux.dev/ccmuxd/internal/tunnels"
-	"ccmux.dev/ccmuxd/internal/walls"
 )
 
 // runnerWiring is what wireRunners connects the session supervisor to.
@@ -116,8 +115,8 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 		log.Printf("session runners off: unit template: %v", err)
 		return jobWiring{off: "the session runners are off, and the jobs with them"}
 	}
-	claude, agy := findRunnerBinaries()
-	cfg := runnerConfig(w, claude, agy)
+	claude, agy, opencode := findRunnerBinaries()
+	cfg := runnerConfig(w, claude, agy, opencode)
 	// Task builders, thread helpers, and Standard/Strict repo sessions run
 	// behind srtwrap when the Sandbox setting is on (sandbox.go), keeping
 	// systemd caps in the template.
@@ -125,7 +124,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	cfg.SrtSpec = sb.sessionSrtSpec
 	cfg.SandboxMeta = sb.sessionSandboxMeta
 	cfg.SrtCode = agent.SrtWrapCodeHash()
-	cfg.SrtEnv = func(store.RunnerSession, runner.Paths) map[string]string { return walls.SrtCacheEnv(sb.caches) }
+	cfg.SrtEnv = sb.sessionSrtEnv
 	// A thread member starts with its thread's brief, and a task's builder
 	// with its part's. The threads service needs the supervisor, which needs
 	// this config: so the config asks it late, once both are there.
@@ -172,10 +171,10 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	w.mgr.EndRunnerSession = func(id string) error { return sup.SetWanted(id, store.SessionDone) }
 	w.api.SetRunners(sup, w.st)
 	w.api.SetDocPlaces(docPlaces(paths))
-	w.api.SetSDKCatalog(hostSDKCatalog{agents: w.agents, agy: agy})
+	w.api.SetSDKCatalog(hostSDKCatalog{agents: w.agents, agy: agy, opencode: opencode})
 	// After SetRunners: the door asks the supervisor.
 	w.mgr.SleepAgentSession = w.api.SleepAgentSession
-	w.api.SetRunnerDoors(runnerDoors(w.agents.Root, agy, paths, sup))
+	w.api.SetRunnerDoors(runnerDoors(w.agents.Root, agy, opencode, paths, sup))
 	go sup.Run(ctx)
 	return jobWiring{mgr: jobMgr, off: jobsOff, team: team}
 }
@@ -201,7 +200,7 @@ func docPlaces(paths runner.Paths) api.DocPlaces {
 	}
 }
 
-func findRunnerBinaries() (claude, agy string) {
+func findRunnerBinaries() (claude, agy, opencode string) {
 	var err error
 	if claude, err = harness.LookPath("claude"); err != nil {
 		log.Printf("session runners: no claude on this host (%v); sessions use the SDK's bundled Claude Code", err)
@@ -209,29 +208,39 @@ func findRunnerBinaries() (claude, agy string) {
 	if agy, err = harness.LookPath("agy"); err != nil {
 		log.Printf("session runners: no agy on this host (%v); Antigravity SDK is unavailable", err)
 	}
-	return claude, agy
+	if opencode, err = harness.LookPath("opencode"); err != nil {
+		log.Printf("session runners: no opencode on this host (%v); OpenCode SDK is unavailable", err)
+	}
+	return claude, agy, opencode
 }
 
-func runnerDoors(root, agy string, paths runner.Paths, sup *runner.Supervisor) api.RunnerDoors {
+func runnerDoors(root, agy, opencode string, paths runner.Paths, sup *runner.Supervisor) api.RunnerDoors {
 	return api.RunnerDoors{
 		Dial: func(sessionID string) api.SessionRunner { return sup.Runner(sessionID) },
 		History: func(ctx context.Context, sess store.RunnerSession) (json.RawMessage, error) {
-			return offlineMessagesForSDK(ctx, root, agy, paths, sess, sess.ConversationID(), sess.SDKName(), sup.MediaDir(sess.ID))
+			return offlineMessagesForSDK(ctx, root, agy, opencode, paths, sess, sess.ConversationID(), sess.SDKName(), sup.MediaDir(sess.ID))
 		},
 		Conversations: func(ctx context.Context, sess store.RunnerSession) ([]agent.OpencodeSession, error) {
-			if sess.SDKName() == store.SDKAntigravity && agy != "" {
-				return agent.AgyOfflineSessions(ctx, root, agy, sess.Cwd)
+			switch sess.SDKName() {
+			case store.SDKAntigravity:
+				if agy != "" {
+					return agent.AgyOfflineSessions(ctx, root, agy, sess.Cwd)
+				}
+			case store.SDKOpenCode:
+				if opencode != "" {
+					return agent.OpenCodeOfflineSessions(ctx, root, opencode, sess.Cwd)
+				}
 			}
 			return agent.ClaudeOfflineSessions(ctx, root, sess.Cwd)
 		},
 		Past: func(ctx context.Context, sess store.RunnerSession, conv string) (json.RawMessage, error) {
-			return offlineMessagesForSDK(ctx, root, agy, paths, sess, conv, sess.LeftSDK(conv), sup.MediaDir(sess.ID))
+			return offlineMessagesForSDK(ctx, root, agy, opencode, paths, sess, conv, sess.LeftSDK(conv), sup.MediaDir(sess.ID))
 		},
 	}
 }
 
 // runnerConfig is what every session's spec is built from.
-func runnerConfig(w runnerWiring, claude, agy string) runner.Config {
+func runnerConfig(w runnerWiring, claude, agy, opencode string) runner.Config {
 	loadouts := wireLoadouts(w)
 	nightly, hour := nightlyRefresh(w.refreshHour)
 	return runner.Config{
@@ -243,6 +252,13 @@ func runnerConfig(w runnerWiring, claude, agy string) runner.Config {
 				return ""
 			}
 			return runner.AgyRunsMark(agy, agent.AgyServeScript(w.agents.Root), agent.AgyServeCodeHash())
+		},
+		OpenCode: opencode,
+		OpenCodeRunsNow: func() string {
+			if opencode == "" {
+				return ""
+			}
+			return runner.OpenCodeRunsMark(opencode, agent.AgyServeScript(w.agents.Root), agent.AgyServeCodeHash())
 		},
 		// A session's own identity: what a tmux pane's shell is given that
 		// applies to Claude (its pane id and bus token, the daemon, its

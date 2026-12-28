@@ -13,11 +13,21 @@ import (
 )
 
 type stubSDKCatalog struct {
-	agy bool
+	agy      bool
+	opencode bool
 }
 
 func (c stubSDKCatalog) Available(sdk string) bool {
-	return store.NormalizeSDK(sdk) == store.SDKClaude || (sdk == store.SDKAntigravity && c.agy)
+	switch store.NormalizeSDK(sdk) {
+	case store.SDKClaude:
+		return true
+	case store.SDKAntigravity:
+		return c.agy
+	case store.SDKOpenCode:
+		return c.opencode
+	default:
+		return false
+	}
 }
 
 func (c stubSDKCatalog) List(context.Context) []SDKInfo {
@@ -27,14 +37,18 @@ func (c stubSDKCatalog) List(context.Context) []SDKInfo {
 			ID: store.SDKAntigravity, Name: "Antigravity", Available: c.agy, Version: "1.5.25",
 			Models: []agent.AgyModelInfo{{Value: "gemini-4-neon", Name: "Gemini 4 Neon", Model: "gemini-4-neon", Efforts: []string{"low", "medium", "high"}}},
 		},
+		{
+			ID: store.SDKOpenCode, Name: "OpenCode", Available: c.opencode, Version: "opencode v2.2.5",
+			Models: []agent.AgyModelInfo{{Value: "opencode/deepseek-v4.1-flash-free", Name: "opencode/deepseek-v4.1-flash-free", Model: "opencode/deepseek-v4.1-flash-free"}},
+		},
 	}
 }
 
 func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	srv, fr, _ := sessionsServer(t, t.TempDir())
-	srv.SetSDKCatalog(stubSDKCatalog{agy: true})
+	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true})
 
-	// GET /v1/sdks returns both SDKs with models.
+	// GET /v1/sdks returns all three SDKs with models.
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/sdks", nil))
 	if rec.Code != http.StatusOK {
@@ -43,7 +57,7 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	var listOut struct {
 		SDKs []SDKInfo `json:"sdks"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listOut); err != nil || len(listOut.SDKs) != 2 || !listOut.SDKs[1].Available {
+	if err := json.Unmarshal(rec.Body.Bytes(), &listOut); err != nil || len(listOut.SDKs) != 3 || !listOut.SDKs[1].Available || !listOut.SDKs[2].Available {
 		t.Fatalf("unexpected /v1/sdks: %+v err=%v", listOut, err)
 	}
 
@@ -58,6 +72,17 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 		t.Fatalf("expected SetSDK call, got %v", fr.models)
 	}
 
+	// POST /v1/sessions/s1/sdk accepts opencode.
+	req = httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"opencode","model":"opencode/deepseek-v4.1-flash-free"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /sdk opencode: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(fr.models) != 2 || fr.models[1] != "opencode:opencode/deepseek-v4.1-flash-free" {
+		t.Fatalf("expected opencode SetSDK call, got %v", fr.models)
+	}
+
 	// Unknown SDK -> 400.
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"bogus"}`)))
@@ -65,11 +90,18 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 		t.Fatalf("unknown sdk: got %d, want 400", rec.Code)
 	}
 
-	// Unavailable Antigravity -> 409.
-	srv.SetSDKCatalog(stubSDKCatalog{agy: false})
+	// Unavailable Antigravity -> 409 with Antigravity message.
+	srv.SetSDKCatalog(stubSDKCatalog{agy: false, opencode: false})
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"antigravity"}`)))
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("unavailable antigravity: got %d, want 409", rec.Code)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Antigravity") {
+		t.Fatalf("unavailable antigravity: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unavailable OpenCode -> 409 with OpenCode-specific message.
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"opencode"}`)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "OpenCode (opencode) is not installed on this host") {
+		t.Fatalf("unavailable opencode: got %d %s", rec.Code, rec.Body.String())
 	}
 }

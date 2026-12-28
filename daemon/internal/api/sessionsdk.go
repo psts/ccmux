@@ -31,6 +31,16 @@ func (s *Server) SetSDKCatalog(c SDKCatalog) { s.sdks = c }
 // errAgyUnavailable covers both reasons sdkAvailable says no to Antigravity.
 var errAgyUnavailable = errors.New("Antigravity (agy) is not installed on this host, or not signed in: run `agy login` there")
 
+// errOpenCodeUnavailable is returned when OpenCode is not installed on this host.
+var errOpenCodeUnavailable = errors.New("OpenCode (opencode) is not installed on this host")
+
+func sdkUnavailableErr(sdk string) error {
+	if store.NormalizeSDK(sdk) == store.SDKOpenCode {
+		return errOpenCodeUnavailable
+	}
+	return errAgyUnavailable
+}
+
 func (s *Server) sdkAvailable(sdk string) bool {
 	if store.NormalizeSDK(sdk) == store.SDKClaude {
 		return true
@@ -44,7 +54,7 @@ func (s *Server) sdkTaken(w http.ResponseWriter, sdk string) bool {
 		return false
 	}
 	if !s.sdkAvailable(sdk) {
-		writeError(w, http.StatusConflict, errAgyUnavailable.Error())
+		writeError(w, http.StatusConflict, sdkUnavailableErr(sdk).Error())
 		return false
 	}
 	return true
@@ -59,6 +69,7 @@ func (s *Server) listSDKs(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sdks": []SDKInfo{
 		{ID: store.SDKClaude, Name: "Claude", Available: true},
 		{ID: store.SDKAntigravity, Name: "Antigravity", Available: false},
+		{ID: store.SDKOpenCode, Name: "OpenCode", Available: false},
 	}})
 }
 

@@ -2,9 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ACPTranscript,
+  effortConfigIdFromSessionResult,
   infoFromSessionResult,
   modesFromSessionResult,
   parseModelsCLI,
+  parseOpenCodeModelsCLI,
   permissionFromACP,
   questionFromACP,
   diffFromACP,
@@ -267,4 +269,62 @@ test("ACPTranscript stamps each text part with its own time and preserves it acr
   const restored = new ACPTranscript("s2", () => 99999999);
   assert.equal(restored.restore(t.serialize("acp-1"), "acp-1"), true);
   assert.deepEqual(restored.messages()[0].parts.filter((p) => p.type === "text").map((p) => p.at), [1000, 36000000]);
+});
+
+test("parseOpenCodeModelsCLI prioritizes opencode/* free models and keeps verbatim slugs", () => {
+  const out = [
+    "",
+    "Not a model header",
+    "openai/gpt-6-sol",
+    "openai/gpt-5.6-max",
+    "opencode/flint-v1.1-free",
+    "opencode/big-pickle",
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/deepseek-v4.1-flash-free",
+    "anthropic/claude-opus-4-6",
+  ].join("\n");
+  const models = parseOpenCodeModelsCLI(out);
+  assert.deepEqual(models.map((m) => m.value), [
+    "opencode/deepseek-v4.1-flash-free",
+    "opencode/big-pickle",
+    "opencode/flint-v1.1-free",
+    "anthropic/claude-opus-4-6",
+    "openai/gpt-5.6-max",
+    "openai/gpt-6-sol",
+  ]);
+  assert.deepEqual(models[0], {
+    value: "opencode/deepseek-v4.1-flash-free",
+    name: "opencode/deepseek-v4.1-flash-free",
+    model: "opencode/deepseek-v4.1-flash-free",
+  });
+});
+
+test("infoFromSessionResult and effortConfigIdFromSessionResult handle opencode verbatim models and effort id", () => {
+  const res = {
+    configOptions: [
+      { id: "model", category: "model", currentValue: "openai/gpt-5.6-max", options: [{ value: "openai/gpt-5.6-max", name: "GPT 5.6 Max" }] },
+      { id: "effort", category: "thought_level", currentValue: "high", options: [{ value: "low" }, { value: "high" }, { value: "max" }, { value: "default" }] },
+      { id: "mode", category: "mode", currentValue: "build", options: [{ value: "build" }, { value: "plan" }] },
+    ],
+  };
+  assert.equal(effortConfigIdFromSessionResult(res), "effort");
+  assert.equal(effortConfigIdFromSessionResult({ configOptions: [] }), "thought_level");
+
+  const info = infoFromSessionResult(res, "2.2.5", "opencode");
+  assert.equal(info.runtime, "opencode");
+  assert.equal(info.opencodeVersion, "2.2.5");
+  assert.equal(info.agyVersion, undefined);
+  assert.equal(info.model, "openai/gpt-5.6-max");
+  assert.equal(info.effort, "high");
+  assert.deepEqual(info.models[0].efforts, ["low", "high", "max", "default"]);
+
+  // Legacy models.availableModels path must also keep opencode slugs ending in -max intact.
+  const legacy = infoFromSessionResult({
+    models: {
+      currentModelId: "openai/gpt-5.6-max",
+      availableModels: [{ modelId: "openai/gpt-5.6-max", name: "GPT 5.6 Max" }],
+    },
+  }, "2.2.5", "opencode");
+  assert.equal(legacy.model, "openai/gpt-5.6-max");
+  assert.equal(legacy.models[0].value, "openai/gpt-5.6-max");
 });

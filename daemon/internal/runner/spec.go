@@ -234,26 +234,40 @@ type Config struct {
 	// RunnerCode names the session runner's own code in this build
 	// (agent.ClaudeServeCodeHash), for RunsMark; "" leaves it out.
 	RunnerCode string
-	// AgySidecar installs the Antigravity ACP sidecar and returns its entry
-	// script and node binary. Nil leaves Antigravity sessions unavailable.
+	// AgySidecar installs the Antigravity/OpenCode ACP sidecar and returns its
+	// entry script and node binary. Nil leaves ACP SDK sessions unavailable.
 	AgySidecar func() (script, node string, err error)
 	// Agy is the host's agy binary path; "" means agy is not installed.
 	Agy string
-	// AgyRunnerCode names the Antigravity sidecar's embedded code hash.
+	// AgyRunnerCode names the ACP sidecar's embedded code hash.
 	AgyRunnerCode string
 	// AgyRunsNow is the AgyRunsMark a new Antigravity session would get.
 	AgyRunsNow func() string
+	// OpenCode is the host's opencode binary path; "" means opencode is not installed.
+	OpenCode string
+	// OpenCodeRunsNow is the OpenCodeRunsMark a new OpenCode session would get.
+	OpenCodeRunsNow func() string
 }
 
 // AgyRunsMark names what an Antigravity start runs: the resolved agy binary
 // (plus its mtime and size, since `agy update` replaces the file in place),
 // sidecar script path, and embedded code hash.
 func AgyRunsMark(agyBin, script, code string) string {
-	if real, err := filepath.EvalSymlinks(agyBin); err == nil {
-		agyBin = real
+	return binaryRunsMark("agy", agyBin, script, code)
+}
+
+// OpenCodeRunsMark names what an OpenCode start runs: the resolved opencode
+// binary (plus its mtime and size), sidecar script path, and embedded code hash.
+func OpenCodeRunsMark(opencodeBin, script, code string) string {
+	return binaryRunsMark("opencode", opencodeBin, script, code)
+}
+
+func binaryRunsMark(label, bin, script, code string) string {
+	if real, err := filepath.EvalSymlinks(bin); err == nil {
+		bin = real
 	}
-	mark := "agy=" + agyBin
-	if fi, err := os.Stat(agyBin); err == nil {
+	mark := label + "=" + bin
+	if fi, err := os.Stat(bin); err == nil {
 		mark += fmt.Sprintf(" stat=%d:%d", fi.ModTime().UnixNano(), fi.Size())
 	}
 	mark += " script=" + script
@@ -296,10 +310,14 @@ const settingSources = "user,project,local"
 
 // BuildSpec makes the spec for one session, dispatching by sess.SDKName().
 func (c Config) BuildSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
-	if sess.SDKName() == store.SDKAntigravity {
+	switch sess.SDKName() {
+	case store.SDKAntigravity:
 		return c.buildAgySpec(sess, paths)
+	case store.SDKOpenCode:
+		return c.buildOpenCodeSpec(sess, paths)
+	default:
+		return c.buildClaudeSpec(sess, paths)
 	}
-	return c.buildClaudeSpec(sess, paths)
 }
 
 func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
@@ -345,12 +363,42 @@ func (c Config) buildAgySpec(sess store.RunnerSession, paths Paths) (Spec, error
 	return sp, nil
 }
 
+func (c Config) buildOpenCodeSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
+	if c.AgySidecar == nil || c.OpenCode == "" {
+		return Spec{}, errors.New("session runner: OpenCode (opencode) is not installed on this host")
+	}
+	script, node, err := c.AgySidecar()
+	if err != nil {
+		return Spec{}, fmt.Errorf("opencode session runner: %w", err)
+	}
+	sp := Spec{
+		Node: node, Script: script, Dir: sess.Cwd, Env: c.agyEnv(sess),
+		Runs: OpenCodeRunsMark(c.OpenCode, script, c.AgyRunnerCode), SDK: store.SDKOpenCode,
+	}
+	files, err := c.attach(&sp, sess, paths)
+	if err != nil {
+		return Spec{}, err
+	}
+	sp.Args = append(c.openCodeStartArgs(sess, paths), files...)
+	if err := c.applyWalls(&sp, sess, paths); err != nil {
+		return Spec{}, err
+	}
+	return sp, nil
+}
+
 func (c Config) agyStartArgs(sess store.RunnerSession, paths Paths) []string {
+	return append([]string{"--agy", c.Agy}, c.acpCommonArgs(sess, paths)...)
+}
+
+func (c Config) openCodeStartArgs(sess store.RunnerSession, paths Paths) []string {
+	return append([]string{"--runtime", "opencode", "--opencode", c.OpenCode}, c.acpCommonArgs(sess, paths)...)
+}
+
+func (c Config) acpCommonArgs(sess store.RunnerSession, paths Paths) []string {
 	conv := sess.ConversationID()
 	args := []string{
 		"--socket", paths.OpenSocket(sess.ID), "--state", paths.StateFile(conv), "--session-auto", conv,
 		"--detached", "1", "--agent", sessionLabel(sess), "--media", paths.MediaDir(sess.ID),
-		"--agy", c.Agy,
 	}
 	if sess.Model != "" {
 		args = append(args, "--model", sess.Model)

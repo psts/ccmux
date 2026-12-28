@@ -12,15 +12,22 @@ import (
 )
 
 type hostSDKCatalog struct {
-	agents *agent.Store
-	agy    string
+	agents   *agent.Store
+	agy      string
+	opencode string
 }
 
 func (c hostSDKCatalog) Available(sdk string) bool {
-	if store.NormalizeSDK(sdk) == store.SDKClaude {
+	switch store.NormalizeSDK(sdk) {
+	case store.SDKClaude:
 		return true
+	case store.SDKAntigravity:
+		return c.agy != "" && agent.AgyLoggedIn(context.Background(), c.agy)
+	case store.SDKOpenCode:
+		return c.opencode != ""
+	default:
+		return false
 	}
-	return sdk == store.SDKAntigravity && c.agy != "" && agent.AgyLoggedIn(context.Background(), c.agy)
 }
 
 func (c hostSDKCatalog) List(ctx context.Context) []api.SDKInfo {
@@ -34,25 +41,48 @@ func (c hostSDKCatalog) List(ctx context.Context) []api.SDKInfo {
 			}
 		}
 	}
+	ocInfo := api.SDKInfo{ID: store.SDKOpenCode, Name: "OpenCode", Available: c.opencode != ""}
+	if c.opencode != "" {
+		ocInfo.Version = agent.OpenCodeVersion(ctx, c.opencode)
+		if c.agents != nil {
+			if models, err := agent.OpenCodeAvailableModels(ctx, c.agents.Root, c.opencode); err == nil {
+				ocInfo.Models = models
+			}
+		}
+	}
 	return []api.SDKInfo{
 		{ID: store.SDKClaude, Name: "Claude", Available: true},
 		agyInfo,
+		ocInfo,
 	}
 }
 
-// offlineMessagesForSDK reads a conversation from the store belonging to sdk.
-func offlineMessagesForSDK(ctx context.Context, root, agy string, paths runner.Paths, sess store.RunnerSession, conv, sdk, mediaDir string) (json.RawMessage, error) {
-	if store.NormalizeSDK(sdk) != store.SDKAntigravity {
-		return agent.ClaudeOfflineMessages(ctx, root, sess.Cwd, conv, "--media", mediaDir)
-	}
-	if agy == "" {
-		return json.RawMessage("[]"), nil
-	}
+func resolveOfflineStateFile(paths runner.Paths, sess store.RunnerSession, conv string) string {
 	stateFile := paths.StateFile(conv)
 	if _, err := os.Stat(stateFile); err != nil {
 		if _, werr := os.Stat(paths.WalledStateFile(sess.ID)); werr == nil {
-			stateFile = paths.WalledStateFile(sess.ID)
+			return paths.WalledStateFile(sess.ID)
 		}
 	}
-	return agent.AgyOfflineMessages(ctx, root, agy, sess.Cwd, conv, "--state", stateFile, "--media", mediaDir)
+	return stateFile
+}
+
+// offlineMessagesForSDK reads a conversation from the store belonging to sdk.
+func offlineMessagesForSDK(ctx context.Context, root, agy, opencode string, paths runner.Paths, sess store.RunnerSession, conv, sdk, mediaDir string) (json.RawMessage, error) {
+	switch store.NormalizeSDK(sdk) {
+	case store.SDKAntigravity:
+		if agy == "" {
+			return json.RawMessage("[]"), nil
+		}
+		stateFile := resolveOfflineStateFile(paths, sess, conv)
+		return agent.AgyOfflineMessages(ctx, root, agy, sess.Cwd, conv, "--state", stateFile, "--media", mediaDir)
+	case store.SDKOpenCode:
+		if opencode == "" {
+			return json.RawMessage("[]"), nil
+		}
+		stateFile := resolveOfflineStateFile(paths, sess, conv)
+		return agent.OpenCodeOfflineMessages(ctx, root, opencode, sess.Cwd, conv, "--state", stateFile, "--media", mediaDir)
+	default:
+		return agent.ClaudeOfflineMessages(ctx, root, sess.Cwd, conv, "--media", mediaDir)
+	}
 }

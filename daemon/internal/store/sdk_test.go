@@ -53,4 +53,19 @@ func TestRunnerSessionSDK(t *testing.T) {
 	if err := st.SetRunnerSessionSDK("missing", SDKClaude, "opus", 4); err != ErrNoSession {
 		t.Fatalf("missing SetRunnerSessionSDK: got %v, want ErrNoSession", err)
 	}
+
+	// OpenCode is a valid runner SDK, while task builder modes stay Claude/Antigravity.
+	if !ValidSDK(SDKOpenCode) {
+		t.Fatal("ValidSDK(SDKOpenCode) = false, want true")
+	}
+	if ValidBuilderMode(SDKOpenCode) {
+		t.Fatal("ValidBuilderMode(SDKOpenCode) = true, want false")
+	}
+	if err := st.SetRunnerSessionSDK("s1", SDKOpenCode, "opencode/deepseek-v4.1-flash-free", 5); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.RunnerSession("s1")
+	if got.SDKName() != SDKOpenCode || got.Model != "opencode/deepseek-v4.1-flash-free" {
+		t.Fatalf("after OpenCode SetRunnerSessionSDK: sdk=%q model=%q", got.SDK, got.Model)
+	}
 }

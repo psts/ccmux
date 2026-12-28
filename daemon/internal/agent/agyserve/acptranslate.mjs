@@ -111,13 +111,78 @@ export function parseModelsCLI(stdout) {
   return [...byBase.values()];
 }
 
+const openCodeModelLine = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._:/-]*$/i;
+const PREFERRED_OPENCODE_MODEL = "opencode/deepseek-v4.1-flash-free";
+
+function openCodeModelRank(id) {
+  if (id === PREFERRED_OPENCODE_MODEL) return 0;
+  if (id.startsWith("opencode/")) return 1;
+  return 2;
+}
+
+// parseOpenCodeModelsCLI parses `opencode models` stdout (one provider/model
+// per non-empty line), placing opencode/* models first (deepseek-v4.1-flash-free
+// first if present, then the rest of opencode/* sorted, then other providers).
+export function parseOpenCodeModelsCLI(stdout) {
+  const seen = new Set();
+  for (const raw of String(stdout || "").split("\n")) {
+    const clean = raw.replace(/\r/g, "").trim();
+    if (!openCodeModelLine.test(clean)) continue;
+    seen.add(clean);
+  }
+  const sorted = [...seen].sort((a, b) => {
+    const ra = openCodeModelRank(a);
+    const rb = openCodeModelRank(b);
+    if (ra !== rb) return ra - rb;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+  return sorted.map((id) => ({ value: id, name: id, model: id }));
+}
+
+function findEffortConfigOption(result) {
+  const cfg = Array.isArray(result?.configOptions) ? result.configOptions : [];
+  return cfg.find((c) => c.id === "thought_level" || c.id === "effort" || c.category === "thought_level") || null;
+}
+
+// effortConfigIdFromSessionResult returns the ACP configOption id used to
+// switch reasoning effort (Antigravity uses "thought_level", OpenCode uses "effort").
+export function effortConfigIdFromSessionResult(result, fallback = "thought_level") {
+  const effortOpt = findEffortConfigOption(result);
+  return effortOpt?.id ? String(effortOpt.id) : fallback;
+}
+
+function modelsFromAvailableModels(available, runtime) {
+  if (runtime === "opencode") {
+    return available.map((a) => {
+      const id = String(a.modelId || "");
+      return { value: id, name: String(a.name || id), model: id };
+    }).filter((m) => m.value);
+  }
+  const seen = new Map();
+  for (const a of available) {
+    const { base, effort } = splitModelSlug(a.modelId);
+    let entry = seen.get(base);
+    if (!entry) {
+      const name = String(a.name || base).replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim();
+      entry = { value: base, name, model: base, efforts: [] };
+      seen.set(base, entry);
+    }
+    if (effort && !entry.efforts.includes(effort)) entry.efforts.push(effort);
+  }
+  return [...seen.values()];
+}
+
 // infoFromSessionResult extracts ccmux session.info fields from an ACP
 // session/new or session/load result.
-export function infoFromSessionResult(result, agentVersion = "") {
-  const info = { runtime: "antigravity" };
-  if (agentVersion) info.agyVersion = agentVersion;
+export function infoFromSessionResult(result, agentVersion = "", runtime = "antigravity") {
+  const rt = runtime === "opencode" ? "opencode" : "antigravity";
+  const info = { runtime: rt };
+  if (agentVersion) {
+    if (rt === "opencode") info.opencodeVersion = agentVersion;
+    else info.agyVersion = agentVersion;
+  }
   const cfg = Array.isArray(result?.configOptions) ? result.configOptions : [];
-  const effortOpt = cfg.find((c) => c.id === "thought_level" || c.category === "thought_level");
+  const effortOpt = findEffortConfigOption(result);
   const modelOpt = cfg.find((c) => c.id === "model" || c.category === "model");
   const modeOpt = cfg.find((c) => c.id === "mode" || c.category === "mode");
   const efforts = effortOpt && Array.isArray(effortOpt.options) ? effortOpt.options.map((o) => String(o.value)) : [];
@@ -130,19 +195,10 @@ export function infoFromSessionResult(result, agentVersion = "") {
     });
     if (modelOpt.currentValue) info.model = String(modelOpt.currentValue);
   } else if (result?.models?.availableModels) {
-    const seen = new Map();
-    for (const a of result.models.availableModels) {
-      const { base, effort } = splitModelSlug(a.modelId);
-      let entry = seen.get(base);
-      if (!entry) {
-        const name = String(a.name || base).replace(/\s*\((Low|Medium|High|XHigh|Max)\)\s*$/i, "").trim();
-        entry = { value: base, name, model: base, efforts: [] };
-        seen.set(base, entry);
-      }
-      if (effort && !entry.efforts.includes(effort)) entry.efforts.push(effort);
+    info.models = modelsFromAvailableModels(result.models.availableModels, rt);
+    if (result.models.currentModelId) {
+      info.model = rt === "opencode" ? String(result.models.currentModelId) : splitModelSlug(result.models.currentModelId).base;
     }
-    info.models = [...seen.values()];
-    if (result.models.currentModelId) info.model = splitModelSlug(result.models.currentModelId).base;
   }
 
   if (effortOpt?.currentValue) info.effort = String(effortOpt.currentValue);

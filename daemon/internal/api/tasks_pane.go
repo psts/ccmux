@@ -224,6 +224,9 @@ func (s *Server) checkPartSDK(sdk string) (string, int, error) {
 	if !store.ValidSDK(sdk) {
 		return "", http.StatusBadRequest, fmt.Errorf("unknown sdk: %s", sdk)
 	}
+	if sdk == store.SDKOpenCode {
+		return "", http.StatusBadRequest, errors.New("opencode is not supported for task builders yet; use claude or antigravity")
+	}
 	if !s.sdkAvailable(sdk) {
 		return "", http.StatusConflict, errAgyUnavailable
 	}

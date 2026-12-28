@@ -99,8 +99,8 @@ func EditRun(t store.Task, p store.Part, hard bool) (store.Part, error) {
 // retry). A worker already running keeps the SDK it was started with.
 func EditSDK(t store.Task, p store.Part, sdk string) (store.Part, error) {
 	sdk = strings.TrimSpace(sdk)
-	if !store.ValidSDK(sdk) {
-		return p, fmt.Errorf("unknown sdk: %s", sdk)
+	if sdk != "" && sdk != store.SDKClaude && sdk != store.SDKAntigravity {
+		return p, fmt.Errorf("unsupported builder sdk: %s", sdk)
 	}
 	canRetry := p.Status == Failed && (t.Status == Running || t.Status == NeedsYou)
 	if !Editable(t.Status) && !canRetry {

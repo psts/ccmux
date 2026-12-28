@@ -1302,3 +1302,198 @@ test("AgyAgent opens its session with a server for each saved login it holds, at
   }]);
   await agent.shutdown();
 });
+
+test("parseAgyArgs parses --runtime and --opencode and rejects unknown runtimes", () => {
+  const def = parseAgyArgs(["--socket", "/tmp/a.sock"]);
+  assert.equal(def.runtime, "antigravity");
+  assert.equal(def.opencode, "opencode");
+  const oc = parseAgyArgs(["--runtime", "opencode", "--opencode", "/usr/local/bin/opencode"]);
+  assert.equal(oc.runtime, "opencode");
+  assert.equal(oc.opencode, "/usr/local/bin/opencode");
+  assert.throws(() => parseAgyArgs(["--runtime", "bogus"]), /unknown runtime/);
+});
+
+test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves verbatim slugs, switches effort/modes, and refuses rewind", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ccmux-oc-test-"));
+  const statePath = join(tmp, "s.state.json");
+  const briefPath = join(tmp, "brief.md");
+  const loadoutPath = join(tmp, "loadout.json");
+  const pluginDir = join(tmp, "plugin-a");
+  mkdirSync(join(pluginDir, "skills", "lint"), { recursive: true });
+  writeFileSync(join(pluginDir, "skills", "lint", "SKILL.md"), "---\nname: lint\n---\nRun lint\n");
+  writeFileSync(briefPath, "You are the OpenCode coworker.");
+  writeFileSync(loadoutPath, JSON.stringify({
+    pluginDirs: [pluginDir], enabledPlugins: {}, skills: [], deniedServers: [], connectors: false, mcp: {},
+  }));
+
+  const bridgeFS = {
+    readFile: (p, enc) => readFileSync(p, enc),
+    readBytes: (p) => readFileSync(p),
+    writeFile: (p, bytes) => writeFileSync(p, bytes),
+    mkdir: (d) => mkdirSync(d, { recursive: true, mode: 0o700 }),
+    exists: existsSync,
+    readdir: (d) => readdirSync(d, { withFileTypes: true }),
+    stat: statSync,
+    rm: (p) => rmSync(p, { recursive: true, force: true }),
+  };
+
+  let spawnedOpts = null;
+  const calls = [];
+  let execCalls = 0;
+  const acp = {
+    async initialize() {
+      calls.push(["initialize"]);
+      return { protocolVersion: 1, agentInfo: { name: "opencode", version: "2.2.5" } };
+    },
+    async newSession(params) {
+      calls.push(["newSession", params]);
+      return {
+        sessionId: "oc-sess-1",
+        configOptions: [
+          {
+            id: "model", category: "model", currentValue: "opencode/deepseek-v4.1-flash-free",
+            options: [
+              { value: "opencode/deepseek-v4.1-flash-free", name: "opencode/deepseek-v4.1-flash-free" },
+              { value: "openai/gpt-5.6-max", name: "openai/gpt-5.6-max" },
+            ],
+          },
+          { id: "effort", category: "thought_level", currentValue: "default", options: [{ value: "low" }, { value: "high" }, { value: "max" }, { value: "default" }] },
+          { id: "mode", category: "mode", currentValue: "build", options: [{ value: "build" }, { value: "plan" }] },
+        ],
+      };
+    },
+    async setConfigOption(sid, cid, val) { calls.push(["setConfigOption", sid, cid, val]); return {}; },
+    async setMode(sid, mode) { calls.push(["setMode", sid, mode]); return {}; },
+    async closeSession(sid) { calls.push(["closeSession", sid]); },
+    close() { calls.push(["close"]); },
+  };
+
+  const o = parseAgyArgs([
+    "--runtime", "opencode", "--opencode", "/opt/bin/opencode",
+    "--socket", join(tmp, "s.sock"), "--state", statePath, "--session-auto", "conv-oc",
+    "--system-prompt-file", briefPath, "--loadout", loadoutPath,
+    "--model", "openai/gpt-5.6-max", "--effort", "high",
+  ]);
+  const agent = new AgyAgent(o, {
+    cwd: tmp,
+    env: {
+      CCMUX_DAEMON_URL: "http://127.0.0.1:7900",
+      CCMUX_PANE_ID: "p-oc",
+      CCMUX_PANE_TOKEN: "tok",
+      OPENCODE_CONFIG_CONTENT: JSON.stringify({ theme: "dark", instructions: ["/existing.md"] }),
+    },
+    readFile: (p, enc) => readFileSync(p, enc),
+    writeFile: (p, t) => writeFileSync(p, t),
+    rename: renameSync,
+    exit: () => {},
+    execFile: async () => { execCalls++; return ""; },
+    fetch: async (url) => {
+      if (url.includes("/bus-context")) return { ok: true, text: async () => "WINDOW BUS CONTEXT" };
+      return { ok: true, json: async () => ({}) };
+    },
+    bridgeFS,
+    out: () => {},
+    err: () => {},
+    createACPClient: (opts) => { spawnedOpts = opts; return acp; },
+  });
+
+  try {
+    await agent.preload();
+    assert.equal(spawnedOpts.bin, "/opt/bin/opencode");
+    assert.deepEqual(spawnedOpts.args, ["acp"]);
+    assert.equal(execCalls, 0, "opencode must never call agy usage");
+
+    // Verify OPENCODE_CONFIG_CONTENT merged existing keys, instructions (with bus context + brief), and skills.
+    const cfg = JSON.parse(spawnedOpts.env.OPENCODE_CONFIG_CONTENT);
+    assert.equal(cfg.theme, "dark");
+    assert.equal(cfg.snapshot, false);
+    assert.deepEqual(cfg.permission, { read: "allow", edit: "ask", bash: { "*": "ask" } });
+    assert.equal(cfg.instructions[0], "/existing.md");
+    assert.equal(cfg.instructions.length, 2);
+    const instrBody = readFileSync(cfg.instructions[1], "utf8");
+    assert.match(instrBody, /You are the OpenCode coworker\./);
+    assert.match(instrBody, /WINDOW BUS CONTEXT/);
+    assert.equal(cfg.skills.paths.length, 1);
+    assert.ok(existsSync(join(cfg.skills.paths[0], "lint", "SKILL.md")));
+
+    // Verify session/new has no _meta.antigravity or unrequested additionalDirectories.
+    const newParams = calls.find((c) => c[0] === "newSession")[1];
+    assert.equal(newParams._meta, undefined);
+    assert.equal(newParams.additionalDirectories, undefined);
+
+    // Verify verbatim provider/model-max slug and dynamic "effort" configId.
+    assert.equal(agent.hello().runtime, "opencode");
+    assert.equal(agent.info.opencodeVersion, "2.2.5");
+    assert.equal(agent.info.permissionMode, "auto");
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "model" && c[3] === "openai/gpt-5.6-max"));
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "effort" && c[3] === "high"));
+
+    // Runtime effort switch uses "effort" configId.
+    await agent.setEffort("max");
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "effort" && c[3] === "max"));
+
+    // Live permission handling in auto, acceptEdits, default, and plan modes.
+    const permOpts = [
+      { optionId: "allow1", kind: "allow_once" },
+      { optionId: "deny1", kind: "reject_once" },
+    ];
+    // 1. Auto mode auto-allows bash execute.
+    const autoRes = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t1", kind: "execute", title: "echo hi", rawInput: { command: "echo hi" } },
+      options: permOpts,
+    });
+    assert.deepEqual(autoRes, { outcome: { outcome: "selected", optionId: "allow1" } });
+
+    // 2. Switch to acceptEdits: uses setConfigOption("mode", "build"); auto-allows edit, asks on bash.
+    await agent.setMode("acceptEdits");
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "mode" && c[3] === "build"));
+    assert.equal(calls.some((c) => c[0] === "setMode"), false);
+    const editAuto = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t2", kind: "edit", title: "Edit a.go", rawInput: { path: "a.go" } },
+      options: permOpts,
+    });
+    assert.deepEqual(editAuto, { outcome: { outcome: "selected", optionId: "allow1" } });
+
+    const bashAsk = spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t3", kind: "execute", title: "npm test", rawInput: { command: "npm test" } },
+      options: permOpts,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(agent.pendingPermissions().length, 1);
+    agent.replyPermission(agent.pendingPermissions()[0].id, "once");
+    assert.deepEqual(await bashAsk, { outcome: { outcome: "selected", optionId: "allow1" } });
+
+    // 3. Switch to default (Ask-first): asks on edit too.
+    await agent.setMode("default");
+    const editAsk = spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t4", kind: "edit", title: "Edit b.go", rawInput: { path: "b.go" } },
+      options: permOpts,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(agent.pendingPermissions().length, 1);
+    agent.replyPermission(agent.pendingPermissions()[0].id, "reject");
+    assert.deepEqual(await editAsk, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    // 4. Switch to plan: calls setConfigOption("mode", "plan"), and reportedMode maps build/plan properly.
+    await agent.setMode("plan");
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "mode" && c[3] === "plan"));
+    assert.equal(agent.reportedMode("plan"), "plan");
+    assert.equal(agent.reportedMode("build"), "auto");
+
+    // 5. Rewind is refused cleanly.
+    await assert.rejects(agent.rewind("msg-1", false), /rewind is not supported on OpenCode sessions yet/);
+
+    // 6. Read-only mode denies writes even in auto mode.
+    agent.o.readOnly = true;
+    await agent.setMode("auto");
+    const roDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "t5", kind: "edit", title: "Edit c.go", rawInput: { path: join(tmp, "c.go") } },
+      options: permOpts,
+    });
+    assert.deepEqual(roDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    await agent.shutdown();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

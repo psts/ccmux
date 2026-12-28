@@ -60,10 +60,12 @@ const (
 
 // untoldTTL is the wait for a turn whose runner gave no cache lifetime.
 func untoldTTL(sess *store.RunnerSession) time.Duration {
-	if sess.SDKName() == store.SDKAntigravity {
+	switch sess.SDKName() {
+	case store.SDKAntigravity, store.SDKOpenCode:
 		return agyQuiet
+	default:
+		return defaultCacheTTL
 	}
-	return defaultCacheTTL
 }
 
 // refresher is the in-memory part: which session was just restarted, and
@@ -166,16 +168,27 @@ func (s *Supervisor) changeCheck() func(store.RunnerSession) string {
 	if s.cfg.StaleLoadouts != nil {
 		stale = s.cfg.StaleLoadouts()
 	}
-	claudeRuns, agyRuns := callMark(s.cfg.RunsNow), callMark(s.cfg.AgyRunsNow)
-	if stale == nil && claudeRuns == "" && agyRuns == "" {
+	claudeRuns := callMark(s.cfg.RunsNow)
+	agyRuns := callMark(s.cfg.AgyRunsNow)
+	openCodeRuns := callMark(s.cfg.OpenCodeRunsNow)
+	if stale == nil && !anyNonEmpty(claudeRuns, agyRuns, openCodeRuns) {
 		return nil
 	}
 	return func(sess store.RunnerSession) string {
 		if stale != nil && stale(sess) {
 			return "its skills or plugins changed"
 		}
-		return s.updatedReason(sess, claudeRuns, agyRuns)
+		return s.updatedReason(sess, claudeRuns, agyRuns, openCodeRuns)
 	}
+}
+
+func anyNonEmpty(vals ...string) bool {
+	for _, v := range vals {
+		if v != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func callMark(fn func() string) string {
@@ -185,10 +198,13 @@ func callMark(fn func() string) string {
 	return fn()
 }
 
-func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns string) string {
+func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns, openCodeRuns string) string {
 	runs, why := claudeRuns, "Claude Code, the SDK or ccmux's session runner was updated"
-	if sess.SDKName() == store.SDKAntigravity {
+	switch sess.SDKName() {
+	case store.SDKAntigravity:
 		runs, why = agyRuns, "Antigravity or ccmux's session runner was updated"
+	case store.SDKOpenCode:
+		runs, why = openCodeRuns, "OpenCode or ccmux's session runner was updated"
 	}
 	if runs != "" && s.startedOnOther(sess.ID, runs) {
 		return why

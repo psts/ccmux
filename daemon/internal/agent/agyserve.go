@@ -112,25 +112,7 @@ func AgyOfflineSessions(ctx context.Context, root, agyBin, dir string) ([]Openco
 	if err != nil {
 		return nil, err
 	}
-	var raw []struct {
-		ID        string `json:"id"`
-		Title     string `json:"title"`
-		Directory string `json:"directory"`
-		Time      struct {
-			Updated int64 `json:"updated"`
-		} `json:"time"`
-	}
-	if err := json.Unmarshal(out, &raw); err != nil {
-		return nil, fmt.Errorf("antigravity sessions: %w", err)
-	}
-	mine := make([]OpencodeSession, 0, len(raw))
-	for _, s := range raw {
-		if SameDir(s.Directory, dir) {
-			mine = append(mine, OpencodeSession{ID: s.ID, Title: s.Title, Directory: s.Directory, Updated: s.Time.Updated})
-		}
-	}
-	sortNewestFirst(mine)
-	return mine, nil
+	return parseAcpOfflineSessions(out, dir, "antigravity")
 }
 
 // AgyOfflineMessages exports one Antigravity conversation as the JSON list of
@@ -141,16 +123,7 @@ func AgyOfflineMessages(ctx context.Context, root, agyBin, dir, sessionID string
 	if err != nil {
 		return nil, err
 	}
-	var doc struct {
-		Messages json.RawMessage `json:"messages"`
-	}
-	if err := json.Unmarshal(out, &doc); err != nil {
-		return nil, fmt.Errorf("antigravity export: %w", err)
-	}
-	if len(doc.Messages) == 0 {
-		return json.RawMessage("[]"), nil
-	}
-	return doc.Messages, nil
+	return parseAcpOfflineMessages(out, "antigravity")
 }
 
 // AgyAvailableModels queries `agy models` through agyserve's parser, caching

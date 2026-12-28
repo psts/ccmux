@@ -11,7 +11,8 @@ import (
 // CoworkerBusName returns a unique stable bus name "<repo>-<slug>" (appending
 // -2, -3 on collision) for a peer co-worker of repoPath. It uses hint when
 // non-empty (stripping a leading "<repo>-" prefix if already present), else
-// derives a short slug from sdk ("agy" for antigravity, "claude" for claude).
+// derives a short slug from sdk ("agy" for antigravity, "opencode" for
+// opencode, "claude" for claude).
 // taken reports names already in use or matching any repo's plain folder name;
 // "<repo>-planner" is always reserved so co-worker side helpers never collide
 // with the repo planner's.
@@ -41,6 +42,8 @@ func coworkerSlug(repo, hint, sdk string) string {
 	switch store.NormalizeSDK(sdk) {
 	case store.SDKAntigravity:
 		return "agy"
+	case store.SDKOpenCode:
+		return "opencode"
 	case store.SDKClaude:
 		return "claude"
 	default:

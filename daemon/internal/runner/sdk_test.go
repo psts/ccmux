@@ -132,6 +132,84 @@ func TestAgyRunsMarkTracksInPlaceUpgrade(t *testing.T) {
 	}
 }
 
+func TestBuildSpecOpenCode(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	cfg := Config{
+		Sidecar:       func() (string, string, error) { return "/bin/claude-serve.mjs", "/usr/bin/node", nil },
+		AgySidecar:    func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil },
+		OpenCode:      "/usr/local/bin/opencode",
+		AgyRunnerCode: "oc123",
+		Peers:         "/usr/local/bin/ccmux-peers",
+		Env:           func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
+		SessionEnv: func(store.RunnerSession) map[string]string {
+			return map[string]string{
+				"CCMUX_PANE_ID":           "p2",
+				"ANTHROPIC_BASE_URL":      "http://127.0.0.1:7901/llm/pane/p2",
+				"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-ccmux-proxy",
+			}
+		},
+	}
+	sess := store.RunnerSession{
+		ID: "s-oc", Cwd: t.TempDir(), SDK: store.SDKOpenCode, Model: "opencode/deepseek-v4.1-flash-free",
+		Effort: "high", PermissionMode: "acceptEdits", PaneID: "p2",
+	}
+	sp, err := cfg.BuildSpec(sess, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.SDK != store.SDKOpenCode || sp.Script != "/bin/agy-serve.mjs" {
+		t.Fatalf("spec sdk=%q script=%q", sp.SDK, sp.Script)
+	}
+	if !strings.Contains(sp.Runs, "opencode=/usr/local/bin/opencode") || !strings.Contains(sp.Runs, "code=oc123") {
+		t.Fatalf("unexpected Runs mark: %q", sp.Runs)
+	}
+	for _, want := range []string{
+		"--runtime", "opencode", "--opencode", "/usr/local/bin/opencode",
+		"--model", "opencode/deepseek-v4.1-flash-free", "--effort", "high",
+		"--permission-mode", "acceptEdits", "--peers-command", "/usr/local/bin/ccmux-peers",
+	} {
+		if !slices.Contains(sp.Args, want) {
+			t.Errorf("missing arg %q in %v", want, sp.Args)
+		}
+	}
+	for _, kv := range sp.Env {
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") {
+			t.Errorf("OpenCode spec must not carry Claude proxy env: %q", kv)
+		}
+	}
+	if !slices.Contains(sp.Env, "CCMUX_PANE_ID=p2") {
+		t.Errorf("missing CCMUX_PANE_ID in env: %v", sp.Env)
+	}
+
+	// Missing opencode binary returns a clear error.
+	cfg.OpenCode = ""
+	if _, err := cfg.BuildSpec(sess, paths); err == nil || !strings.Contains(err.Error(), "OpenCode") {
+		t.Fatalf("missing opencode binary error = %v", err)
+	}
+
+	// OpenCode untoldTTL matches Antigravity's 1-hour quiet wait.
+	if got := untoldTTL(&sess); got != agyQuiet {
+		t.Fatalf("untoldTTL(opencode) = %v, want %v", got, agyQuiet)
+	}
+}
+
+func TestOpenCodeRunsMarkTracksInPlaceUpgrade(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "opencode")
+	if err := os.WriteFile(bin, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m1 := OpenCodeRunsMark(bin, "/s/serve.mjs", "code1")
+	if err := os.WriteFile(bin, []byte("v2-longer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(bin, future, future)
+	m2 := OpenCodeRunsMark(bin, "/s/serve.mjs", "code1")
+	if m1 == m2 {
+		t.Fatalf("OpenCodeRunsMark did not change after in-place binary upgrade: %q", m1)
+	}
+}
+
 func TestRestartRotatesConversationOnSDKSwitch(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

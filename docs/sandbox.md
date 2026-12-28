@@ -15,7 +15,7 @@ shows what this host allows with the command that fixes what it lacks.
 - **Walls for runner sessions use `srtwrap` (tasks #373-#375, #378, #383);
   jobs still use a systemd drop-in file.** For walled runner sessions (task
   builders, thread helpers, and Standard/Strict repo sessions and co-workers,
-  both Claude and Antigravity), the supervisor writes a `0600` JSON spec
+  Claude, Antigravity, and OpenCode), the supervisor writes a `0600` JSON spec
   (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs the
   bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`, built
   on `@anthropic-ai/sandbox-runtime`). The legacy session-side systemd

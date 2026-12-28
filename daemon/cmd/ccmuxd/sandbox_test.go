@@ -1413,3 +1413,58 @@ func TestSessionSrtSSHOptIn(t *testing.T) {
 		t.Fatalf("nested agent must still check private keys: checkHidden=%v", spNested.CheckHiddenPaths)
 	}
 }
+
+func TestSessionSrtSpecOpenCode(t *testing.T) {
+	set, srtOK := on(), true
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+	root := t.TempDir()
+	repo, _ := gitRepo(t, root)
+	paths := runner.Paths{State: filepath.Join(root, "state"), Runtime: filepath.Join(root, "run")}
+	sess := store.RunnerSession{ID: "oc1", Kind: store.SessionCoworker, SDK: store.SDKOpenCode, Repo: repo, Cwd: repo}
+
+	spec, err := sb.sessionSrtSpec(sess, paths)
+	if err != nil || spec == nil {
+		t.Fatalf("opencode srt spec: %+v %v", spec, err)
+	}
+	ownDir := paths.OwnDir(sess.ID)
+	for _, want := range []string{
+		ownDir,
+		filepath.Join(ownDir, "xdg-data"),
+		filepath.Join(ownDir, "xdg-state"),
+		filepath.Join(ownDir, "xdg-cache"),
+	} {
+		if !slices.Contains(spec.AllowWrite, want) {
+			t.Errorf("opencode AllowWrite missing %s: %v", want, spec.AllowWrite)
+		}
+		fi, err := os.Stat(want)
+		if err != nil || !fi.IsDir() {
+			t.Errorf("opencode xdg dir not created at %s: %v", want, err)
+		}
+	}
+	if !slices.Contains(spec.DenyWrite, filepath.Join(sb.home, ".config", "opencode")) {
+		t.Errorf("opencode DenyWrite missing ~/.config/opencode: %v", spec.DenyWrite)
+	}
+	if slices.Contains(spec.AllowWrite, filepath.Join(sb.home, ".claude", "projects")) {
+		t.Errorf("opencode must not open ~/.claude/projects: %v", spec.AllowWrite)
+	}
+
+	env := sb.sessionSrtEnv(sess, paths)
+	if env[walls.EnvXDGDataHome] != filepath.Join(ownDir, "xdg-data") ||
+		env[walls.EnvXDGStateHome] != filepath.Join(ownDir, "xdg-state") ||
+		env[walls.EnvXDGCacheHome] != filepath.Join(ownDir, "xdg-cache") {
+		t.Fatalf("unexpected OpenCode XDG env: %+v", env)
+	}
+	if env[walls.EnvGoCache] == "" {
+		t.Errorf("OpenCode SrtEnv must preserve SrtCacheEnv entries: %+v", env)
+	}
+
+	// Non-OpenCode sessions keep shared cache XDG_CACHE_HOME and no XDG_DATA_HOME override.
+	claudeEnv := sb.sessionSrtEnv(store.RunnerSession{ID: "c1", SDK: store.SDKClaude}, paths)
+	if claudeEnv[walls.EnvXDGDataHome] != "" || claudeEnv[walls.EnvXDGCacheHome] != filepath.Join(sb.caches, "xdg-cache") {
+		t.Fatalf("unexpected Claude SrtEnv: %+v", claudeEnv)
+	}
+}

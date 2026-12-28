@@ -13,8 +13,12 @@ import { loadState } from "../claudeserve/runnerstate.mjs";
 import { MediaStore } from "../claudeserve/media.mjs";
 import { parseAgyArgs } from "./agyargs.mjs";
 import { ACPClient } from "./acpclient.mjs";
-import { ACPTranscript, parseModelsCLI } from "./acptranslate.mjs";
+import { ACPTranscript, parseModelsCLI, parseOpenCodeModelsCLI } from "./acptranslate.mjs";
 import { AgyAgent } from "./agyagent.mjs";
+
+function acpBin(o) {
+  return o.runtime === "opencode" ? (o.opencode || "opencode") : (o.agy || "agy");
+}
 
 const mediaFS = {
   mkdir: (dir) => mkdirSync(dir, { recursive: true, mode: 0o700 }),
@@ -61,7 +65,7 @@ async function cmdServe(o) {
   agent.recover();
   const server = createAgentServer(agent);
   const where = o.socket ? `socket ${o.socket}` : `chat on port ${o.port}`;
-  listen(server, o, () => agent.log(`⚙ ${o.agent || "session"} · antigravity · ${where}`));
+  listen(server, o, () => agent.log(`⚙ ${o.agent || "session"} · ${o.runtime || "antigravity"} · ${where}`));
   let ending = false;
   const end = () => {
     if (ending) return;
@@ -95,7 +99,7 @@ async function cmdExport(o) {
     }
   }
   const acp = new ACPClient({
-    bin: o.agy || "agy",
+    bin: acpBin(o),
     args: ["acp"],
     cwd: o.dir || process.cwd(),
     env: process.env,
@@ -119,7 +123,7 @@ async function cmdExport(o) {
 
 async function cmdSessions(o) {
   const acp = new ACPClient({
-    bin: o.agy || "agy",
+    bin: acpBin(o),
     args: ["acp"],
     cwd: o.dir || process.cwd(),
     env: process.env,
@@ -141,6 +145,11 @@ async function cmdSessions(o) {
 }
 
 function cmdModels(o) {
+  if (o.runtime === "opencode") {
+    const out = execFileSync(o.opencode || "opencode", ["models"], { encoding: "utf8", timeout: 15000 });
+    process.stdout.write(JSON.stringify(parseOpenCodeModelsCLI(out)) + "\n");
+    return;
+  }
   const out = execFileSync(o.agy || "agy", ["models"], { encoding: "utf8", timeout: 15000 });
   process.stdout.write(JSON.stringify(parseModelsCLI(out)) + "\n");
 }
