@@ -22,6 +22,4 @@
 12	manager	(*Manager).MigrateViewsToWindows	internal/manager/windows.go
 11	peers	(*Service).assignIDLocked	internal/peers/registry.go
 11	peers	(*Service).List	internal/peers/registry.go
-12	peers	(*Service).RegisterFrom	internal/peers/registry.go
-13	peers	(*Service).resolveTargetLocked	internal/peers/messages.go
 12	peers	(*Service).writePeer	internal/peers/conn.go
