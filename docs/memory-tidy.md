@@ -7,11 +7,16 @@ SDK's bare prompt and was never told how to save memory.
 
 - **A worktree shares its repo's memory** (Claude Code files it under the
   repo; tested 2026-11-24), so builders and helpers read and write the
-  repo's own `MEMORY.md`. The builder brief asks for lessons to be saved.
+  repo's own `MEMORY.md`. Non-Claude ACP sessions (Antigravity, OpenCode,
+  Codex) resolve linked git worktrees back to the main repo root via
+  `loadoutbridge.mjs` (`resolveMemoryRepoRoot`) and receive both `MEMORY.md`
+  and its folder path in their prompt so they can follow linked notes. The
+  builder brief asks for lessons to be saved.
 - **The nightly tidy-up** (`internal/memtidy`, `cmd/ccmuxd/memtidy.go`,
   from `-memory-tidy-hour`, 3 by default, on `-memory-tidy-model`, sonnet):
   per repo with new conversations since its bookmark (the session rows
-  give the folders, worktrees included), a headless `claude -p` with file
+  give the folders, worktrees included, across Claude `.jsonl` and all ACP
+  `.transcript.json` caches for Antigravity, OpenCode, and Codex), a headless `claude -p` with file
   tools only and none of the person's settings edits a copy of the memory
   in `~/.local/state/ccmux/memory-tidy/work/`. The daemon then refuses a
   copy with no index, an index past Claude Code's load limit (200 lines,

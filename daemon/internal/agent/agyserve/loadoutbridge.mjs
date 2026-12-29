@@ -1,6 +1,6 @@
 // Bridges ccmux's capability loadout, plugin MCP servers, skills/agents,
 // CLAUDE.md, and repo MEMORY.md into an Antigravity ACP session.
-import { join, basename, resolve } from "node:path";
+import { join, basename, dirname, resolve } from "node:path";
 import { PEERS_SERVER, BUS_OWNER, expand } from "../claudeserve/mcp.mjs";
 
 const defaultRef = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}/g;
@@ -27,6 +27,43 @@ function readIfPresent(fs, path) {
 // (every non-alphanumeric character replaced with "-").
 export function claudeProjectSlug(cwd) {
   return resolve(cwd || "/").replace(/[^A-Za-z0-9]/g, "-");
+}
+
+function readGitFileIfPresent(fs, path) {
+  try {
+    return fs.readFile(path, "utf8");
+  } catch (err) {
+    if (err && (err.code === "ENOENT" || err.code === "EISDIR" || err.code === "ENOTDIR" || err.code === "EACCES" || err.code === "EPERM")) return "";
+    throw err;
+  }
+}
+
+// resolveMemoryRepoRoot returns the main repository root when cwd is a linked
+// git worktree (whose .git is a file pointing into <repo>/.git/worktrees/<name>),
+// or "" when cwd is a regular repo or not a worktree. Works even when the main
+// repo's .git/commondir is unreadable inside a sandbox.
+export function resolveMemoryRepoRoot(cwd, fs) {
+  if (!cwd || !fs || typeof fs.readFile !== "function") return "";
+  const dotGit = readGitFileIfPresent(fs, join(cwd, ".git"));
+  const m = /^gitdir:\s*(.+)$/m.exec(dotGit);
+  if (!m) return "";
+  const gitDir = resolve(cwd, m[1].trim());
+  const commonRaw = readGitFileIfPresent(fs, join(gitDir, "commondir")).trim();
+  if (commonRaw) {
+    const common = resolve(gitDir, commonRaw);
+    if (basename(common) === ".git") return dirname(common);
+  }
+  const wt = /^(.+)[/\\]\.git[/\\]worktrees[/\\][^/\\]+[/\\]?$/.exec(gitDir);
+  return wt ? resolve(wt[1]) : "";
+}
+
+function memoryDirFor(home, cwd, fs) {
+  const repoRoot = resolveMemoryRepoRoot(cwd, fs);
+  if (repoRoot && resolve(repoRoot) !== resolve(cwd)) {
+    const shared = join(home, ".claude", "projects", claudeProjectSlug(repoRoot), "memory");
+    if (readIfPresent(fs, join(shared, "MEMORY.md")).trim()) return shared;
+  }
+  return join(home, ".claude", "projects", claudeProjectSlug(cwd), "memory");
 }
 
 // toAcpServer converts a neutral or plugin .mcp.json entry into ACP's
@@ -288,10 +325,10 @@ export function buildSystemPromptAppend({ brief = "", cwd, home, fs, busContext 
     if (localClaude) addSection("Local Project Instructions (.claude/CLAUDE.local.md)", localClaude);
   }
   if (home && cwd) {
-    const slug = claudeProjectSlug(cwd);
-    const memPath = join(home, ".claude", "projects", slug, "memory", "MEMORY.md");
+    const memDir = memoryDirFor(home, cwd, fs);
+    const memPath = join(memDir, "MEMORY.md");
     const mem = readIfPresent(fs, memPath).trim();
-    if (mem) addSection("Project Memory (MEMORY.md)", mem);
+    if (mem) addSection(`Project Memory (${memPath})`, `Memory folder: ${memDir}\n\n${mem}`);
   }
   if (brief && brief.trim()) parts.push(brief.trim());
   if (busContext && busContext.trim()) parts.push(`${BUS_CONTEXT_TITLE}\n\n${busContext.trim()}`);

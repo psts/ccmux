@@ -35,15 +35,27 @@ type agyPart struct {
 	} `json:"state"`
 }
 
+// isAcpSDK reports whether sdk runs through agyserve and writes a
+// .transcript.json cache (Antigravity, OpenCode, or Codex).
+func isAcpSDK(sdk string) bool {
+	switch store.NormalizeSDK(sdk) {
+	case store.SDKAntigravity, store.SDKOpenCode, store.SDKCodex:
+		return true
+	default:
+		return false
+	}
+}
+
 // agyTranscriptPaths returns the candidate transcript cache paths for one
 // session row (its active conversation, its walled state file, and any
-// Antigravity conversations it left behind on clean start or SDK switch).
+// ACP conversations — Antigravity, OpenCode, Codex — it left behind on clean
+// start or SDK switch).
 func agyTranscriptPaths(sessionsDir string, r store.RunnerSession) []string {
 	if sessionsDir == "" {
 		return nil
 	}
 	var out []string
-	if r.SDKName() == store.SDKAntigravity {
+	if isAcpSDK(r.SDKName()) {
 		if conv := r.ConversationID(); conv != "" {
 			out = append(out, filepath.Join(sessionsDir, conv+".state.json.transcript.json"))
 		}
@@ -52,7 +64,7 @@ func agyTranscriptPaths(sessionsDir string, r store.RunnerSession) []string {
 		}
 	}
 	for _, left := range r.Left {
-		if left.ID != "" && store.NormalizeSDK(left.SDK) == store.SDKAntigravity {
+		if left.ID != "" && isAcpSDK(left.SDK) {
 			out = append(out, filepath.Join(sessionsDir, left.ID+".state.json.transcript.json"))
 		}
 	}

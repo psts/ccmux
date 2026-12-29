@@ -118,6 +118,9 @@ func TestOnceTidiesOpenWalledAndLeftAntigravitySessions(t *testing.T) {
 	mkCache(filepath.Join(sessDir, "conv-open.state.json.transcript.json"), "lesson from open agy lead")
 	mkCache(filepath.Join(sessDir, "builder-1.own", "state.json.transcript.json"), "lesson from walled agy builder")
 	mkCache(filepath.Join(sessDir, "conv-left.state.json.transcript.json"), "lesson from rotated agy conv")
+	mkCache(filepath.Join(sessDir, "conv-oc.state.json.transcript.json"), "lesson from opencode coworker")
+	mkCache(filepath.Join(sessDir, "conv-codex.state.json.transcript.json"), "lesson from codex coworker")
+	mkCache(filepath.Join(sessDir, "conv-left-codex.state.json.transcript.json"), "lesson from rotated codex conv")
 
 	var seenFiles []string
 	var seenBody string
@@ -127,7 +130,12 @@ func TestOnceTidiesOpenWalledAndLeftAntigravitySessions(t *testing.T) {
 			return []store.RunnerSession{
 				{ID: "lead-1", Kind: store.SessionLead, Cwd: repoPath, SDK: store.SDKAntigravity, Conversation: "conv-open"},
 				{ID: "builder-1", Role: store.RoleBuilder, Repo: repoPath, Cwd: filepath.Join(root, "wt"), Worktree: filepath.Join(root, "wt"), SDK: store.SDKAntigravity, Conversation: "conv-b1"},
-				{ID: "switched-1", Kind: store.SessionLead, Cwd: repoPath, SDK: store.SDKClaude, Conversation: "conv-claude", Left: []store.LeftConversation{{ID: "conv-left", SDK: store.SDKAntigravity}}},
+				{ID: "oc-1", Kind: store.SessionCoworker, Cwd: repoPath, SDK: store.SDKOpenCode, Conversation: "conv-oc"},
+				{ID: "cx-1", Kind: store.SessionCoworker, Cwd: repoPath, SDK: store.SDKCodex, Conversation: "conv-codex"},
+				{ID: "switched-1", Kind: store.SessionLead, Cwd: repoPath, SDK: store.SDKClaude, Conversation: "conv-claude", Left: []store.LeftConversation{
+					{ID: "conv-left", SDK: store.SDKAntigravity},
+					{ID: "conv-left-codex", SDK: store.SDKCodex},
+				}},
 			}, nil
 		},
 		Projects: projects, SessionsDir: sessDir, StateDir: filepath.Join(root, "state"), Hour: 0,
@@ -145,10 +153,17 @@ func TestOnceTidiesOpenWalledAndLeftAntigravitySessions(t *testing.T) {
 		now: func() time.Time { return now },
 	}
 	tid.Once(context.Background())
-	if len(seenFiles) != 3 {
-		t.Fatalf("expected 3 Antigravity conversation digests, got %d: %v", len(seenFiles), seenFiles)
+	if len(seenFiles) != 6 {
+		t.Fatalf("expected 6 ACP conversation digests, got %d: %v", len(seenFiles), seenFiles)
 	}
-	for _, want := range []string{"lesson from open agy lead", "lesson from walled agy builder", "lesson from rotated agy conv"} {
+	for _, want := range []string{
+		"lesson from open agy lead",
+		"lesson from walled agy builder",
+		"lesson from rotated agy conv",
+		"lesson from opencode coworker",
+		"lesson from codex coworker",
+		"lesson from rotated codex conv",
+	} {
 		if !strings.Contains(seenBody, want) {
 			t.Errorf("digests missing %q:\n%s", want, seenBody)
 		}

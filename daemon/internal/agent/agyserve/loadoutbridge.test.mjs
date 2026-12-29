@@ -14,6 +14,7 @@ import {
   BUS_CONTEXT_TITLE,
   fetchBusContext,
   claudeProjectSlug,
+  resolveMemoryRepoRoot,
   commandToSkill,
 } from "./loadoutbridge.mjs";
 
@@ -98,12 +99,51 @@ test("buildSystemPromptAppend includes CLAUDE.md, MEMORY.md, and brief without d
     assert.match(text, /Repo rules/);
     assert.match(text, /Remember X/);
     assert.match(text, /Thread brief/);
+    assert.ok(text.includes(`Memory folder: ${memDir}`), "names the memory folder so linked topic files can be opened");
+    assert.ok(text.includes(`Project Memory (${join(memDir, "MEMORY.md")})`));
 
     // If AGENTS.md matches CLAUDE.md, do not duplicate it.
     writeFileSync(join(repo, "AGENTS.md"), "Repo rules");
     const dedup = buildSystemPromptAppend({ brief: "", cwd: repo, home, fs: realFS });
     assert.ok(!dedup.includes("Repo rules"));
     assert.match(dedup, /Remember X/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("buildSystemPromptAppend resolves linked git worktrees to the main repo's shared MEMORY.md", () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-wt-mem-test-"));
+  try {
+    const home = join(dir, "home");
+    const repo = join(dir, "repo");
+    const wt = join(dir, "wt-task-1");
+    const wtGitDir = join(repo, ".git", "worktrees", "task-1");
+    const memDir = join(home, ".claude", "projects", claudeProjectSlug(repo), "memory");
+    mkdirSync(wtGitDir, { recursive: true });
+    mkdirSync(wt, { recursive: true });
+    mkdirSync(memDir, { recursive: true });
+    writeFileSync(join(wt, ".git"), `gitdir: ${wtGitDir}\n`);
+    writeFileSync(join(wtGitDir, "commondir"), "../..\n");
+    writeFileSync(join(memDir, "MEMORY.md"), "- [lesson](lesson.md) — shared repo memory");
+
+    assert.equal(resolveMemoryRepoRoot(wt, realFS), repo);
+    assert.equal(resolveMemoryRepoRoot(repo, realFS), "", "regular repo .git directory returns empty");
+
+    const text = buildSystemPromptAppend({ brief: "", cwd: wt, home, fs: realFS });
+    assert.ok(text.includes("shared repo memory"), "worktree loads main repo MEMORY.md");
+    assert.ok(text.includes(`Memory folder: ${memDir}`), "points worktree to main repo memory folder");
+
+    // Also works when commondir is absent or permission-denied (e.g. inside a walled sandbox).
+    rmSync(join(wtGitDir, "commondir"));
+    assert.equal(resolveMemoryRepoRoot(wt, realFS), repo);
+    const walledFS = {
+      readFile: (p, enc) => {
+        if (p.endsWith("commondir")) { const e = new Error("denied"); e.code = "EACCES"; throw e; }
+        return realFS.readFile(p, enc);
+      },
+    };
+    assert.equal(resolveMemoryRepoRoot(wt, walledFS), repo);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
