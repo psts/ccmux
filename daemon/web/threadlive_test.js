@@ -54,6 +54,15 @@ test("the efforts offered are the ones the session's model takes, the picked one
   // OpenCode defaults to Default/Low/High/Max when the model does not advertise efforts, and uses advertised efforts when present.
   assert.deepEqual(L.effortOptions({ runtime: "opencode", model: "opencode/deepseek-v4.1-flash-free", models: [] }, "").map((e) => e.value), ["", "low", "high", "max"]);
   assert.deepEqual(L.effortOptions({ runtime: "opencode", model: "openai/gpt-5", models: [{ value: "openai/gpt-5", model: "openai/gpt-5", efforts: ["low", "medium", "high"] }] }, "").map((e) => e.value), ["", "low", "medium", "high"]);
+  // Codex reads supported efforts (including ultra) from info.models.
+  const codexOpts = L.effortOptions({
+    runtime: "codex",
+    model: "gpt-6-astra",
+    models: [{ value: "gpt-6-astra", model: "gpt-6-astra", efforts: ["low", "medium", "high", "xhigh", "ultra"] }],
+  }, "");
+  assert.deepEqual(codexOpts.map((e) => [e.value, e.label]), [
+    ["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["ultra", "Ultra"],
+  ]);
 });
 
 test("the page's efforts are the runner's and the daemon's (sessionself.mjs, api/sessioneffort.go)", () => {

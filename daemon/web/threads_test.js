@@ -4819,3 +4819,110 @@ test("ccmux-accounts-changed updates #account-box live, guards stale model fetch
   await p.settle();
   assert.equal(p.$("account-box").classList.contains("hidden"), true, "hides again after last custom account removed");
 });
+
+const codexModels = [
+  { value: "gpt-6-astra", name: "gpt-6-astra", model: "gpt-6-astra", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+  { value: "gpt-6-sol", name: "gpt-6-sol", model: "gpt-6-sol", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+  { value: "gpt-5.5", name: "gpt-5.5", model: "gpt-5.5", efforts: ["low", "medium", "high"] },
+];
+
+const fourSDKCatalog = [
+  ...threeSDKCatalog,
+  { id: "codex", name: "Codex", available: true, version: "0.42.0", models: codexModels },
+];
+
+test("+ Co-worker modal supports Codex, suggests name 'codex', hides account, and submits sdk/model", async () => {
+  const p = await boot({
+    sessions: [lead],
+    search: "?ws=ws1&tab=dashboard",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: fourSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: customAccounts })],
+    ],
+  });
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  const sheet = p.$("cw-sheet");
+  const sdkSel = sheet.querySelector("#cw-sdk");
+  const nameIn = sheet.querySelector("#cw-name");
+  const acctField = sheet.querySelector("#cw-account-field");
+  const modelFilter = sheet.querySelector("#cw-model-filter");
+  const modelSel = sheet.querySelector("#cw-model");
+
+  assert.deepEqual(sdkSel.querySelectorAll("option").map((o) => o.value), ["claude", "antigravity", "opencode", "codex"]);
+
+  sdkSel.value = "codex";
+  sdkSel.onchange();
+  assert.equal(nameIn.value, "codex");
+  assert.equal(acctField.classList.contains("hidden"), true, "Claude account picker hidden on Codex");
+  assert.equal(modelFilter.classList.contains("hidden"), true, "<=12 Codex models hides filter");
+  assert.equal(modelSel.value, "gpt-6-astra");
+
+  modelSel.value = "gpt-6-sol";
+  sheet.querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+
+  const post = p.posts().find((c) => c.url === "/v1/sessions");
+  assert.ok(post);
+  assert.deepEqual(post.body, {
+    workspaceId: "ws1",
+    cwd: "/p/app",
+    kind: "coworker",
+    name: "codex",
+    title: "codex",
+    sdk: "codex",
+    model: "gpt-6-sol",
+  });
+});
+
+test("Codex session header shows Codex version, hides advisor/account, switches ultra effort, and live-hotswaps models", async () => {
+  const cx = { ...lead, id: "cx1", kind: "coworker", title: "codex", sdk: "codex", model: "gpt-6-astra", createdAt: 2 };
+  const p = await boot({
+    sessions: [lead, cx],
+    search: "?s=cx1",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: fourSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: customAccounts })],
+      [/^POST \/v1\/sessions\/cx1\/effort$/, () => ({ ok: true, applies: "now" })],
+      [/^POST \/v1\/sessions\/cx1\/model$/, () => ({ ok: true, applies: "now" })],
+    ],
+  });
+  await p.frame(snapshot({
+    info: {
+      runtime: "codex",
+      codexVersion: "0.42.0",
+      model: "gpt-6-astra",
+      models: codexModels,
+      permissionMode: "default",
+    },
+    messages: [
+      { info: { id: "u1", role: "user" }, parts: [{ id: "u1.0", messageID: "u1", type: "text", text: "hi" }] },
+      { info: { id: "a1", role: "assistant" }, parts: [{ id: "a1.0", messageID: "a1", type: "text", text: "hello from codex" }] },
+    ],
+  }));
+
+  assert.equal(p.$("side-version").textContent, "Codex 0.42.0");
+  assert.equal(p.$("advisor-box").classList.contains("hidden"), true, "Claude advisor hidden on Codex");
+  assert.equal(p.$("account-box").classList.contains("hidden"), true, "Claude account hidden on Codex");
+  assert.equal(p.$("sdk").value, "codex");
+  assert.deepEqual(p.$("effort").querySelectorAll("option").map((o) => o.value), ["", "low", "medium", "high", "xhigh", "ultra"]);
+  assert.match(p.$("blocks").querySelector(".who").textContent, /^Codex · app/);
+  assert.match(p.$("hint").textContent, /if Codex is busy/);
+
+  // Switch effort to ultra -> posts to /effort and updates closed pill label.
+  p.$("effort").value = "ultra";
+  p.$("effort").onchange({ target: { value: "ultra" } });
+  await p.settle();
+  const effPost = p.posts().find((c) => c.url === "/v1/sessions/cx1/effort");
+  assert.deepEqual(effPost.body, { effort: "ultra" });
+  assert.equal(p.$("effort-shown").textContent, "Ultra");
+
+  // Live model hotswap (applies: "now") updates model without showing the restart bar.
+  p.$("model").value = "gpt-6-sol";
+  p.$("model").onchange({ target: { value: "gpt-6-sol" } });
+  await p.settle();
+  const modPost = p.posts().find((c) => c.url === "/v1/sessions/cx1/model");
+  assert.deepEqual(modPost.body, { model: "gpt-6-sol" });
+  assert.equal(p.$("model-bar").classList.contains("hidden"), true, "live hotswap skips restart bar");
+  assert.equal(p.$("model-shown").textContent, "gpt-6-sol");
+});

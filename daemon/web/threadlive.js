@@ -146,7 +146,7 @@
       drawEffort(sess, live, slot, info); // before drawMode, whose pill sync shows its label
       drawMode(live, slot, info.permissionMode || "");
       drawTasks(live ? info.tasks || [] : [], live ? queuedLine(info.queuedBehind, d.clock) : "");
-      const warn = sess && info.runtime !== "opencode" ? limitLine(info.limit, d.clock) : "";
+      const warn = sess && info.runtime !== "opencode" && info.runtime !== "codex" ? limitLine(info.limit, d.clock) : "";
       show("limit-bar", !!warn);
       $("limit-bar").textContent = warn;
     }

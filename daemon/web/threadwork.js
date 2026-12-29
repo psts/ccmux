@@ -56,14 +56,14 @@
   const firstLine = (s) => String(s || "").split("\n")[0];
   const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-  // The tools of each family: Claude Code's, Antigravity's, and OpenCode's
-  // (agyserve names a call by the name the ACP runtime gives it).
+  // The tools of each family: Claude Code's, Antigravity's, OpenCode's, and
+  // Codex's (agyserve names a call by the name the ACP runtime gives it).
   const families = new Map();
   for (const [fam, tools] of Object.entries({
-    edit: ["Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "edit", "write"],
-    read: ["Read", "read_file", "view_file", "read"],
-    run: ["Bash", "run_command", "shell", "bash"],
-    search: ["Grep", "Glob", "ToolSearch", "WebSearch", "WebFetch", "search", "fetch", "grep_search", "find_by_name", "search_web", "glob", "grep", "list", "webfetch", "websearch"],
+    edit: ["Edit", "Write", "MultiEdit", "NotebookEdit", "edit_file", "write_file", "create_file", "write_to_file", "replace_file_content", "multi_replace_file_content", "edit", "write", "apply_patch"],
+    read: ["Read", "read_file", "view_file", "read", "view_image"],
+    run: ["Bash", "run_command", "shell", "bash", "exec_command", "shell_command", "local_shell"],
+    search: ["Grep", "Glob", "ToolSearch", "WebSearch", "WebFetch", "search", "fetch", "grep_search", "find_by_name", "search_web", "glob", "grep", "list", "webfetch", "websearch", "web_search", "find_files"],
     agent: ["Agent", "Task", "invoke_subagent", "task"],
     ask: ["AskUserQuestion", "ask_question"],
   })) for (const t of tools) families.set(t, fam);
@@ -77,7 +77,9 @@
 
   // whatKeys are the inputs that say what a call without a file did, in the
   // order a step line prefers them: a command, a search, a sub-agent's task.
-  const whatKeys = ["command", "CommandLine", "pattern", "url", "query", "Query", "description", "Role", "Description", "Prompt"];
+  const whatKeys = ["command", "cmd", "CommandLine", "pattern", "url", "query", "Query", "description", "Role", "Description", "Prompt"];
+
+  const whatText = (v) => (Array.isArray(v) ? v.join(" ") : v);
 
   // outcome is what a command's output says of its tests, when it says so
   // in the usual words; "" otherwise. A hint for the eye, not a verdict.
@@ -97,7 +99,7 @@
     const path = pathOf(input);
     const key = whatKeys.find((k) => input[k]);
     const what = fam !== "search" && path ? rel(path, repo)
-      : firstLine(key ? input[key] : (path ? rel(path, repo) : st.title || ""));
+      : firstLine(key ? whatText(input[key]) : (path ? rel(path, repo) : st.title || ""));
     let note = "";
     if (st.status === "error") note = "failed";
     else if (st.diff) note = [st.diff.added ? "+" + st.diff.added : "", st.diff.removed ? "−" + st.diff.removed : ""].filter(Boolean).join(" ");

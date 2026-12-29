@@ -76,20 +76,24 @@ test("defaultCoworkerForm picks agy when antigravity is available and unused", (
   assert.equal(withAgy.name, "");
 });
 
-test("defaultCoworkerForm includes OpenCode and suggestedCoworkerName suggests opencode when unused", () => {
+test("defaultCoworkerForm includes OpenCode and Codex and suggestedCoworkerName suggests codex when unused", () => {
   const catalog = [
     { id: "claude", name: "Claude", available: true },
     { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }] },
     { id: "opencode", name: "OpenCode", available: true, models: [{ value: "opencode/deepseek-v4.1-flash-free", name: "opencode/deepseek-v4.1-flash-free", model: "opencode/deepseek-v4.1-flash-free" }] },
+    { id: "codex", name: "Codex", available: true, models: [{ value: "gpt-6-astra", name: "gpt-6-astra", model: "gpt-6-astra" }] },
   ];
   const form = D.defaultCoworkerForm([], catalog);
-  assert.deepEqual(form.sdks.map((s) => s.value), ["claude", "antigravity", "opencode"]);
+  assert.deepEqual(form.sdks.map((s) => s.value), ["claude", "antigravity", "opencode", "codex"]);
   assert.equal(form.sdk, "antigravity");
   assert.equal(form.name, "agy");
 
   assert.equal(D.suggestedCoworkerName("opencode", []), "opencode");
   assert.equal(D.suggestedCoworkerName("opencode", [{ id: "oc1", kind: "coworker", sdk: "opencode", state: "running" }]), "");
   assert.equal(D.suggestedCoworkerName("opencode", [{ id: "oc0", kind: "coworker", sdk: "opencode", state: "done" }]), "opencode");
+  assert.equal(D.suggestedCoworkerName("codex", []), "codex");
+  assert.equal(D.suggestedCoworkerName("codex", [{ id: "cx1", kind: "coworker", sdk: "codex", state: "running" }]), "");
+  assert.equal(D.suggestedCoworkerName("codex", [{ id: "cx0", kind: "coworker", sdk: "codex", state: "done" }]), "codex");
   assert.equal(D.suggestedCoworkerName("claude", []), "");
   assert.equal(D.suggestedCoworkerName("claude", [], "openrouter"), "openrouter");
   assert.equal(D.suggestedCoworkerName("claude", [], "z.ai"), "z.ai");

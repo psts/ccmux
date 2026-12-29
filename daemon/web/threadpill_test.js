@@ -13,6 +13,8 @@ test("the closed picker shows a choice's short name, the open list keeps the ful
   assert.equal(P.shortLabel(""), "");
   assert.equal(P.shortLabel(undefined), "");
   assert.equal(P.shortLabel("Default (Medium)", "effort"), "Medium", "closed, Effort's Default reads as the level it runs at; the open list says Default");
+  assert.equal(P.shortLabel("Default (Ultra)", "effort"), "Ultra");
+  assert.equal(P.shortLabel("Ultra", "effort"), "Ultra");
   assert.equal(P.shortLabel("Default", "effort"), "Default", "a level not known yet stays Default");
   assert.equal(P.shortLabel("Default (recommended)", "model"), "Default (recommended)", "only the Effort picker drops it");
   assert.equal(P.shortLabel("z.ai (openai, manual)", "account"), "z.ai", "account picker drops kind/manual tags when closed");

@@ -321,18 +321,21 @@ test("repoTabs orders Dashboard, lead (or Claude draft), coworkers, live builder
   ]);
 });
 
-test("3-SDK support: normalizeSDK, harnessTag, tabLabel, sdkView, modelView, and defaultModelForSDK for OpenCode", () => {
-  assert.deepEqual(m.SDKS.map((s) => s.value), ["claude", "antigravity", "opencode"]);
+test("4-SDK support: normalizeSDK, harnessTag, tabLabel, sdkView, modelView, and defaultModelForSDK for OpenCode and Codex", () => {
+  assert.deepEqual(m.SDKS.map((s) => s.value), ["claude", "antigravity", "opencode", "codex"]);
   assert.equal(m.normalizeSDK("opencode"), "opencode");
+  assert.equal(m.normalizeSDK("codex"), "codex");
   assert.equal(m.normalizeSDK("antigravity"), "antigravity");
   assert.equal(m.normalizeSDK("unknown"), "claude");
   assert.equal(m.normalizeSDK(""), "claude");
   assert.equal(m.harnessTag("claude"), "claude");
   assert.equal(m.harnessTag("antigravity"), "agy");
   assert.equal(m.harnessTag("opencode"), "opencode");
+  assert.equal(m.harnessTag("codex"), "codex");
 
   const ws = { id: "r1", name: "app" };
   assert.equal(m.tabLabel({ kind: "coworker", sdk: "opencode" }, ws), "opencode");
+  assert.equal(m.tabLabel({ kind: "coworker", sdk: "codex" }, ws), "codex");
   assert.equal(m.tabLabel({ kind: "coworker", sdk: "antigravity" }, ws), "agy");
   assert.equal(m.tabLabel({ kind: "coworker", sdk: "claude" }, ws), "Claude");
 
@@ -388,6 +391,38 @@ test("3-SDK support: normalizeSDK, harnessTag, tabLabel, sdkView, modelView, and
   const fallback = m.modelView({ sdk: "opencode", model: "" }, null, []);
   assert.equal(fallback.wanted, "opencode/deepseek-v4.1-flash-free");
   assert.equal(fallback.options.length, 1);
+
+  // Codex catalog, default selection, sdkView, modelView, and fallback.
+  const codexModels = [
+    { value: "gpt-6-sol", name: "gpt-6-sol", model: "gpt-6-sol", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+    { value: "gpt-6-astra", name: "gpt-6-astra", model: "gpt-6-astra", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+    { value: "gpt-5.5", name: "gpt-5.5", model: "gpt-5.5", efforts: ["low", "medium", "high"] },
+  ];
+  const fourCatalog = [
+    ...catalog,
+    { id: "codex", name: "Codex", available: true, models: codexModels },
+  ];
+  assert.equal(m.defaultModelForSDK("codex", fourCatalog), "gpt-6-astra");
+  assert.equal(m.defaultModelForSDK("codex", [{ id: "codex", available: true, models: [codexModels[0], codexModels[2]] }]), "gpt-6-sol");
+  assert.equal(m.defaultModelForSDK("codex", []), "gpt-6-astra");
+
+  const cxSv = m.sdkView({ sdk: "codex" }, { runtime: "codex", model: "gpt-6-astra" }, fourCatalog);
+  assert.equal(cxSv.wanted, "codex");
+  assert.equal(cxSv.wantedName, "Codex");
+  assert.equal(cxSv.running, "codex");
+  assert.equal(cxSv.runningName, "Codex");
+  assert.equal(cxSv.pending, false);
+  assert.deepEqual(cxSv.options.map((o) => o.value), ["claude", "antigravity", "opencode", "codex"]);
+
+  const cxMv = m.modelView({ sdk: "codex", model: "" }, null, fourCatalog);
+  assert.equal(cxMv.wanted, "gpt-6-astra");
+  assert.equal(cxMv.options.find((o) => o.value === "gpt-6-astra").label, "gpt-6-astra (default)");
+
+  // Switching from Claude to Codex never falls back to Claude or Antigravity model lists.
+  const cxSwitch = m.modelView({ sdk: "codex", model: "" }, { model: "claude-opus-5-5", models: [{ value: "opus", name: "Opus", model: "claude-opus-5-5" }] }, []);
+  assert.equal(cxSwitch.wanted, "gpt-6-astra");
+  assert.ok(cxSwitch.options.some((o) => o.value === "gpt-5.5"));
+  assert.ok(!cxSwitch.options.some((o) => o.value === "opus" || o.value === "gemini-4-neon"));
 });
 
 test("filterModelGroups filters case-insensitively and groups by provider with opencode first", () => {

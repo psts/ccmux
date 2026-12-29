@@ -104,7 +104,7 @@
     return session.title || "New thread";
   }
 
-  const COWORKER_TAB_FALLBACK = { antigravity: "agy", opencode: "opencode", claude: "Claude" };
+  const COWORKER_TAB_FALLBACK = { antigravity: "agy", opencode: "opencode", codex: "codex", claude: "Claude" };
 
   // tabLabel is what a session's tab in the top repo tab strip shows.
   function tabLabel(session, ws) {
@@ -121,7 +121,7 @@
     return session.title || "Thread";
   }
 
-  const HARNESS_TAGS = { claude: "claude", antigravity: "agy", opencode: "opencode" };
+  const HARNESS_TAGS = { claude: "claude", antigravity: "agy", opencode: "opencode", codex: "codex" };
   const harnessTag = (sdk) => HARNESS_TAGS[normalizeSDK(sdk)] || "claude";
 
   function repoEntries(r) {
@@ -343,9 +343,11 @@
     { value: "claude", label: "Claude" },
     { value: "antigravity", label: "Antigravity" },
     { value: "opencode", label: "OpenCode" },
+    { value: "codex", label: "Codex" },
   ];
 
   const OPENCODE_DEFAULT_MODEL = "opencode/deepseek-v4.1-flash-free";
+  const CODEX_DEFAULT_MODEL = "gpt-6-astra";
   const MODEL_FILTER_THRESHOLD = 12;
   const CLAUDE_ACCOUNT_KINDS = new Set(["anthropic", "openai", "claude"]);
 
@@ -396,6 +398,24 @@
     { value: OPENCODE_DEFAULT_MODEL, name: "opencode/DeepSeek V4.1 Flash Free", model: OPENCODE_DEFAULT_MODEL },
   ];
 
+  // Fallback Codex models before /v1/sdks or live runner info arrives.
+  const codexFallbackModels = [
+    { value: "gpt-6-astra", name: "gpt-6-astra", model: "gpt-6-astra", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+    { value: "gpt-6-sol", name: "gpt-6-sol", model: "gpt-6-sol", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+    { value: "gpt-6-luna", name: "gpt-6-luna", model: "gpt-6-luna", efforts: ["low", "medium", "high", "xhigh", "ultra"] },
+    { value: "gpt-5.6-sol", name: "gpt-5.6-sol", model: "gpt-5.6-sol", efforts: ["low", "medium", "high", "xhigh"] },
+    { value: "gpt-5.6-terra", name: "gpt-5.6-terra", model: "gpt-5.6-terra", efforts: ["low", "medium", "high", "xhigh"] },
+    { value: "gpt-5.6-luna", name: "gpt-5.6-luna", model: "gpt-5.6-luna", efforts: ["low", "medium", "high", "xhigh"] },
+    { value: "gpt-5.5", name: "gpt-5.5", model: "gpt-5.5", efforts: ["low", "medium", "high"] },
+  ];
+
+  const fallbackModelsBySDK = {
+    claude: fallbackModels,
+    antigravity: antigravityFallbackModels,
+    opencode: opencodeFallbackModels,
+    codex: codexFallbackModels,
+  };
+
   const normalizeSDK = (v) => (SDKS.some((s) => s.value === v) ? v : "claude");
   const sdkLabel = (v) => (SDKS.find((s) => s.value === normalizeSDK(v)) || SDKS[0]).label;
 
@@ -404,6 +424,11 @@
     return list.find((m) => m.value === OPENCODE_DEFAULT_MODEL)
       || list.find((m) => String(m.value || "").startsWith("opencode/"))
       || list[0];
+  }
+
+  function pickCodexDefault(list) {
+    if (!Array.isArray(list) || !list.length) return null;
+    return list.find((m) => m.value === CODEX_DEFAULT_MODEL) || list[0];
   }
 
   // sdkView is the header's SDK picker: available SDK options, what the row
@@ -435,9 +460,10 @@
     const norm = normalizeSDK(sdk);
     if (norm === "claude") return fallbackModels[0].value;
     const entry = Array.isArray(sdks) ? sdks.find((s) => s.id === norm) : null;
-    const fallback = norm === "opencode" ? opencodeFallbackModels : antigravityFallbackModels;
+    const fallback = fallbackModelsBySDK[norm] || antigravityFallbackModels;
     const list = entry && Array.isArray(entry.models) && entry.models.length ? entry.models : fallback;
     if (norm === "opencode") return (pickOpenCodeDefault(list) || opencodeFallbackModels[0]).value;
+    if (norm === "codex") return (pickCodexDefault(list) || codexFallbackModels[0]).value;
     return list[0].value;
   }
 
@@ -447,7 +473,7 @@
     if (fromInfo) return fromInfo;
     const cat = Array.isArray(sdks) ? sdks.find((s) => s.id === targetSDK) : null;
     if (cat && Array.isArray(cat.models) && cat.models.length) return cat.models;
-    return targetSDK === "opencode" ? opencodeFallbackModels : antigravityFallbackModels;
+    return fallbackModelsBySDK[targetSDK] || antigravityFallbackModels;
   }
 
   // modelView is the header's model picker: the options, the one the row
@@ -489,6 +515,7 @@
       if (opus) return opus;
     }
     if (targetSDK === "opencode") return pickOpenCodeDefault(offered) || offered[0];
+    if (targetSDK === "codex") return pickCodexDefault(offered) || offered[0];
     return offered.find((m) => m.value === "default") || offered[0];
   }
 

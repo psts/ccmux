@@ -632,6 +632,9 @@
     } else if (info.runtime === "opencode") {
       const ver = info.opencodeVersion || S.stream.sdk;
       $("side-version").textContent = ver ? `OpenCode ${ver}` : "OpenCode";
+    } else if (info.runtime === "codex") {
+      const ver = info.codexVersion || S.stream.sdk;
+      $("side-version").textContent = ver ? `Codex ${ver}` : "Codex";
     } else {
       $("side-version").textContent = info.claudeCode || S.stream.sdk ? `Claude Code ${info.claudeCode || "?"} · SDK ${S.stream.sdk || "?"}` : "";
     }

@@ -68,6 +68,33 @@ fresh); its typed `/clear` is refused with that.
   SDK switching) only; task builders and planners stay on Claude or
   Antigravity for now (`taskq/edit.go`, `api/tasks_pane.go`).
 
+## Codex co-workers (Linux)
+
+- **ACP over `codex-acp`** (tasks #393–#394): Codex runs as a fourth session
+  SDK (`store.SDKCodex = "codex"`) via the shared `agyserve` sidecar
+  (`--runtime codex --codex-acp <bin>`, backed by
+  `@agentclientprotocol/codex-acp`). When `codex-acp` is found on `PATH` (or
+  configured via `-codex-acp`), `GET /v1/sdks` advertises
+  `{id: "codex", name: "Codex", available: true, version, models}` and the web
+  UI's `+ Co-worker` modal and header SDK picker offer it alongside Claude,
+  Antigravity, and OpenCode.
+- **Model catalog and authentication:** The catalog reads
+  `~/.codex/models_cache.json` (cached for 5 minutes in `agent/codex_acp.go`,
+  omitting hidden models and falling back to `gpt-6-astra` and the built-in
+  list when the cache is absent). Sign in on the host with
+  `codex login --device-auth` (ChatGPT login) or an API key; under `srt`,
+  `CODEX_HOME` points inside the session's `ownDir` (see `docs/sandbox.md`).
+- **Live model/effort hotswapping and modes:** Live Codex sessions refresh
+  `info.models`, `info.model`, `info.effort`, and `info.permissionMode` from
+  ACP `configOptions` and support live model and reasoning-effort switches
+  (including `ultra` when advertised by the model). Permission modes map
+  `plan` to `read-only`, `default`/`acceptEdits` to `workspace-write`, and
+  `auto` to `agent` (or `agent-full-access` when auto-approve or external
+  sandbox is active).
+- **Scope:** Codex is enabled for interactive repo co-workers (and header SDK
+  switching) only; task builders and planners stay on Claude or Antigravity
+  for now (`taskq/edit.go`, `api/tasks_pane.go`).
+
 ## Per-session Claude custom accounts (Linux)
 
 - **Pinning a Claude session to a custom account** (tasks #386–#387): any
@@ -102,7 +129,7 @@ fresh); its typed `/clear` is refused with that.
   - **Claude (default / first-party accounts):** calls `query.setModel(model)`
     in `claudeserve/agent.mjs`, updates `o.model`, and broadcasts the new
     `info.model` and `info.settingsEffort`.
-  - **Antigravity and OpenCode:** calls
+  - **Antigravity, OpenCode, and Codex:** calls
     `acp.setConfigOption(sessionId, "model", base)` in `agyserve/agyagent.mjs`
     and refreshes `info.model`, `info.models`, and `info.effort` from the
     returned ACP `configOptions`. An effort agy refuses is logged and the

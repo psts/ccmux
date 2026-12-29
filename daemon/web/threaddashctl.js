@@ -485,7 +485,7 @@
     }
 
     function coworkerFields(init, accounts, mine) {
-      const nameIn = Object.assign(el("input", "nr-input"), { id: "cw-name", type: "text", value: init.name, placeholder: "e.g. agy, opencode, reviewer", maxLength: 60 });
+      const nameIn = Object.assign(el("input", "nr-input"), { id: "cw-name", type: "text", value: init.name, placeholder: "e.g. agy, codex, opencode, reviewer", maxLength: 60 });
       const nameField = add(el("label", "cw-field"), el("span", "", "Name"), nameIn);
       const sdkSel = el("select", "nr-select");
       sdkSel.id = "cw-sdk";

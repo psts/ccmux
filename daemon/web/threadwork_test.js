@@ -236,3 +236,24 @@ test("OpenCode ACP tool names and input keys summarize and step cleanly", () => 
     ["todoread", "", ""],
   ]);
 });
+
+test("Codex ACP tool names and input shapes summarize and step cleanly", () => {
+  const codexTurns = [
+    assistant("m1", [
+      tool("m1.0", "read_file", { path: "/p/app/src/a.go" }),
+      tool("m1.1", "apply_patch", { path: "/p/app/src/a.go" }, { diff: diff("/p/app/src/a.go", 6, 1) }),
+      tool("m1.2", "exec_command", { cmd: "go test ./...\n# line 2" }, { output: "18 passed" }),
+      tool("m1.3", "run_command", { command: ["bash", "-lc", "git status"] }),
+      tool("m1.4", "web_search", { query: "codex acp protocol" }),
+    ]),
+  ];
+  const [run] = w.blocks(codexTurns, "/p/app", "app");
+  assert.equal(run.summary, "Edited 1 file in app, ran 2 commands, read 1 file, searched 1 time");
+  assert.deepEqual(run.steps.map((s) => [s.kind, s.what, s.note]), [
+    ["read_file", "src/a.go", ""],
+    ["apply_patch", "src/a.go", "+6 −1"],
+    ["exec_command", "go test ./...", "18 passed"],
+    ["run_command", "bash -lc git status", ""],
+    ["web_search", "codex acp protocol", ""],
+  ]);
+});
