@@ -62,6 +62,12 @@
     return String(session.repo || session.cwd || "").split("/").filter(Boolean).pop() || "repo";
   }
 
+  function isMergingThread(lead, threads) {
+    if (!lead || !lead.threadId) return false;
+    const row = (threads || []).find((t) => t.id === lead.threadId);
+    return !!row && row.state === "merging";
+  }
+
   // teamState is where a thread is, as one word: it needs you when any
   // member does, it runs while any member runs, it is merging while its
   // merge job runs, and otherwise it is where its lead is. A task builder
@@ -73,10 +79,9 @@
     const states = membersOf(lead, sessions, threads).map(Model.stateOf);
     if (states.includes("waiting")) return "waiting";
     const own = Model.stateOf(lead);
-    if (own !== "ended" && own !== "unknown" && states.includes("running")) return "running";
-    const row = lead && lead.threadId ? (threads || []).find((t) => t.id === lead.threadId) : null;
-    if (own !== "ended" && own !== "unknown" && row && row.state === "merging") return "merging";
-    return own;
+    if (own === "ended" || own === "unknown") return own;
+    if (states.includes("running")) return "running";
+    return isMergingThread(lead, threads) ? "merging" : own;
   }
 
   const words = { waiting: "needs you", running: "running", merging: "merging", done: "done", idle: "idle", asleep: "asleep", ended: "ended", unknown: "unknown", stuck: "could not start" };

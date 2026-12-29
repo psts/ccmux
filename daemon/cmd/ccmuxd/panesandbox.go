@@ -108,7 +108,9 @@ func (s *sandbox) materializePaneCommand(specFile string, spec *walls.SrtSpec, c
 
 // cleanupPaneSandbox is manager.Manager.CleanupPaneSandbox: removes per-pane
 // sandbox spec, control socket, and violation log files when a pane closes.
-func (s *sandbox) cleanupPaneSandbox(paneID string) {
+// Permanent deletions (KillWorkspace, dropped pane, failed initial start) also
+// remove ownDir; archive and cold-stop keep ownDir for revival.
+func (s *sandbox) cleanupPaneSandbox(paneID string, permanent bool) {
 	if !validPaneFileID(paneID) {
 		return
 	}
@@ -117,6 +119,12 @@ func (s *sandbox) cleanupPaneSandbox(paneID string) {
 		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 			log.Printf("sandbox: remove %s: %v", p, err)
 		}
+	}
+	if permanent {
+		if err := os.RemoveAll(pp.ownDir); err != nil {
+			log.Printf("sandbox: remove %s: %v", pp.ownDir, err)
+		}
+		return
 	}
 	if err := os.RemoveAll(filepath.Join(pp.ownDir, "tmp")); err != nil {
 		log.Printf("sandbox: remove %s: %v", filepath.Join(pp.ownDir, "tmp"), err)

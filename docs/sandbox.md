@@ -249,7 +249,8 @@ shows what this host allows with the command that fixes what it lacks.
     `StartupCommand` unwrapped in SQLite, fails closed if the host is not
     `srt`-ready or settings/policy are unreadable, and removes the spec,
     control socket, and violations files (`CleanupPaneSandbox`) when the pane
-    closes or goes cold. Role agents and plain shell panes stay unwrapped.
+    closes or goes cold (also removing `ownDir` on permanent workspace/pane
+    deletions and failed initial starts). Role agents and plain shell panes stay unwrapped.
   - **OpenCode ACP co-workers under `srt` (tasks #384–#385):** OpenCode
     runner sessions (`sdk == "opencode"`) use the same `walls.SrtOpenCodeWrite`
     and `SrtOpenCodeEnv` redirection (`XDG_DATA_HOME`, `XDG_STATE_HOME`, and

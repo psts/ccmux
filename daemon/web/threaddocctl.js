@@ -73,6 +73,84 @@
       ui.body.scrollTop = at || 0;
     }
 
+    function pickTarget(targets, author) {
+      const picked = targets.find((t) => t.id === st.pickedTarget) || (Dash ? Dash.pickReviewer(targets, author) : targets[0]) || null;
+      if (picked) st.pickedTarget = picked.id;
+      return picked;
+    }
+
+    function barMeta(docView) {
+      const meta = el("div", "doc-bar-meta");
+      const badge = Dash && Dash.statusBadge(docView.status);
+      if (badge) meta.append(el("span", "dash-badge" + (badge.cls ? " " + badge.cls : ""), badge.text));
+      if (docView.tracked) meta.append(el("span", "dash-badge git", "git"));
+      if (docView.author) meta.append(el("span", "doc-bar-author", docView.author));
+      if (st.feedback) meta.append(el("span", "doc-bar-feedback", st.feedback));
+      return meta;
+    }
+
+    function reviewControls(targets, picked, docView) {
+      const out = [];
+      const reviewBtn = button("doc-btn doc-review", `Ask ${picked.label} to review`, `Ask ${picked.label} to review`, async () => {
+        const cur = targets.find((t) => t.id === st.pickedTarget) || picked;
+        reviewBtn.disabled = true;
+        try { await st.repo.onReview(cur, docView); } catch (e) { st.error = e.message || "Could not send"; draw(); }
+        reviewBtn.disabled = false;
+      });
+      if (targets.length > 1) {
+        const pick = el("select", "doc-pick");
+        pick.setAttribute("aria-label", "Co-worker to ask for review");
+        for (const t of targets) {
+          const opt = el("option", "", t.label);
+          opt.value = t.id;
+          pick.appendChild(opt);
+        }
+        pick.value = picked.id;
+        pick.onchange = () => {
+          st.pickedTarget = pick.value;
+          const cur = targets.find((t) => t.id === pick.value) || picked;
+          reviewBtn.textContent = `Ask ${cur.label} to review`;
+        };
+        out.push(pick);
+      }
+      out.push(reviewBtn);
+      return out;
+    }
+
+    function taskButton(docView) {
+      const taskBtn = button("doc-btn doc-primary doc-maketask", "Make task", "Add a to-do and send to planner", async () => {
+        taskBtn.disabled = true;
+        try {
+          const msg = await st.repo.onMakeTask(docView);
+          st.feedback = msg || "Sent to planner";
+          st.error = "";
+          draw();
+        } catch (e) {
+          st.error = e.message || "Could not make task";
+          draw();
+        }
+        taskBtn.disabled = false;
+      });
+      return taskBtn;
+    }
+
+    function deleteButton(docView) {
+      const delBtn = button("doc-btn doc-danger doc-delete", "Delete", "Delete this document", async () => {
+        delBtn.disabled = true;
+        try { await st.repo.onDelete(docView); } catch (e) { st.error = e.message || "Could not delete"; draw(); }
+        delBtn.disabled = false;
+      });
+      return delBtn;
+    }
+
+    function barActions(targets, picked, docView) {
+      const acts = el("div", "doc-bar-acts");
+      if (picked && st.repo.onReview) acts.append(...reviewControls(targets, picked, docView));
+      if (st.repo.onMakeTask) acts.append(taskButton(docView));
+      if (st.repo.onDelete) acts.append(deleteButton(docView));
+      return acts;
+    }
+
     // drawBar renders metadata and actions (Ask to review, Make task, Delete)
     // when viewing a Dashboard repo doc.
     function drawBar() {
@@ -83,70 +161,13 @@
       }
       const docView = { ...st.repo, ...st.view };
       const targets = st.repo.targets ? st.repo.targets() : [];
-      const picked = targets.find((t) => t.id === st.pickedTarget) || (Dash ? Dash.pickReviewer(targets, docView.author) : targets[0]) || null;
-      if (picked) st.pickedTarget = picked.id;
+      const picked = pickTarget(targets, docView.author);
       const sig = JSON.stringify([st.repo.wsId, st.repo.name, docView.status, docView.author, docView.tracked, targets.map((t) => [t.id, t.label]), st.pickedTarget, st.feedback]);
       ui.bar.classList.remove("hidden");
       if (sig === st.barSig) return;
       st.barSig = sig;
       ui.bar.textContent = "";
-      const meta = el("div", "doc-bar-meta");
-      const badge = Dash && Dash.statusBadge(docView.status);
-      if (badge) meta.append(el("span", "dash-badge" + (badge.cls ? " " + badge.cls : ""), badge.text));
-      if (docView.tracked) meta.append(el("span", "dash-badge git", "git"));
-      if (docView.author) meta.append(el("span", "doc-bar-author", docView.author));
-      if (st.feedback) meta.append(el("span", "doc-bar-feedback", st.feedback));
-      const acts = el("div", "doc-bar-acts");
-      if (picked && st.repo.onReview) {
-        const reviewBtn = button("doc-btn doc-review", `Ask ${picked.label} to review`, `Ask ${picked.label} to review`, async () => {
-          const cur = targets.find((t) => t.id === st.pickedTarget) || picked;
-          reviewBtn.disabled = true;
-          try { await st.repo.onReview(cur, docView); } catch (e) { st.error = e.message || "Could not send"; draw(); }
-          reviewBtn.disabled = false;
-        });
-        if (targets.length > 1) {
-          const pick = el("select", "doc-pick");
-          pick.setAttribute("aria-label", "Co-worker to ask for review");
-          for (const t of targets) {
-            const opt = el("option", "", t.label);
-            opt.value = t.id;
-            pick.appendChild(opt);
-          }
-          pick.value = picked.id;
-          pick.onchange = () => {
-            st.pickedTarget = pick.value;
-            const cur = targets.find((t) => t.id === pick.value) || picked;
-            reviewBtn.textContent = `Ask ${cur.label} to review`;
-          };
-          acts.append(pick);
-        }
-        acts.append(reviewBtn);
-      }
-      if (st.repo.onMakeTask) {
-        const taskBtn = button("doc-btn doc-primary doc-maketask", "Make task", "Add a to-do and send to planner", async () => {
-          taskBtn.disabled = true;
-          try {
-            const msg = await st.repo.onMakeTask(docView);
-            st.feedback = msg || "Sent to planner";
-            st.error = "";
-            draw();
-          } catch (e) {
-            st.error = e.message || "Could not make task";
-            draw();
-          }
-          taskBtn.disabled = false;
-        });
-        acts.append(taskBtn);
-      }
-      if (st.repo.onDelete) {
-        const delBtn = button("doc-btn doc-danger doc-delete", "Delete", "Delete this document", async () => {
-          delBtn.disabled = true;
-          try { await st.repo.onDelete(docView); } catch (e) { st.error = e.message || "Could not delete"; draw(); }
-          delBtn.disabled = false;
-        });
-        acts.append(delBtn);
-      }
-      ui.bar.append(meta, acts);
+      ui.bar.append(barMeta(docView), barActions(targets, picked, docView));
     }
 
     // draw is everything but the text: the head, actions bar, and what went wrong.

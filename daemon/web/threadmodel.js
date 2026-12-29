@@ -174,6 +174,12 @@
     return live.some((s) => s.id === lastTab && s.state !== "done") ? { kind: "session", id: lastTab } : null;
   }
 
+  function alertTarget(alert, o, dash) {
+    if (alert.state !== "waiting" && alert.state !== "done") return null;
+    if (!alert.session || (o.sameRepo && o.activeTab === alert.session.id)) return dash;
+    return { kind: "session", id: alert.session.id };
+  }
+
   // repoClickTarget picks where clicking a repo row in the sidebar lands:
   // 1. Flashing (waiting or done): jump straight to the flashing session
   //    (orange beats green, oldest first; a needing task jumps to its live
@@ -186,10 +192,8 @@
   function repoClickTarget(r, opts) {
     const o = opts || {};
     const dash = { kind: "dash", ws: r.id };
-    const alert = repoAlert(r, !!o.taskNeeds, o.taskSession || null);
-    if (alert.state === "waiting" || alert.state === "done") {
-      return !alert.session || (o.sameRepo && o.activeTab === alert.session.id) ? dash : { kind: "session", id: alert.session.id };
-    }
+    const hit = alertTarget(repoAlert(r, !!o.taskNeeds, o.taskSession), o, dash);
+    if (hit) return hit;
     if (o.sameRepo && o.activeTab && o.activeTab !== "dashboard") return dash;
     return lastLiveTab(r, o.lastTab) || dash;
   }

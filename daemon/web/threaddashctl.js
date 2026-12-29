@@ -484,6 +484,33 @@
       }
     }
 
+    function coworkerFields(init, accounts, mine) {
+      const nameIn = Object.assign(el("input", "nr-input"), { id: "cw-name", type: "text", value: init.name, placeholder: "e.g. agy, opencode, reviewer", maxLength: 60 });
+      const nameField = add(el("label", "cw-field"), el("span", "", "Name"), nameIn);
+      const sdkSel = el("select", "nr-select");
+      sdkSel.id = "cw-sdk";
+      for (const o of init.sdks) add(sdkSel, Object.assign(el("option", "", o.label), { value: o.value }));
+      sdkSel.value = init.sdk;
+      const sdkField = add(el("label", "cw-field"), el("span", "", "Harness"), sdkSel);
+      const acct = buildCoworkerAccountField(accounts, init.sdk);
+      const mod = buildCoworkerModelField(init.sdk);
+      const syncPickers = () => {
+        const picked = acct.selected();
+        mod.fillModels(sdkSel.value, picked);
+        if (!nameIn.dataset.edited) {
+          const suggestAcct = picked && Model.isCustomAccount(picked) ? picked.name : "";
+          nameIn.value = Dash.suggestedCoworkerName(sdkSel.value, mine, suggestAcct);
+        }
+      };
+      sdkSel.onchange = () => { acct.syncVisibility(sdkSel.value); syncPickers(); };
+      acct.acctSel.onchange = syncPickers;
+      nameIn.oninput = () => { nameIn.dataset.edited = "1"; };
+      return {
+        nodes: [nameField, sdkField, acct.field, mod.field],
+        controls: { nameIn, sdkSel, acctSel: acct.acctSel, modelSel: mod.modelSel, modelCustom: mod.modelCustom },
+      };
+    }
+
     function openCoworker(ws) {
       if (!ws || ws.agent) return;
       st.cwWs = ws;
@@ -500,41 +527,19 @@
 
       const form = el("form", "sheet-body cw-form");
       const intro = el("p", "cw-intro", "Runs in the same repo folder alongside your other sessions. Real code changes still go to Tasks.");
-      const nameIn = Object.assign(el("input", "nr-input"), { id: "cw-name", type: "text", value: init.name, placeholder: "e.g. agy, opencode, reviewer", maxLength: 60 });
-      const nameField = add(el("label", "cw-field"), el("span", "", "Name"), nameIn);
-
-      const sdkSel = el("select", "nr-select");
-      sdkSel.id = "cw-sdk";
-      for (const o of init.sdks) add(sdkSel, Object.assign(el("option", "", o.label), { value: o.value }));
-      sdkSel.value = init.sdk;
-      const sdkField = add(el("label", "cw-field"), el("span", "", "Harness"), sdkSel);
-
-      const acct = buildCoworkerAccountField(accounts, init.sdk);
-      const mod = buildCoworkerModelField(init.sdk);
-      const syncPickers = () => {
-        const picked = acct.selected();
-        mod.fillModels(sdkSel.value, picked);
-        if (!nameIn.dataset.edited) {
-          const suggestAcct = picked && Model.isCustomAccount(picked) ? picked.name : "";
-          nameIn.value = Dash.suggestedCoworkerName(sdkSel.value, mine, suggestAcct);
-        }
-      };
-      sdkSel.onchange = () => { acct.syncVisibility(sdkSel.value); syncPickers(); };
-      acct.acctSel.onchange = syncPickers;
-      nameIn.oninput = () => { nameIn.dataset.edited = "1"; };
-
+      const fields = coworkerFields(init, accounts, mine);
       const err = Object.assign(el("div", "cw-error hidden"), { id: "cw-error" });
       const cancel = Object.assign(el("button", "plain", "Cancel"), { type: "button", onclick: closeCoworker });
       const submit = Object.assign(el("button", "primary", "Start co-worker"), { type: "submit", id: "cw-submit" });
       form.onsubmit = (e) => {
         e.preventDefault();
-        submitCoworker(ws, { nameIn, sdkSel, acctSel: acct.acctSel, modelSel: mod.modelSel, modelCustom: mod.modelCustom }, err, submit);
+        submitCoworker(ws, fields.controls, err, submit);
       };
 
-      add(form, intro, nameField, sdkField, acct.field, mod.field, err, add(el("div", "cw-foot"), cancel, submit));
+      add(form, intro, ...fields.nodes, err, add(el("div", "cw-foot"), cancel, submit));
       add(sheet, head, form);
       d.overlay().classList.remove("hidden");
-      nameIn.focus();
+      fields.controls.nameIn.focus();
     }
 
     let downOnDim = false;

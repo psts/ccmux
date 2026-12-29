@@ -43,16 +43,24 @@ func TestAPlannerNeverReachesOrStartsAMainSessionByName(t *testing.T) {
 		name, group string
 		mains       bool // the repos have main sessions (else one would be started)
 		own         bool
+		spawnOnly   bool // cross-group spawn_if_missing falls back to sender's group
 	}{
-		"its own repo, which has a main session":        {name: "app", mains: true, own: true},
-		"its own repo, which has none":                  {name: "app", own: true},
-		"another repo of its window":                    {name: "backend", mains: true},
-		"another repo of its window with no session":    {name: "backend"},
-		"a repo of another project":                     {name: "site", group: "OTHER", mains: true},
-		"a repo of another project that has no session": {name: "site", group: "OTHER"},
+		"its own repo, which has a main session":                  {name: "app", mains: true, own: true},
+		"its own repo, which has none":                            {name: "app", own: true},
+		"its own repo via another group with spawn":               {name: "app", group: "OTHER", own: true, spawnOnly: true},
+		"its own repo (running) via another group with spawn":     {name: "app", group: "OTHER", mains: true, own: true, spawnOnly: true},
+		"another repo of its window":                              {name: "backend", mains: true},
+		"another repo of its window with no session":              {name: "backend"},
+		"another repo of its window via another group with spawn": {name: "backend", group: "OTHER", spawnOnly: true},
+		"another repo of its window (running) via another group":  {name: "backend", group: "OTHER", mains: true, spawnOnly: true},
+		"a repo of another project":                               {name: "site", group: "OTHER", mains: true},
+		"a repo of another project that has no session":           {name: "site", group: "OTHER"},
 	}
 	for door, send := range doors {
 		for what, c := range cases {
+			if c.spawnOnly && !strings.Contains(door, "spawn_if_missing") {
+				continue
+			}
 			b := newMainBus(t)
 			b.hook.groups["mains"] = "OTHER"
 			b.hook.closed["OTHER\x00site"] = "ws-site:/r/site"

@@ -95,18 +95,47 @@ func selfNameError(name string) string {
 // a person started there) is a person's conversation too. For any other
 // name a present peer called exactly that still takes the message, as for
 // any sender.
-func (s *Service) plannerBarLocked(sender *Peer, name, group string) string {
+func (s *Service) plannerBarLocked(sender *Peer, name, group string, spawn bool) string {
 	info, ok := s.runnerLocked(sender.PaneID)
 	if !ok || !info.Planner {
 		return ""
 	}
-	if name == filepath.Base(info.Repo) && sameGroup(group, s.groupOfLocked(sender)) {
-		return fmt.Sprintf("%q is your own repo, and you are its planner: read it yourself. "+
-			"Its main session is a person's own conversation, and a planner never messages it", name)
+	senderGroup := s.groupOfLocked(sender)
+	ownRepo := name == filepath.Base(info.Repo)
+	if ownRepo && sameGroup(group, senderGroup) {
+		return plannerOwnRepoError(name)
 	}
-	if len(s.namedLocked(name, group, sender.ID)) > 0 || !s.mainOrStartableLocked(name, group) {
+	if len(s.namedLocked(name, group, sender.ID)) > 0 {
 		return ""
 	}
+	if s.mainOrStartableLocked(name, group) {
+		return plannerMainSessionError(name)
+	}
+	if spawn && !sameGroup(group, senderGroup) {
+		return s.plannerCrossGroupSpawnBarLocked(name, senderGroup, ownRepo)
+	}
+	return ""
+}
+
+// plannerCrossGroupSpawnBarLocked blocks a cross-group spawn_if_missing that
+// would fall back to trySpawnLocked in the sender's own group and start or
+// reach a repo's main session there.
+func (s *Service) plannerCrossGroupSpawnBarLocked(name, senderGroup string, ownRepo bool) string {
+	if ownRepo {
+		return plannerOwnRepoError(name)
+	}
+	if s.mainOrStartableLocked(name, senderGroup) {
+		return plannerMainSessionError(name)
+	}
+	return ""
+}
+
+func plannerOwnRepoError(name string) string {
+	return fmt.Sprintf("%q is your own repo, and you are its planner: read it yourself. "+
+		"Its main session is a person's own conversation, and a planner never messages it", name)
+}
+
+func plannerMainSessionError(name string) string {
 	return fmt.Sprintf("%q's main session is a person's own conversation, and a planner never messages it. "+
 		"A repo of your own window is answered by a helper of yours when you name it (send again in a moment if you have just started); "+
 		"work in a repo is a part of the task you file", name)

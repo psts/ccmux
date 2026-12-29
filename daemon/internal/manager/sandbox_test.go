@@ -53,9 +53,15 @@ func TestManager_WrapPaneCommandRules(t *testing.T) {
 		t.Fatalf("unexpected wrapped panes: %v", seen)
 	}
 
-	// Fail closed on wrap error and clean up earlier panes during revive.
-	var cleaned []string
-	m.CleanupPaneSandbox = func(paneID string) { cleaned = append(cleaned, paneID) }
+	// Fail closed on wrap error and clean up earlier panes during revive (keeping ownDir).
+	type cleanupCall struct {
+		paneID    string
+		permanent bool
+	}
+	var cleaned []cleanupCall
+	m.CleanupPaneSandbox = func(paneID string, permanent bool) {
+		cleaned = append(cleaned, cleanupCall{paneID: paneID, permanent: permanent})
+	}
 	m.PaneSandbox = func(ws *model.Workspace, p *model.Pane, cmd string) (string, error) {
 		if p.ID == "p-bad" {
 			return "", errors.New("srt not ready")
@@ -69,8 +75,8 @@ func TestManager_WrapPaneCommandRules(t *testing.T) {
 	if _, _, err := m.wrapReviveCommands(ws, nil); err == nil || !strings.Contains(err.Error(), "srt not ready") {
 		t.Fatalf("wrapReviveCommands must fail closed: %v", err)
 	}
-	if !slices.Equal(cleaned, []string{"p-ok"}) {
-		t.Fatalf("failed revive must clean up earlier wrapped panes: %v", cleaned)
+	if !slices.Equal(cleaned, []cleanupCall{{paneID: "p-ok", permanent: false}}) {
+		t.Fatalf("failed revive must non-permanently clean up earlier wrapped panes: %v", cleaned)
 	}
 }
 
@@ -96,9 +102,13 @@ func TestManager_TmuxHarnessSandboxWrapFailClosedAndCleanup(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	type cleanupCall struct {
+		paneID    string
+		permanent bool
+	}
 	var mu sync.Mutex
 	var wrappedCalls []string
-	var cleaned []string
+	var cleaned []cleanupCall
 	failSandbox := false
 	mgr.PaneSandbox = func(ws *model.Workspace, p *model.Pane, cmd string) (string, error) {
 		mu.Lock()
@@ -109,10 +119,10 @@ func TestManager_TmuxHarnessSandboxWrapFailClosedAndCleanup(t *testing.T) {
 		wrappedCalls = append(wrappedCalls, p.Harness+":"+cmd)
 		return "printf 'SANDBOXED_" + strings.ToUpper(p.Harness) + "_OK'", nil
 	}
-	mgr.CleanupPaneSandbox = func(paneID string) {
+	mgr.CleanupPaneSandbox = func(paneID string, permanent bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		cleaned = append(cleaned, paneID)
+		cleaned = append(cleaned, cleanupCall{paneID: paneID, permanent: permanent})
 	}
 
 	ws, err := mgr.CreateWorkspace("demo", "/tmp", "/tmp", "", "tester", "")
@@ -152,18 +162,18 @@ func TestManager_TmuxHarnessSandboxWrapFailClosedAndCleanup(t *testing.T) {
 		t.Fatalf("failed spawn added pane: %d -> %d", beforeCount, got)
 	}
 
-	// 3. KillPane cleans up sandbox files for the closed pane.
+	// 3. KillPane permanently cleans up sandbox files (including ownDir) for the dropped pane.
 	if err := mgr.KillPane(ws.ID, pOC.ID); err != nil {
 		t.Fatalf("KillPane: %v", err)
 	}
 	mu.Lock()
-	gotCleaned := append([]string(nil), cleaned...)
+	gotCleaned := append([]cleanupCall(nil), cleaned...)
 	mu.Unlock()
-	if !slices.Contains(gotCleaned, pOC.ID) {
-		t.Fatalf("KillPane did not invoke CleanupPaneSandbox for %s: %v", pOC.ID, gotCleaned)
+	if !slices.Contains(gotCleaned, cleanupCall{paneID: pOC.ID, permanent: true}) {
+		t.Fatalf("KillPane did not invoke permanent CleanupPaneSandbox for %s: %v", pOC.ID, gotCleaned)
 	}
 
-	// 4. Archive + Revive fails closed while sandbox is unready.
+	// 4. Archive keeps ownDir (permanent=false) + Revive fails closed while sandbox is unready.
 	failSandbox = false
 	pCodex, err := mgr.SpawnHarnessPane(ws.ID, "/tmp", "tester", harness.Harness{Name: "codex", Command: "codex"}, "")
 	if err != nil {
@@ -171,6 +181,15 @@ func TestManager_TmuxHarnessSandboxWrapFailClosedAndCleanup(t *testing.T) {
 	}
 	if _, err := mgr.ArchiveWorkspace(ws.ID); err != nil {
 		t.Fatalf("ArchiveWorkspace: %v", err)
+	}
+	mu.Lock()
+	gotArchiveCleaned := append([]cleanupCall(nil), cleaned...)
+	mu.Unlock()
+	if !slices.Contains(gotArchiveCleaned, cleanupCall{paneID: pCodex.ID, permanent: false}) {
+		t.Fatalf("ArchiveWorkspace must call non-permanent CleanupPaneSandbox for %s: %v", pCodex.ID, gotArchiveCleaned)
+	}
+	if slices.Contains(gotArchiveCleaned, cleanupCall{paneID: pCodex.ID, permanent: true}) {
+		t.Fatalf("ArchiveWorkspace must not permanently delete ownDir for %s: %v", pCodex.ID, gotArchiveCleaned)
 	}
 	failSandbox = true
 	if _, err := mgr.ReviveWorkspace(ws.ID); err == nil || !strings.Contains(err.Error(), "host lacks srt") {
@@ -196,5 +215,16 @@ func TestManager_TmuxHarnessSandboxWrapFailClosedAndCleanup(t *testing.T) {
 			t.Fatalf("revived codex pane did not run wrapped command; screen:\n%s", out)
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+
+	// 5. KillWorkspace permanently cleans up ownDir for all panes.
+	if err := mgr.KillWorkspace(ws.ID); err != nil {
+		t.Fatalf("KillWorkspace: %v", err)
+	}
+	mu.Lock()
+	gotKillCleaned := append([]cleanupCall(nil), cleaned...)
+	mu.Unlock()
+	if !slices.Contains(gotKillCleaned, cleanupCall{paneID: pCodex.ID, permanent: true}) {
+		t.Fatalf("KillWorkspace must invoke permanent CleanupPaneSandbox for %s: %v", pCodex.ID, gotKillCleaned)
 	}
 }

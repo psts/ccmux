@@ -173,7 +173,7 @@ func (s *Service) resolveByNameLocked(req SendReq, sender *Peer, senderGroup str
 	if req.ToGroup != "" {
 		wantGroup = req.ToGroup
 	}
-	if bar := s.plannerBarLocked(sender, req.ToName, wantGroup); bar != "" {
+	if bar := s.plannerBarLocked(sender, req.ToName, wantGroup, req.SpawnIfMissing); bar != "" {
 		return nil, SendResp{Error: bar}
 	}
 	matches, self := s.answeringLocked(req.ToName, wantGroup, sender.ID)

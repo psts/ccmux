@@ -87,7 +87,7 @@ func (m *Manager) wrapReviveCommands(ws *model.Workspace, deliver map[string]str
 		cmd := startupFor(p, deliver)
 		wrapped, didWrap, err := m.wrapPaneCommand(ws, p, cmd)
 		if err != nil {
-			m.cleanupPaneSandboxes(wrappedIDs)
+			m.cleanupPaneSandboxes(wrappedIDs, false)
 			return nil, nil, err
 		}
 		if didWrap {
@@ -98,23 +98,23 @@ func (m *Manager) wrapReviveCommands(ws *model.Workspace, deliver map[string]str
 	return out, wrappedIDs, nil
 }
 
-func (m *Manager) cleanupPaneSandbox(paneID string) {
+func (m *Manager) cleanupPaneSandbox(paneID string, permanent bool) {
 	if m.CleanupPaneSandbox != nil && paneID != "" {
-		m.CleanupPaneSandbox(paneID)
+		m.CleanupPaneSandbox(paneID, permanent)
 	}
 }
 
-func (m *Manager) cleanupPaneSandboxes(paneIDs []string) {
+func (m *Manager) cleanupPaneSandboxes(paneIDs []string, permanent bool) {
 	for _, id := range paneIDs {
-		m.cleanupPaneSandbox(id)
+		m.cleanupPaneSandbox(id, permanent)
 	}
 }
 
-func (m *Manager) cleanupWorkspaceSandboxes(panes []*model.Pane) {
+func (m *Manager) cleanupWorkspaceSandboxes(panes []*model.Pane, permanent bool) {
 	if m.CleanupPaneSandbox == nil {
 		return
 	}
 	for _, p := range panes {
-		m.cleanupPaneSandbox(p.ID)
+		m.cleanupPaneSandbox(p.ID, permanent)
 	}
 }

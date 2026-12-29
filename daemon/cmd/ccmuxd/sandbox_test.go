@@ -1047,18 +1047,34 @@ func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T)
 		t.Errorf("codex cmd did not preserve shell command: %s", cmdCodex)
 	}
 
-	// 3. Cleanup removes spec, control socket, and violations files.
+	// 3. Cleanup removes spec, control socket, and violations files; non-permanent
+	// keeps ownDir (dropping only ownDir/tmp), permanent removes ownDir too.
 	if err := os.WriteFile(ppOC.ctlSock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(ppOC.violFile, []byte("{}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sb.cleanupPaneSandbox(pOC.ID)
-	for _, gone := range []string{ppOC.specFile, ppOC.ctlSock, ppOC.violFile} {
+	ownKeep := filepath.Join(ppOC.ownDir, "state.txt")
+	if err := os.WriteFile(ownKeep, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ownTmp := filepath.Join(ppOC.ownDir, "tmp", "scratch.txt")
+	if err := os.WriteFile(ownTmp, []byte("tmp"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sb.cleanupPaneSandbox(pOC.ID, false)
+	for _, gone := range []string{ppOC.specFile, ppOC.ctlSock, ppOC.violFile, ownTmp} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
-			t.Errorf("cleanupPaneSandbox left %s behind (err=%v)", gone, err)
+			t.Errorf("non-permanent cleanupPaneSandbox left %s behind (err=%v)", gone, err)
 		}
+	}
+	if _, err := os.Stat(ownKeep); err != nil {
+		t.Errorf("non-permanent cleanupPaneSandbox removed ownDir state: %v", err)
+	}
+	sb.cleanupPaneSandbox(pOC.ID, true)
+	if _, err := os.Stat(ppOC.ownDir); !os.IsNotExist(err) {
+		t.Errorf("permanent cleanupPaneSandbox left ownDir %s behind (err=%v)", ppOC.ownDir, err)
 	}
 
 	// 4. Strict repo mode: repo read-only, no GitHubPush, Strict loopback ports only.

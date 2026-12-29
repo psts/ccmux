@@ -3046,7 +3046,9 @@ test("a message on a cold cache asks first: Start clean sends its key, Cancel se
 });
 
 test("the conversations a clean start left show above the one it runs now, read only, each ending in a divider", async () => {
-  const at = Date.now() - 60000;
+  const todayStart = new Date();
+  todayStart.setHours(0, 0, 0, 0);
+  const at = Math.max(todayStart.getTime() + 1000, Date.now() - 60000);
   const moved = { ...lead, conversation: "c2", leftConversations: [{ id: "c1", at }] };
   const old = snapshot({ messages: [{ info: { id: "o1", role: "user" }, parts: [{ id: "o1.0", messageID: "o1", type: "text", text: "earlier words" }] }] });
   const p = await boot({ sessions: [moved], search: "?s=lead1", routes: [[/^GET \/v1\/sessions\/lead1\/conversations\/c1$/, () => ({ ...old, state: "past" })]] });

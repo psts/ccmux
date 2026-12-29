@@ -157,6 +157,22 @@
     return { kind: "note", id: turn.info.id, text: turn.parts.map((p) => p.text || "").join("\n"), level: turn.info.level || "notice" };
   }
 
+  function errorBlock(turn) {
+    const err = turn.info.error;
+    if (!err) return null;
+    return { kind: "error", id: turn.info.id + ".error", text: (err.data && err.data.message) || err.name || "error" };
+  }
+
+  function assistantTurn(turn, addTool, say) {
+    const turnAt = (turn.info.time && turn.info.time.created) || 0; // when the turn began
+    for (const p of turn.parts) {
+      if (p.type === "tool") addTool(p);
+      else if (p.type === "text" && p.text) say({ kind: "claude", id: p.id, text: p.text, at: p.at || turnAt });
+    }
+    const err = errorBlock(turn);
+    if (err) say(err);
+  }
+
   // blocks lays the turns out in order. A run of tool calls ends at the next
   // thing said (by Claude, the human, or a note); empty text and thinking
   // are not things said.
@@ -168,18 +184,11 @@
       run = null;
     };
     const say = (b) => { close(); out.push(b); };
+    const addTool = (p) => { (run = run || []).push(p); };
     for (const turn of turns) {
       if (turn.info.role === "user") say(userBlock(turn));
       else if (turn.info.role === "note") say(noteBlock(turn));
-      else {
-        const turnAt = (turn.info.time && turn.info.time.created) || 0; // when the turn began
-        for (const p of turn.parts) {
-          if (p.type === "tool") (run = run || []).push(p);
-          else if (p.type === "text" && p.text) say({ kind: "claude", id: p.id, text: p.text, at: p.at || turnAt });
-        }
-        const err = turn.info.error;
-        if (err) say({ kind: "error", id: turn.info.id + ".error", text: (err.data && err.data.message) || err.name || "error" });
-      }
+      else assistantTurn(turn, addTool, say);
     }
     close();
     return out;

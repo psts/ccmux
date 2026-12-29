@@ -159,8 +159,9 @@ type Manager struct {
 	// Returns an error to fail closed before opening or mutating a pane.
 	PaneSandbox func(ws *model.Workspace, pane *model.Pane, cmd string) (string, error)
 	// CleanupPaneSandbox removes per-pane sandbox files (spec, control socket,
-	// violations log) when a tmux pane closes or goes cold.
-	CleanupPaneSandbox func(paneID string)
+	// violations log) when a tmux pane closes or goes cold, and removes ownDir
+	// when permanent is true.
+	CleanupPaneSandbox func(paneID string, permanent bool)
 
 	// RunnerLiveness asks the session supervisor where a runner session is
 	// ("running", "asleep", "done"); nil, or an error from it, answers from
@@ -312,14 +313,14 @@ func (m *Manager) CreateWorkspace(name, repoPath, cwd, startupCmd, createdBy, gr
 	ctrl, err := m.openSession(wsID, sessionName, cwd, pane0)
 	if err != nil {
 		if wrapped {
-			m.cleanupPaneSandbox(pane0.ID)
+			m.cleanupPaneSandbox(pane0.ID, true)
 		}
 		return nil, err
 	}
 	m.deliverStartup(ctrl, pane0.ID, deliverCmd, true)
 	if err := m.registerWorkspace(ws, ctrl); err != nil {
 		if wrapped {
-			m.cleanupPaneSandbox(pane0.ID)
+			m.cleanupPaneSandbox(pane0.ID, true)
 		}
 		return nil, err
 	}
@@ -557,7 +558,7 @@ func (m *Manager) spawnPane(wsID, cwd, persistCmd, deliverCmd, createdBy, harnes
 	}
 	if err := e.ctrl.SpawnWindow(p.ID, cwd, m.paneEnv(e.ws, p.ID, p.Harness)); err != nil {
 		if wrapped {
-			m.cleanupPaneSandbox(p.ID)
+			m.cleanupPaneSandbox(p.ID, true)
 		}
 		return nil, err
 	}
@@ -625,18 +626,18 @@ func (m *Manager) reviveIfClosed(wsID string, deliver map[string]string) (*model
 	want := m.wantedSizes(ws)
 	first := sizeFor(want, pane0.ID)
 	if err := m.server.NewSession(ws.TmuxSession, pane0.CWD, first.cols, first.rows, m.paneEnv(ws, pane0.ID, pane0.Harness)); err != nil {
-		m.cleanupPaneSandboxes(wrappedIDs)
+		m.cleanupPaneSandboxes(wrappedIDs, false)
 		return nil, false, err
 	}
 	ctrl, err := session.Open(m.ctx, m.server, ws.TmuxSession, wsID)
 	if err != nil {
-		m.cleanupPaneSandboxes(wrappedIDs)
+		m.cleanupPaneSandboxes(wrappedIDs, false)
 		return nil, false, err
 	}
 	applied, err := m.revivePanes(ctrl, ws, want, deliver)
 	if err != nil {
 		ctrl.Close()
-		m.cleanupPaneSandboxes(wrappedIDs)
+		m.cleanupPaneSandboxes(wrappedIDs, false)
 		return nil, false, err
 	}
 	ws.Status = model.StatusLive
@@ -816,7 +817,7 @@ func (m *Manager) archiveIf(wsID string, stillTrue func(*entry) bool) (*model.Wo
 		return e.ws, nil // already cold
 	}
 	m.forgetAgentStarts(wsID, e.ws.Group, panes) // nothing is "starting" in a dead session
-	m.cleanupWorkspaceSandboxes(panes)
+	m.cleanupWorkspaceSandboxes(panes, false)
 	ctrl.Close()
 	_ = m.server.KillSession(session)
 	_ = m.store.SetWorkspaceStatus(wsID, model.StatusCold)
@@ -852,7 +853,7 @@ func (m *Manager) KillWorkspace(wsID string) error {
 	}
 	_ = m.server.KillSession(session)
 	m.forgetAgentStarts(wsID, group, panes)
-	m.cleanupWorkspaceSandboxes(panes)
+	m.cleanupWorkspaceSandboxes(panes, true)
 	m.events.publish(Event{Kind: "workspace-removed", WorkspaceID: wsID})
 	// The workspace's window membership goes with it — GET /v1/windows serves
 	// workspaceIds straight from the table, so a leftover row is a ghost
@@ -1456,7 +1457,6 @@ func (m *Manager) dropPane(wsID, paneID string) {
 	m.restart.forget(paneID)
 	m.wakeBackoff.forget(paneID)
 	m.starting.forget(paneID)
-	m.cleanupPaneSandbox(paneID)
 	pushLocks.Delete(paneID)
 	m.mu.Lock()
 	dropped := false
@@ -1473,6 +1473,7 @@ func (m *Manager) dropPane(wsID, paneID string) {
 		e.ws.Panes = kept
 	}
 	m.mu.Unlock()
+	m.cleanupPaneSandbox(paneID, dropped)
 	if dropped {
 		_ = m.store.DeletePane(paneID)
 	}
@@ -1493,7 +1494,7 @@ func (m *Manager) markCold(wsID string) {
 	if e == nil {
 		return // already removed (e.g. a concurrent delete) — nothing to cool down
 	}
-	m.cleanupWorkspaceSandboxes(panes)
+	m.cleanupWorkspaceSandboxes(panes, false)
 	// Close what we just dropped. e.ctrl was the only LONG-LIVED reference —
 	// callers copy the pointer out under the lock and use it after unlocking,
 	// and the watch goroutine holds one — so an in-flight caller gets
