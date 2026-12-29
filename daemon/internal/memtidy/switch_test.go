@@ -160,6 +160,7 @@ func TestFourProposalsFileThreeAndSaySo(t *testing.T) {
 func TestASecretOrBadProposalIsDroppedAndTheRestFiled(t *testing.T) {
 	f, got, logs := nightFiling(t, `[
 		{"text":"the login keeps failing: key sk-ant-api03-abcdefghijklmnopqrstuvwxyz","urgency":"high"},
+		{"text":"bad urgency holds secret","urgency":"sk-ant-api03-secretinurgency12345678"},
 		{"text":"tests flake under load: add a retry note to CLAUDE.md","urgency":""},
 		{"text":"","urgency":"low"},
 		{"text":"x","urgency":"urgent"}]`)

@@ -1252,6 +1252,15 @@ func TestSessionSrtSpecBridgesAuthorizedTunnels(t *testing.T) {
 	if sigBefore == sigAfter {
 		t.Fatalf("sandbox signature did not change when authorized tunnels changed: %s", sigBefore)
 	}
+
+	// 5. Tunnel store read errors fail closed on both spec build and metadata signature.
+	fl.err = errors.New("tunnel db locked")
+	if _, err := sb.sessionSrtSpec(stdSess, paths); err == nil {
+		t.Fatal("sessionSrtSpec should fail closed when tunnels.AllowedFor errors")
+	}
+	if _, _, _, err := sb.SessionSandboxMeta(stdSess); err == nil {
+		t.Fatal("SessionSandboxMeta should fail closed when tunnels.AllowedFor errors")
+	}
 }
 
 func TestSessionSrtSSHOptIn(t *testing.T) {

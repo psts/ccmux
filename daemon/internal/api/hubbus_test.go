@@ -439,3 +439,59 @@ func TestRelayKindFor_SocketArms(t *testing.T) {
 		}
 	}
 }
+
+// A member host relays browser requests (whose Origin is the member's own) onto
+// the hub's address. Stripping Origin and Sec-Fetch-Site on the server-to-server
+// hop lets the hub's crossOrigin and checkWSOrigin gates accept relayed calls.
+func TestHubBusRelay_StripsOriginAndSecFetchSite(t *testing.T) {
+	var seenOrigin, seenFetchSite string
+	hubMux := http.NewServeMux()
+	hubSrv := &Server{}
+	hubSrv.upgrader = websocket.Upgrader{CheckOrigin: hubSrv.checkWSOrigin}
+	hubMux.HandleFunc("POST /v1/peers/send", func(w http.ResponseWriter, r *http.Request) {
+		seenOrigin = r.Header.Get("Origin")
+		seenFetchSite = r.Header.Get("Sec-Fetch-Site")
+		w.WriteHeader(http.StatusOK)
+	})
+	hubMux.HandleFunc("GET /v1/peers/ws", func(w http.ResponseWriter, r *http.Request) {
+		seenOrigin = r.Header.Get("Origin")
+		seenFetchSite = r.Header.Get("Sec-Fetch-Site")
+		c, err := hubSrv.upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("hub ws upgrade failed: %v", err)
+			return
+		}
+		c.Close()
+	})
+	member, _, _ := relayServer(t, crossOrigin(hubMux))
+
+	req, _ := http.NewRequest("POST", member.URL+HubBusPrefix+"/v1/peers/send", strings.NewReader(`{}`))
+	req.Header.Set("Origin", member.URL)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relayed POST status = %d, want 200", resp.StatusCode)
+	}
+	if seenOrigin != "" || seenFetchSite != "" {
+		t.Fatalf("hub saw Origin=%q Sec-Fetch-Site=%q on POST, want both stripped", seenOrigin, seenFetchSite)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(member.URL, "http") + HubBusPrefix + "/v1/peers/ws?peer_id=p1"
+	hdr := http.Header{"Origin": {member.URL}, "Sec-Fetch-Site": {"same-origin"}}
+	c, wsResp, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		code := 0
+		if wsResp != nil {
+			code = wsResp.StatusCode
+		}
+		t.Fatalf("relayed WS dial failed (status %d): %v", code, err)
+	}
+	c.Close()
+	if seenOrigin != "" || seenFetchSite != "" {
+		t.Fatalf("hub saw Origin=%q Sec-Fetch-Site=%q on WS, want both stripped", seenOrigin, seenFetchSite)
+	}
+}

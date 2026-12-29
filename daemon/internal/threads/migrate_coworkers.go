@@ -77,7 +77,11 @@ func (s *Service) migrateOpenThreads(open []store.Thread, hooks MigrateHooks) bo
 	if len(open) == 0 {
 		return true
 	}
-	taken := s.takenSessionNames()
+	taken, err := s.takenSessionNames()
+	if err != nil {
+		log.Printf("threads: coworker migration deferred, active sessions unreadable: %v", err)
+		return false
+	}
 	allOK := true
 	for _, th := range open {
 		if !s.migrateOneThread(th, hooks, taken) {
@@ -88,23 +92,25 @@ func (s *Service) migrateOpenThreads(open []store.Thread, hooks MigrateHooks) bo
 	return allOK
 }
 
-func (s *Service) takenSessionNames() map[string]string {
-	taken := map[string]string{}
+func (s *Service) takenSessionNames() (map[string]string, error) {
 	rows, err := s.St.RunnerSessions()
 	if err != nil {
-		log.Printf("threads: coworker migration: active sessions unreadable for name check: %v", err)
-		return taken
+		return nil, err
 	}
+	taken := make(map[string]string, len(rows))
 	for _, r := range rows {
 		if r.Name != "" {
 			taken[r.Name] = r.ID
 		}
 	}
-	return taken
+	return taken, nil
 }
 
 func (s *Service) migrateOneThread(th store.Thread, hooks MigrateHooks, taken map[string]string) bool {
-	lead, ws, ok := s.migratableLead(th)
+	lead, ws, ok, err := s.migratableLead(th)
+	if err != nil {
+		return false
+	}
 	if !ok {
 		return true
 	}
@@ -120,9 +126,9 @@ func (s *Service) migrateOneThread(th store.Thread, hooks MigrateHooks, taken ma
 	}
 	preserved := s.finalizeLeadWorktree(th.ID, repo, lead, busName, exists, keepReason, hooks)
 	recordTakenName(taken, lead, busName)
-	s.closeMigratedThread(th, busName, lead.Worktree, preserved)
+	closed := s.closeMigratedThread(th, busName, lead.Worktree, preserved)
 	s.finishMigratedSession(lead, busName, hooks)
-	return true
+	return closed
 }
 
 // finalizeLeadWorktree removes a clean lead worktree AFTER the DB row has been
@@ -143,21 +149,21 @@ func (s *Service) finalizeLeadWorktree(threadID int64, repo string, lead store.R
 	return true
 }
 
-func (s *Service) migratableLead(th store.Thread) (store.RunnerSession, *model.Workspace, bool) {
+func (s *Service) migratableLead(th store.Thread) (store.RunnerSession, *model.Workspace, bool, error) {
 	lead, err := s.St.RunnerSession(th.LeadSession)
 	if err != nil {
 		log.Printf("threads: migrate #%d: lead %s unreadable: %v", th.ID, th.LeadSession, err)
-		return store.RunnerSession{}, nil, false
+		return store.RunnerSession{}, nil, false, err
 	}
 	if lead == nil || lead.Wanted == store.SessionDone {
-		return store.RunnerSession{}, nil, false
+		return store.RunnerSession{}, nil, false, nil
 	}
 	ws := s.Host.Workspace(lead.WorkspaceID)
 	if ws == nil || ws.Agent != "" || ws.RepoPath == "" {
 		log.Printf("threads: migrate #%d: workspace %s unavailable; skipping", th.ID, lead.WorkspaceID)
-		return store.RunnerSession{}, nil, false
+		return store.RunnerSession{}, nil, false, nil
 	}
-	return *lead, ws, true
+	return *lead, ws, true, nil
 }
 
 func recordTakenName(taken map[string]string, lead store.RunnerSession, busName string) {
@@ -284,7 +290,7 @@ func (s *Service) notePreservedWorktree(threadID int64, repo, worktree, branch, 
 	}
 }
 
-func (s *Service) closeMigratedThread(th store.Thread, busName, worktree string, preserved bool) {
+func (s *Service) closeMigratedThread(th store.Thread, busName, worktree string, preserved bool) bool {
 	note := "upgraded to co-worker " + busName
 	if preserved {
 		note += " (preserved worktree: " + worktree + ")"
@@ -292,7 +298,9 @@ func (s *Service) closeMigratedThread(th store.Thread, busName, worktree string,
 	th.State, th.Note, th.UpdatedAt = store.ThreadEnded, note, s.millis()
 	if err := s.St.SaveThread(th); err != nil {
 		log.Printf("threads: migrate #%d: thread row not marked ended: %v", th.ID, err)
+		return false
 	}
+	return true
 }
 
 func (s *Service) finishMigratedSession(lead store.RunnerSession, busName string, hooks MigrateHooks) {

@@ -386,3 +386,74 @@ func TestMigrateThreadsToCoworkers_ConvertFailureKeepsWorktree(t *testing.T) {
 		t.Fatalf("done-mark must not be set when a thread failed to convert: got %q err=%v", v, err)
 	}
 }
+
+type failReadStore struct {
+	*store.SQLite
+	failSessions bool
+	failLead     bool
+	failSave     bool
+}
+
+func (f failReadStore) RunnerSessions() ([]store.RunnerSession, error) {
+	if f.failSessions {
+		return nil, errors.New("sessions locked")
+	}
+	return f.SQLite.RunnerSessions()
+}
+
+func (f failReadStore) RunnerSession(id string) (*store.RunnerSession, error) {
+	if f.failLead {
+		return nil, errors.New("lead locked")
+	}
+	return f.SQLite.RunnerSession(id)
+}
+
+func (f failReadStore) SaveThread(th store.Thread) error {
+	if f.failSave {
+		return errors.New("save thread locked")
+	}
+	return f.SQLite.SaveThread(th)
+}
+
+func TestMigrateThreadsToCoworkers_TransientDBErrorsDoNotSealDoneMark(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		failSessions bool
+		failLead     bool
+		failSave     bool
+	}{
+		{"RunnerSessions error", true, false, false},
+		{"RunnerSession lead error", false, true, false},
+		{"SaveThread error", false, false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			st, err := store.Open(filepath.Join(root, "reg.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st.Close()
+			repo := filepath.Join(root, "hq")
+			initGitRepo(t, repo)
+			th, _ := st.AddThread(store.Thread{Group: "w1", LeadSession: "lead-1", Title: "Open", State: store.ThreadOpen, CreatedAt: 1, UpdatedAt: 1})
+			if err := st.AddRunnerSession(store.RunnerSession{
+				ID: "lead-1", Name: "hq-thread-1", Cwd: repo, Wanted: store.SessionRunning, PaneID: "p1",
+				WorkspaceID: "ws-hq", ThreadID: th.ID, Role: store.RoleLead, Repo: repo, CreatedAt: 1,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			execGit := taskq.ExecGit{}
+			svc := &Service{
+				St:       failReadStore{SQLite: st, failSessions: tc.failSessions, failLead: tc.failLead, failSave: tc.failSave},
+				Sessions: &fakeSessions{st: st},
+				Host:     &fakeHost{window: "w1", list: []*model.Workspace{{ID: "ws-hq", Name: "hq", RepoPath: repo}}},
+				Lander:   taskq.Lander{Git: execGit, MergeGit: execGit, Tag: "threads"},
+				Now:      func() time.Time { return time.UnixMilli(5000) },
+			}
+			svc.MigrateThreadsToCoworkers(MigrateHooks{})
+			if v, err := st.GetSetting(coworkerMigrationDoneKey); err != nil || v != "" {
+				t.Fatalf("%s: done-mark must stay empty so next startup retries, got %q err=%v", tc.name, v, err)
+			}
+		})
+	}
+}

@@ -142,9 +142,13 @@ func (l Lander) workAhead(w Work, trunk string) (int, bool, error) {
 		return 0, false, nil
 	}
 	if w.Worktree != "" {
-		if _, err := os.Stat(w.Worktree); err == nil {
+		_, err := os.Stat(w.Worktree)
+		if err == nil {
 			n, err := l.MergeGit.Ahead(w.Worktree, trunk, "HEAD")
 			return n, true, err
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return 0, false, err
 		}
 	}
 	n, err := l.MergeGit.Ahead(w.RepoPath, trunk, w.Branch)
