@@ -81,6 +81,9 @@ func (s *Server) newPart(t store.Task, repo, plan, filerSDK, by, msg string) (st
 	if err := taskq.CheckPlan(plan); err != nil {
 		return "", http.StatusBadRequest, err
 	}
+	if err := s.requireChecksListed([]string{repo}); err != nil {
+		return "", http.StatusBadRequest, err
+	}
 	now := s.taskNow()
 	part := taskq.WithRun(store.Part{TaskID: t.ID, RepoPath: repo, Plan: plan, Status: taskq.Pending,
 		FiledBy: by, FilerSDK: filerSDK, CreatedAt: now, UpdatedAt: now}, false)

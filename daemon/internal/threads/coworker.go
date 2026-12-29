@@ -14,11 +14,12 @@ import (
 // derives a short slug from sdk ("agy" for antigravity, "opencode" for
 // opencode, "claude" for claude).
 // taken reports names already in use or matching any repo's plain folder name;
-// "<repo>-planner" is always reserved so co-worker side helpers never collide
-// with the repo planner's.
+// "<repo>-planner", "<repo>-for", "<repo>-for-*", "<repo>-task", and
+// "<repo>-task-*" are always reserved so co-workers never collide with repo
+// planners, side helpers, or task builders.
 func CoworkerBusName(repoPath, hint, sdk string, taken func(string) bool) string {
 	repo := filepath.Base(repoPath)
-	base := repo + "-" + coworkerSlug(repo, hint, sdk)
+	base := repo + "-" + safeCoworkerSlug(coworkerSlug(repo, hint, sdk))
 	reserved := repo + "-planner"
 	clash := func(name string) bool {
 		return name == reserved || (taken != nil && taken(name))
@@ -28,6 +29,13 @@ func CoworkerBusName(repoPath, hint, sdk string, taken func(string) bool) string
 		candidate = fmt.Sprintf("%s-%d", base, n)
 	}
 	return candidate
+}
+
+func safeCoworkerSlug(slug string) string {
+	if slug == "for" || strings.HasPrefix(slug, "for-") || slug == "task" || strings.HasPrefix(slug, "task-") {
+		return "cw-" + slug
+	}
+	return slug
 }
 
 func coworkerSlug(repo, hint, sdk string) string {

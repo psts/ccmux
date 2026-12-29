@@ -124,16 +124,31 @@ func (l Lander) workBlock(w Work) FolderBlock {
 	if err != nil {
 		return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
 	}
-	if w.Branch != "" {
-		ahead, err := l.MergeGit.Ahead(w.RepoPath, trunk, w.Branch)
-		if err != nil {
-			return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
-		}
-		if ahead == 0 {
-			return FolderBlock{}
-		}
+	ahead, checked, err := l.workAhead(w, trunk)
+	if err != nil {
+		return FolderBlock{Repo: w.RepoPath, Why: "waiting: " + err.Error()}
+	}
+	if checked && ahead == 0 {
+		return FolderBlock{}
 	}
 	return l.trunkBlock(w.RepoPath, trunk)
+}
+
+// workAhead counts commits the work brings ahead of trunk, checking the
+// worktree's HEAD when it exists (matching prepare, which rebases HEAD) and
+// falling back to w.Branch otherwise. An empty Branch fails closed.
+func (l Lander) workAhead(w Work, trunk string) (int, bool, error) {
+	if w.Branch == "" {
+		return 0, false, nil
+	}
+	if w.Worktree != "" {
+		if _, err := os.Stat(w.Worktree); err == nil {
+			n, err := l.MergeGit.Ahead(w.Worktree, trunk, "HEAD")
+			return n, true, err
+		}
+	}
+	n, err := l.MergeGit.Ahead(w.RepoPath, trunk, w.Branch)
+	return n, true, err
 }
 
 func (l Lander) trunkBlock(repo, trunk string) FolderBlock {

@@ -227,10 +227,10 @@ func TestTasks_AMainSessionFilingStandsItsHelpersDown(t *testing.T) {
 	}
 }
 
-// Where the daemon merges, filing for a repo that lists no checks says so
-// at once: its merge would stop only after the whole build. Once the trunk
-// lists a check, nothing is said.
-func TestTasks_FilingWarnsOfARepoWithNoChecks(t *testing.T) {
+// Where the daemon merges, filing for a repo that lists no checks is refused
+// with HTTP 400 so it does not build in full only to stop at merge time.
+// Hand-merge mode and repos with .claude/qa-gates on trunk are allowed.
+func TestTasks_FilingRefusesRepoWithNoChecks(t *testing.T) {
 	s, mgr, _ := itestServer(t, "ccmux-api-tasks-nochecks-itest")
 	s.taskSettler = &taskq.Runner{Jobs: mergingJobs{}}
 	if _, err := exec.LookPath("git"); err != nil {
@@ -254,23 +254,35 @@ func TestTasks_FilingWarnsOfARepoWithNoChecks(t *testing.T) {
 	if err := mgr.SeedWindowMembership(ws.ID, "ChartLabs"); err != nil {
 		t.Fatal(err)
 	}
-	file := func(title string) string {
+	file := func(title string) (int, string) {
 		t.Helper()
 		rec := do(t, s, "POST", "/v1/panes/"+ws.Panes[0].ID+"/tasks",
 			`{"action":"file","title":"`+title+`","plan":"a plan long enough to say what to build"}`)
-		if rec.Code != 200 {
-			t.Fatalf("filing = %d %s", rec.Code, rec.Body)
-		}
-		return rec.Body.String()
+		return rec.Code, rec.Body.String()
 	}
-	if body := file("First"); !strings.Contains(body, "app lists no checks (.claude/qa-gates on main)") {
-		t.Fatalf("no warning for a repo with no checks: %s", body)
+
+	// 1. Auto-merge with no .claude/qa-gates -> 400 refusal, no task created.
+	code, body := file("MissingGates")
+	if code != 400 || !strings.Contains(body, "app (no .claude/qa-gates on main)") {
+		t.Fatalf("expected 400 naming missing qa-gates, got %d: %s", code, body)
 	}
+	if tasks, _ := s.tasks.Tasks(); len(tasks) != 0 {
+		t.Fatalf("refused filing must not create a task, got %d", len(tasks))
+	}
+
+	// 2. Hand-merge mode (no merge jobs) -> allowed even without .claude/qa-gates.
+	s.taskSettler = &taskq.Runner{}
+	if code, body := file("HandMerge"); code != 200 {
+		t.Fatalf("hand-merge filing = %d %s, want 200", code, body)
+	}
+
+	// 3. Auto-merge once .claude/qa-gates is committed on trunk -> allowed.
+	s.taskSettler = &taskq.Runner{Jobs: mergingJobs{}}
 	os.MkdirAll(filepath.Join(dir, ".claude"), 0o755)
 	os.WriteFile(filepath.Join(dir, ".claude", "qa-gates"), []byte("go test ./...\n"), 0o644)
 	git("add", ".claude/qa-gates")
 	git("commit", "-q", "-m", "gates")
-	if body := file("Second"); strings.Contains(body, "lists no checks") {
-		t.Fatalf("a warning though the trunk lists a check: %s", body)
+	if code, body := file("WithGates"); code != 200 || strings.Contains(body, "no .claude/qa-gates") {
+		t.Fatalf("filing with qa-gates = %d %s, want 200", code, body)
 	}
 }

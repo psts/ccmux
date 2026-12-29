@@ -3,6 +3,7 @@ package api
 import (
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -74,6 +75,7 @@ func (s *Server) activeWorkspaceSessions(wsID string) []store.RunnerSession {
 	}
 	rows, err := s.runnerRows.RunnerSessions()
 	if err != nil {
+		log.Printf("repodocs: active sessions for workspace %s not read: %v", wsID, err)
 		return nil
 	}
 	var out []store.RunnerSession

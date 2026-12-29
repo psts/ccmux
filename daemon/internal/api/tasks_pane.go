@@ -313,10 +313,11 @@ func (s *Server) fileTask(who taskFiler, req paneTaskReq) (string, int, error) {
 	if status, err := s.todoToFile(who, req.Todo); err != nil {
 		return "", status, err
 	}
-	now := s.taskNow()
-	for i := range parts {
-		parts[i].Status, parts[i].FiledBy, parts[i].CreatedAt, parts[i].UpdatedAt = taskq.Pending, who.session, now, now
+	if err := s.requireChecksListed(partRepos(parts)); err != nil {
+		return "", http.StatusBadRequest, err
 	}
+	now := s.taskNow()
+	stampParts(parts, who.session, now)
 	id, err := s.tasks.AddTaskWithParts(
 		store.Task{Title: strings.TrimSpace(req.Title), Status: taskq.Waiting, AfterIDs: after, Look: deref(req.Look), FiledBy: who.session, FilerPane: s.filerPaneOf(who.pane), WindowID: who.window, CreatedAt: now, UpdatedAt: now},
 		parts)
@@ -325,32 +326,48 @@ func (s *Server) fileTask(who taskFiler, req paneTaskReq) (string, int, error) {
 	}
 	s.mgr.TasksChanged()
 	s.filedStandsHelpersDown(who.pane, id)
-	return fileMessage(id, parts, after, deref(req.Look)) + s.noChecksWarning(parts) + s.todoFiled(req.Todo, id), 0, nil
+	return fileMessage(id, parts, after, deref(req.Look)) + s.todoFiled(req.Todo, id), 0, nil
 }
 
-// noChecksWarning warns of each part whose repo lists no checks, where the
-// daemon merges: the merge refuses such a repo, and finding that out only
-// after the whole build left a person with three stuck tasks (pairing-llm,
-// task #231). Where nothing merges a person merges by hand, and nothing is
-// said. A repo that cannot be read is logged and skipped: filing goes on.
-func (s *Server) noChecksWarning(parts []store.Part) string {
-	if s.taskSettler == nil || s.taskSettler.Rules().HandMerge {
-		return ""
+func stampParts(parts []store.Part, by string, now int64) {
+	for i := range parts {
+		parts[i].Status, parts[i].FiledBy, parts[i].CreatedAt, parts[i].UpdatedAt = taskq.Pending, by, now, now
 	}
-	var out strings.Builder
-	for _, p := range parts {
-		name := filepath.Base(p.RepoPath)
-		ok, trunk, err := taskq.ChecksListed(taskq.ExecGit{}, p.RepoPath)
+}
+
+func partRepos(parts []store.Part) []string {
+	repos := make([]string, len(parts))
+	for i, p := range parts {
+		repos[i] = p.RepoPath
+	}
+	return repos
+}
+
+// requireChecksListed refuses repos that list no checks (.claude/qa-gates on
+// their trunk) when the daemon merges automatically: otherwise the task builds
+// in full only to stop at merge time. Where hand-merge is on (or no settler is
+// wired) nothing is checked. A repo whose checks list cannot be read is logged
+// and skipped so transient git errors do not block filing.
+func (s *Server) requireChecksListed(repos []string) error {
+	if s.taskSettler == nil || s.taskSettler.Rules().HandMerge {
+		return nil
+	}
+	var missing []string
+	for _, repo := range repos {
+		name := filepath.Base(repo)
+		ok, trunk, err := taskq.ChecksListed(taskq.ExecGit{}, repo)
 		if err != nil {
 			log.Printf("tasks: could not read %s's checks list: %v", name, err)
 			continue
 		}
 		if !ok {
-			fmt.Fprintf(&out, " Warning: %s lists no checks (.claude/qa-gates on %s), so its merge will stop after the build. "+
-				"Add that file with the repo's check lines and commit it on %s before the build ends.", name, trunk, trunk)
+			missing = append(missing, fmt.Sprintf("%s (no .claude/qa-gates on %s)", name, trunk))
 		}
 	}
-	return out.String()
+	if len(missing) == 0 {
+		return nil
+	}
+	return fmt.Errorf("cannot file task: %s; add and commit .claude/qa-gates on each repo's trunk first (or enable hand-merge)", strings.Join(missing, ", "))
 }
 
 // filedStandsHelpersDown stands down the side helpers of the main session

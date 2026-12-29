@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -158,5 +159,35 @@ func TestReaderOfPanePopulatesCoworkerAndPartners(t *testing.T) {
 	rPlan := s.readerOfPane("p-plan", "")
 	if !rPlan.Planner || rPlan.Coworker || len(rPlan.Partners) != 0 {
 		t.Fatalf("planner reader should not have partners: %+v", rPlan)
+	}
+}
+
+type failingRunnerRows struct {
+	*threadRows
+	err error
+}
+
+func (f failingRunnerRows) RunnerSessions() ([]store.RunnerSession, error) {
+	return nil, f.err
+}
+
+func TestCreateCoworkerSession_RefusesWhenRunnerSessionsFails(t *testing.T) {
+	root := t.TempDir()
+	appDir := filepath.Join(root, "ccmux")
+	if err := os.MkdirAll(appDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, f, _ := sessionsServer(t, appDir)
+	rows := &threadRows{sessions: map[string]*store.RunnerSession{}}
+	sup := &coworkerSup{threadSup: &threadSup{fakeRunners: f, rows: rows}}
+	s.SetRunners(sup, failingRunnerRows{threadRows: rows, err: errors.New("db busy")})
+	s.SetSDKCatalog(allSDKs{})
+
+	w := callSessions(t, s, "POST", "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker"}`)
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("RunnerSessions error should return 500, got %d: %s", w.Code, w.Body)
+	}
+	if len(rows.sessions) != 0 {
+		t.Fatalf("no coworker session should be created on DB error, got %d", len(rows.sessions))
 	}
 }

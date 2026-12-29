@@ -267,7 +267,15 @@ func (s *Server) createCoworkerSession(w http.ResponseWriter, cwd, name, modelNa
 	}
 	s.coworkerMu.Lock()
 	defer s.coworkerMu.Unlock()
-	busName := threads.CoworkerBusName(ws.RepoPath, name, sdk, s.busNameTaken)
+	rows, err := s.runnerRows.RunnerSessions()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "reading active sessions: "+err.Error())
+		return
+	}
+	taken := func(candidate string) bool {
+		return s.repoNameTaken(candidate) || s.sessionNameIn(rows, candidate)
+	}
+	busName := threads.CoworkerBusName(ws.RepoPath, name, sdk, taken)
 	req := runner.NewSession{
 		Cwd: ws.RepoPath, Name: busName, Model: modelName, WorkspaceID: ws.ID,
 		Kind: store.SessionCoworker, Title: sessionTitle(title), Advisor: advisor, SDK: sdk, LLMAccount: llmAccount,
@@ -297,13 +305,6 @@ func (s *Server) coworkerWorkspace(named, cwd string) (*model.Workspace, int, st
 	return ws, 0, ""
 }
 
-func (s *Server) busNameTaken(name string) bool {
-	if s.repoNameTaken(name) {
-		return true
-	}
-	return s.sessionNameTaken(name)
-}
-
 func (s *Server) repoNameTaken(name string) bool {
 	for _, ws := range s.mgr.List() {
 		if ws.Agent == "" && (filepath.Base(ws.RepoPath) == name || ws.Name == name) {
@@ -313,11 +314,7 @@ func (s *Server) repoNameTaken(name string) bool {
 	return false
 }
 
-func (s *Server) sessionNameTaken(name string) bool {
-	rows, err := s.runnerRows.RunnerSessions()
-	if err != nil {
-		return false
-	}
+func (s *Server) sessionNameIn(rows []store.RunnerSession, name string) bool {
 	for _, row := range rows {
 		if row.Wanted == store.SessionDone {
 			continue

@@ -1,6 +1,7 @@
 package threads
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -270,5 +271,118 @@ func TestMigrateThreadsToCoworkers_LeavesThreadsAloneWhileWallsMayBeOn(t *testin
 	open, _ := st.OpenUserThreads()
 	if len(open) != 1 {
 		t.Fatalf("open threads = %d, want 1 left as it was", len(open))
+	}
+	if v, err := st.GetSetting(coworkerMigrationDoneKey); err != nil || v != "" {
+		t.Fatalf("done-mark must not be set when walls blocked migration: got %q err=%v", v, err)
+	}
+
+	// Once walls are off, migration runs and sets the done-mark.
+	svc.MigrateThreadsToCoworkers(MigrateHooks{WallsMayBeOn: func() bool { return false }})
+	got, _ = st.RunnerSession("lead")
+	if got.Kind != store.SessionCoworker || got.ThreadID != 0 {
+		t.Fatalf("lead should be migrated once walls allow: %+v", got)
+	}
+	if v, err := st.GetSetting(coworkerMigrationDoneKey); err != nil || v != "1" {
+		t.Fatalf("done-mark should be set after migration: got %q err=%v", v, err)
+	}
+}
+
+// A thread created after the one-time migration has completed must NOT be
+// converted on subsequent daemon startups.
+func TestMigrateThreadsToCoworkers_DoneMarkSkipsLaterThreads(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := filepath.Join(root, "hq")
+	initGitRepo(t, repo)
+
+	svc := &Service{
+		St: st, Sessions: &fakeSessions{st: st},
+		Host:   &fakeHost{window: "w1", list: []*model.Workspace{{ID: "ws-hq", Name: "hq", RepoPath: repo}}},
+		Lander: taskq.Lander{Git: taskq.ExecGit{}, MergeGit: taskq.ExecGit{}, Tag: "threads"},
+		Now:    func() time.Time { return time.UnixMilli(5000) },
+	}
+
+	// First startup with no open threads marks migration done.
+	svc.MigrateThreadsToCoworkers(MigrateHooks{})
+	if v, err := st.GetSetting(coworkerMigrationDoneKey); err != nil || v != "1" {
+		t.Fatalf("done-mark after clean startup: got %q err=%v", v, err)
+	}
+
+	// A new user thread is created later.
+	th, err := st.AddThread(store.Thread{Group: "w1", LeadSession: "lead-new", Title: "Later", State: store.ThreadOpen, CreatedAt: 10, UpdatedAt: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddRunnerSession(store.RunnerSession{
+		ID: "lead-new", Name: "hq-thread-new", Cwd: repo, Wanted: store.SessionRunning, PaneID: "p-new",
+		WorkspaceID: "ws-hq", ThreadID: th.ID, Role: store.RoleLead, Repo: repo, CreatedAt: 10,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Second startup skips migration immediately; the new thread stays untouched.
+	var synced []string
+	svc.MigrateThreadsToCoworkers(MigrateHooks{
+		SyncSession: func(s store.RunnerSession) { synced = append(synced, s.ID) },
+	})
+	if len(synced) != 0 {
+		t.Fatalf("second startup should skip migration, synced=%v", synced)
+	}
+	got, _ := st.RunnerSession("lead-new")
+	if got.Kind == store.SessionCoworker || got.ThreadID != th.ID {
+		t.Fatalf("thread created after done-mark must not be converted: %+v", got)
+	}
+}
+
+type failConvertStore struct {
+	*store.SQLite
+	err error
+}
+
+func (f failConvertStore) ConvertThreadToCoworker(string, string, string, int64) error {
+	return f.err
+}
+
+// If ConvertThreadToCoworker fails, a clean worktree must NOT be deleted on
+// disk and the done-mark must NOT be set.
+func TestMigrateThreadsToCoworkers_ConvertFailureKeepsWorktree(t *testing.T) {
+	root := t.TempDir()
+	st, err := store.Open(filepath.Join(root, "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	repo := filepath.Join(root, "hq")
+	initGitRepo(t, repo)
+	wt := filepath.Join(root, "worktrees", "hq", "thread-1")
+	gitRun(t, repo, "worktree", "add", "-b", "thread/1-clean", wt, "main")
+
+	th, _ := st.AddThread(store.Thread{Group: "w1", LeadSession: "lead-1", Title: "Clean", State: store.ThreadOpen, CreatedAt: 1, UpdatedAt: 1})
+	if err := st.AddRunnerSession(store.RunnerSession{
+		ID: "lead-1", Name: "hq-thread-1", Cwd: wt, Wanted: store.SessionRunning, PaneID: "p1",
+		WorkspaceID: "ws-hq", ThreadID: th.ID, Role: store.RoleLead, Repo: repo, Worktree: wt, Branch: "thread/1-clean", CreatedAt: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	execGit := taskq.ExecGit{}
+	svc := &Service{
+		St:       failConvertStore{SQLite: st, err: errors.New("db locked")},
+		Sessions: &fakeSessions{st: st},
+		Host:     &fakeHost{window: "w1", list: []*model.Workspace{{ID: "ws-hq", Name: "hq", RepoPath: repo}}},
+		Lander:   taskq.Lander{Git: execGit, MergeGit: execGit, Tag: "threads"},
+		Now:      func() time.Time { return time.UnixMilli(5000) },
+	}
+	svc.MigrateThreadsToCoworkers(MigrateHooks{})
+
+	if _, err := os.Stat(wt); err != nil {
+		t.Fatalf("clean worktree must remain on disk when ConvertThreadToCoworker fails: %v", err)
+	}
+	if v, err := st.GetSetting(coworkerMigrationDoneKey); err != nil || v != "" {
+		t.Fatalf("done-mark must not be set when a thread failed to convert: got %q err=%v", v, err)
 	}
 }

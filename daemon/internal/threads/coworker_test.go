@@ -52,6 +52,17 @@ func TestCoworkerBusNameSlugsAndCollisions(t *testing.T) {
 	if got := CoworkerBusName("/r/ccmux", "planner", store.SDKClaude, isTaken); got != "ccmux-planner-2" {
 		t.Fatalf("planner suffix must stay reserved: got %q, want ccmux-planner-2", got)
 	}
+	for _, hint := range []string{"for", "for-hq", "ccmux-for-hq", "task", "task-5", "ccmux-task-5"} {
+		got := CoworkerBusName("/r/ccmux", hint, store.SDKClaude, isTaken)
+		if got == "ccmux-for" || strings.HasPrefix(got, "ccmux-for-") || got == "ccmux-task" || strings.HasPrefix(got, "ccmux-task-") {
+			t.Fatalf("reserved prefix leaked for hint %q: got %q", hint, got)
+		}
+		taken[got] = true
+		got2 := CoworkerBusName("/r/ccmux", hint, store.SDKClaude, isTaken)
+		if got2 == got || strings.HasPrefix(got2, "ccmux-for-") || strings.HasPrefix(got2, "ccmux-task-") {
+			t.Fatalf("reserved prefix or collision on suffix for hint %q: got %q", hint, got2)
+		}
+	}
 }
 
 func TestCoworkerSideHelpersDistinctFromMainAndIsolated(t *testing.T) {

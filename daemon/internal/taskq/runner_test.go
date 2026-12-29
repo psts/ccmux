@@ -264,15 +264,25 @@ func (g *fakeGit) TrunkBlocked(repo, trunk string) (FolderBlock, error) {
 }
 
 // Ahead is 1 (work to land) unless the test put the repo's work in its
-// trunk already (inTrunk).
-func (g *fakeGit) Ahead(repo, trunk, rev string) (int, error) {
+// trunk already (inTrunk). dir may be the repo path or one of its worktrees.
+func (g *fakeGit) Ahead(dir, trunk, rev string) (int, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if err := g.aheadErr[repo]; err != nil {
+	if err := g.aheadErr[dir]; err != nil {
 		return 0, err
 	}
-	if g.inTrunk[repo] {
+	for repo, err := range g.aheadErr {
+		if err != nil && strings.Contains(dir, filepath.Base(repo)+"-") {
+			return 0, err
+		}
+	}
+	if g.inTrunk[dir] {
 		return 0, nil
+	}
+	for repo, in := range g.inTrunk {
+		if in && strings.Contains(dir, filepath.Base(repo)+"-") {
+			return 0, nil
+		}
 	}
 	return 1, nil
 }

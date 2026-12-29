@@ -46,6 +46,8 @@ type Store interface {
 	RunnerSession(id string) (*store.RunnerSession, error)
 	RunnerSessions() ([]store.RunnerSession, error)
 	ConvertThreadToCoworker(id, name, cwd string, now int64) error
+	GetSetting(key string) (string, error)
+	SetSetting(key, value string) error
 }
 
 // Sessions is the runner supervisor as a thread uses it.

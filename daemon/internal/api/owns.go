@@ -1,6 +1,7 @@
 package api
 
 import (
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -97,6 +98,7 @@ func (s *Server) partnersOf(ws *model.Workspace, selfID string) []buscontext.Cow
 	}
 	rows, err := s.runnerRows.RunnerSessions()
 	if err != nil {
+		log.Printf("owns: partner sessions for workspace %s not read: %v", ws.ID, err)
 		return nil
 	}
 	var out []buscontext.Coworker
