@@ -1845,12 +1845,20 @@
     }
   }
 
+  function loadAccounts() {
+    return call("GET", "/v1/settings").then((r) => {
+      S.accounts = Model.claudeAccounts(r && r.llmAccounts);
+      drawAll();
+    }).catch(() => {});
+  }
+
   async function boot() {
     const settingsPage = new URLSearchParams(location.search).get("settings");
     wireComposer();
     wireHead();
     Follow.wire();
     document.addEventListener("keydown", onKey);
+    document.addEventListener("ccmux-accounts-changed", () => { S.accountModels.clear(); loadAccounts(); });
     document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); if (document.visibilityState === "hidden") Keys.hidden(); });
     window.addEventListener("popstate", () => {
       const sel = R.parseThread(location.search);
@@ -1861,7 +1869,7 @@
     if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });
     S.user = await identity();
     call("GET", "/v1/sdks").then((r) => { S.sdks = (r && r.sdks) || []; drawAll(); }).catch(() => {});
-    call("GET", "/v1/settings").then((r) => { S.accounts = Model.claudeAccounts(r && r.llmAccounts); drawAll(); }).catch(() => {});
+    loadAccounts();
     await Side.load(); // before the first draw, so the groups do not jump into place
     Phone.land(Side.keepAlone(R.THREADS));
     Tasks.refresh();

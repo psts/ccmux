@@ -4703,3 +4703,35 @@ test("draft thread with custom account posts llmAccount with empty advisor and i
   const thPost = p.posts().find((c) => c.url === "/v1/threads");
   assert.deepEqual(thPost.body, { workspaceId: "ws1", llmAccount: "openrouter", model: "deepseek/deepseek-r1", advisor: "" });
 });
+
+test("ccmux-accounts-changed reloads S.accounts and shows #account-box without a page reload", async () => {
+  let currentAccounts = [{ name: "sub", kind: "claude", manualOnly: false }];
+  let modelFetches = 0;
+  const p = await boot({
+    sessions: [lead],
+    search: "?s=" + lead.id,
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: currentAccounts })],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => { modelFetches++; return { models: ["deepseek/deepseek-r1"] }; }],
+      [new RegExp(`^POST /v1/sessions/${lead.id}/account$`), () => ({ account: "openrouter", model: "" })],
+    ],
+  });
+  assert.equal(p.$("account-box").classList.contains("hidden"), true, "hidden when only default claude account exists");
+
+  // User adds openrouter in Settings > Accounts -> event fires -> #account-box appears live.
+  currentAccounts = customAccounts;
+  p.doc.dispatchEvent({ type: "ccmux-accounts-changed" });
+  await p.settle();
+  assert.equal(p.$("account-box").classList.contains("hidden"), false, "account picker appears immediately after saving account");
+
+  p.$("account").value = "openrouter";
+  p.$("account").onchange({ target: { value: "openrouter" } });
+  await p.settle();
+  assert.equal(modelFetches, 1);
+
+  // Another save in Settings > Accounts clears cached account models so they re-fetch.
+  p.doc.dispatchEvent({ type: "ccmux-accounts-changed" });
+  await p.settle();
+  assert.equal(modelFetches, 2, "cached account models cleared and refreshed after account edit");
+});
