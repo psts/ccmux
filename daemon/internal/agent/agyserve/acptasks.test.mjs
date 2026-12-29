@@ -119,3 +119,32 @@ test("bound subagents drop on completeSubagents, re-track on completed send_mess
   assert.equal(t.clear(), true);
   assert.equal(t.observe(call("tool_call", "s3", "send_message", "completed", { Recipient: "sub-2" }), toolNameOf), false);
 });
+
+test("invoke_subagent abort, send_message meta.at with empty rawInput, and non-completed manage_subagents are handled cleanly", () => {
+  let now = 100;
+  const t = new LiveTasks(() => now);
+  // in_progress -> cancelled and in_progress -> failed both drop the subagent cleanly.
+  for (const status of ["cancelled", "failed"]) {
+    assert.equal(t.observe(call("tool_call", "ab-" + status, "invoke_subagent", "in_progress", { Role: "R" }), toolNameOf), true);
+    assert.equal(t.observe({ sessionUpdate: "tool_call_update", toolCallId: "ab-" + status, status }, toolNameOf), true);
+    assert.equal(t.hasSubagents(), false);
+  }
+  assert.equal(t.observe(call("tool_call", "ab-init", "invoke_subagent", "cancelled", { Role: "R" }), toolNameOf), false);
+
+  // Bind and complete a subagent, then send_message where completed arrives later with empty rawInput: {}.
+  assert.equal(t.observe(call("tool_call", "c1", "invoke_subagent", "in_progress", { Role: "Rev", TypeName: "rev" }), toolNameOf), true);
+  t.bindSubagent("c1", "sub-1");
+  t.completeSubagents(["c1"]);
+  now = 500;
+  assert.equal(t.observe(call("tool_call", "s1", "send_message", "in_progress", { Recipient: "sub-1" }), toolNameOf), false);
+  now = 580;
+  assert.equal(t.observe({ sessionUpdate: "tool_call_update", toolCallId: "s1", status: "completed", rawInput: {} }, toolNameOf), true);
+  assert.equal(t.list()[0].since, 500, "preserves in_progress meta.at instead of completed time and keeps cached Recipient");
+
+  // Failed/error/cancelled manage_subagents must leave active subagents untouched.
+  for (const status of ["failed", "error", "cancelled"]) {
+    assert.equal(t.observe(call("tool_call", "mk-" + status, "manage_subagents", "in_progress", { Action: "kill_all" }), toolNameOf), false);
+    assert.equal(t.observe({ sessionUpdate: "tool_call_update", toolCallId: "mk-" + status, status }, toolNameOf), false);
+  }
+  assert.equal(t.list().length, 1);
+});

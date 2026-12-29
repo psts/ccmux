@@ -1049,8 +1049,6 @@ export class AgyAgent {
   watchDetached(delayMs = this.bgPollMs) {
     if (this.bgTimer) clearTimeout(this.bgTimer);
     this.bgTimer = null;
-    if (this.subTimer) clearTimeout(this.subTimer);
-    this.subTimer = null;
     if (this.stopping || !this.tasks.hasDetached()) return;
     this.bgTimer = setTimeout(() => {
       this.bgTimer = null;
@@ -1110,8 +1108,6 @@ export class AgyAgent {
   endTasks() {
     if (this.bgTimer) clearTimeout(this.bgTimer);
     this.bgTimer = null;
-    if (this.subTimer) clearTimeout(this.subTimer);
-    this.subTimer = null;
     if (this.subTimer) clearTimeout(this.subTimer);
     this.subTimer = null;
     this.subagents.reset();

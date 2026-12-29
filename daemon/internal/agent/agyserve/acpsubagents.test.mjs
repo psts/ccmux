@@ -129,3 +129,33 @@ test("SubagentWatcher handles follow-up wakes, mid-write JSON retry, corrupt/IO 
   wErr.scan(brain, followUp);
   assert.equal(fsLogs.length, 2, "logs readdir failure once per dir (subagents + messages), not on repeat polls");
 });
+
+test("SubagentWatcher preserves createdMs across rewrites and recovers mid-write or updated corrupt JSON", (t) => {
+  const { brain, subDir, msgDir } = makeBrainFixture(t);
+  const t0 = 1_800_000_000_000;
+  // 1. Unclaimed subagent seen at t0, rewritten as killed much later: createdMs must stay t0 so a new call does not bind it.
+  writeAt(join(subDir, "old-unclaimed.json"), { conversationId: "old-unclaimed", subagentDescriptor: { typeName: "rev", role: "Worker" }, state: "SUBAGENT_STATE_ALIVE" }, t0);
+  const w = new SubagentWatcher();
+  w.scan(brain, [{ callID: "probe", role: "Other", typeName: "other", since: t0, convId: "" }]);
+  const later = t0 + SPAWN_SKEW_MS + 5000;
+  writeAt(join(subDir, "old-unclaimed.json"), { conversationId: "old-unclaimed", subagentDescriptor: { typeName: "rev", role: "Worker" }, state: "SUBAGENT_STATE_KILLED" }, later);
+  assert.deepEqual(w.scan(brain, [{ callID: "c-new", role: "Worker", typeName: "rev", since: later + 500, convId: "" }]), { bound: [], done: [] });
+
+  // 2. Corrupt message JSON fails twice at mtime1 (logs once, stops reading), then recovers when mtime advances to mtime2.
+  const logs = [];
+  let msgReads = 0;
+  const baseFS = { readdir: (d) => w.fs.readdir(d), stat: (p) => w.fs.stat(p), readFile: (p) => { if (p.includes("m-rec.json")) msgReads++; return w.fs.readFile(p); } };
+  const w2 = new SubagentWatcher(baseFS, { log: (m) => logs.push(m) });
+  writeAt(join(subDir, "sub-r.json"), { conversationId: "sub-r", subagentDescriptor: { typeName: "rev", role: "Rec" }, state: "SUBAGENT_STATE_ALIVE" }, later);
+  const recMsg = join(msgDir, "m-rec.json");
+  writeAt(recMsg, "{partial", later + 100);
+  const act = [{ callID: "cr", role: "Rec", typeName: "rev", since: later, convId: "sub-r" }];
+  assert.deepEqual(w2.scan(brain, act).done, []);
+  assert.deepEqual(w2.scan(brain, act).done, []);
+  assert.equal(logs.length, 1);
+  assert.equal(msgReads, 2);
+  assert.deepEqual(w2.scan(brain, act).done, []);
+  assert.equal(msgReads, 2, "unchanged corrupt mtime does not re-read");
+  writeAt(recMsg, { sender: "sub-r", timestamp: new Date(later + 200).toISOString() }, later + 200);
+  assert.deepEqual(w2.scan(brain, act).done, ["cr"], "recovers once mtime advances with valid JSON");
+});

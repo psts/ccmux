@@ -1704,9 +1704,15 @@ test("AgyAgent prunes subagents on saysSomething (throttled) and skips brain dir
     const files = {};
     const stub = makeStubACP();
     stub.acp.newSession = async () => ({ sessionId: "acp-sub-2" });
+    let scanReads = 0;
+    const realFS = {
+      readdir: (d) => { scanReads++; return readdirSync(d); },
+      stat: statSync,
+      readFile: (p) => readFileSync(p, "utf8"),
+    };
     const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/sub2.state.json", "--session-auto", "conv-sub2", "--agy", "/usr/bin/agy"]);
     const agent = new AgyAgent(o, {
-      cwd: "/repo", env: { HOME: home }, now: () => now, subPollMs: 60000,
+      cwd: "/repo", env: { HOME: home }, now: () => now, subPollMs: 60000, subagentFS: realFS,
       readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
       writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
       exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
@@ -1720,10 +1726,19 @@ test("AgyAgent prunes subagents on saysSomething (throttled) and skips brain dir
     writeFileSync(join(brain, "subagents", "fast-1.json"), JSON.stringify({
       conversationId: "fast-1", subagentDescriptor: { typeName: "code-reviewer", role: "Fast Reviewer" }, state: "SUBAGENT_STATE_ALIVE",
     }));
+    // First chunk scans (2 readdirs: subagents + messages); rapid follow-up chunks within <250ms are throttled.
+    now += 300;
+    stub.triggerUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "A" } });
+    const afterFirst = scanReads;
+    assert.ok(afterFirst > 0);
+    now += 50;
+    stub.triggerUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "B" } });
+    stub.triggerUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "C" } });
+    assert.equal(scanReads, afterFirst, "chunks within 250ms throttle window do not re-scan disk");
+    // Once >=250ms elapses, next chunk scans and prunes the reported subagent immediately without waiting for subPollMs.
     writeFileSync(join(brain, "messages", "m-fast.json"), JSON.stringify({
       sender: "fast-1", timestamp: new Date(now + 10).toISOString(), content: "done",
     }));
-    // With subPollMs=60000, an incoming agent_message_chunk prunes immediately without waiting on the timer.
     now += 300;
     stub.triggerUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
     assert.deepEqual(agent.info.tasks, []);
@@ -1747,6 +1762,55 @@ test("AgyAgent prunes subagents on saysSomething (throttled) and skips brain dir
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(touched, false);
     await oc.shutdown();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("watchDetached ticks do not cancel subagent polling while a detached daemon runs", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ccmux-agy-subdet-"));
+  try {
+    const brain = join(home, ".gemini", "antigravity-cli", "brain", "acp-det-1", ".system_generated");
+    mkdirSync(join(brain, "subagents"), { recursive: true });
+    mkdirSync(join(brain, "messages"), { recursive: true });
+    const files = {};
+    const stub = makeStubACP();
+    stub.acp.newSession = async () => ({ sessionId: "acp-det-1" });
+    const now = Date.now();
+    const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/det.state.json", "--session-auto", "conv-det", "--agy", "/usr/bin/agy"]);
+    const agent = new AgyAgent(o, {
+      cwd: "/repo", env: { HOME: home }, now: () => now, bgPollMs: 15, subPollMs: 25,
+      readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: stub.factory,
+    });
+    agent.countCommandProcs = () => 1; // keep detached daemon alive across bgPollMs ticks
+    await agent.preload();
+
+    // Turn 1 starts a detached daemon; endTurnTasks keeps it detached and arms bgTimer.
+    stub.triggerUpdate({
+      sessionUpdate: "tool_call", toolCallId: "d1", name: "run_command", kind: "execute", status: "in_progress",
+      rawInput: { CommandLine: "npm run dev", IsDaemon: true, toolSummary: "Dev server" },
+    });
+    agent.endTurnTasks();
+    assert.equal(agent.tasks.hasDetached(), true);
+
+    // Turn 2 launches a subagent; let watchDetached tick before the subagent reports back.
+    stub.triggerUpdate({
+      sessionUpdate: "tool_call", toolCallId: "c1", name: "invoke_subagent", kind: "other", status: "in_progress",
+      rawInput: { TypeName: "code-reviewer", Role: "Reviewer", Prompt: "Check" },
+    });
+    writeFileSync(join(brain, "subagents", "sub-d.json"), JSON.stringify({
+      conversationId: "sub-d", subagentDescriptor: { typeName: "code-reviewer", role: "Reviewer" }, state: "SUBAGENT_STATE_ALIVE",
+    }));
+    await new Promise((r) => setTimeout(r, 40)); // bgPollMs (15ms) ticks at least twice
+    writeFileSync(join(brain, "messages", "m-d.json"), JSON.stringify({
+      sender: "sub-d", timestamp: new Date(now + 100).toISOString(), content: "done",
+    }));
+    await new Promise((r) => setTimeout(r, 70));
+    assert.deepEqual(agent.info.tasks.map((t) => t.description), ["Dev server"], "subagent pruned while detached daemon stays");
+    await agent.shutdown();
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

@@ -188,11 +188,8 @@ export class SubagentWatcher {
         this.seenMessages.add(name);
         continue;
       }
-      const { doc, skip } = this.readJSON(path, st.mtimeMs);
-      if (!doc || typeof doc !== "object") {
-        if (skip) this.seenMessages.add(name);
-        continue;
-      }
+      const { doc } = this.readJSON(path, st.mtimeMs);
+      if (!doc || typeof doc !== "object") continue;
       this.seenMessages.add(name);
       const sender = String(doc.sender || "");
       if (!sender) continue;
