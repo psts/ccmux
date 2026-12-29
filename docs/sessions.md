@@ -105,7 +105,9 @@ fresh); its typed `/clear` is refused with that.
   - **Antigravity and OpenCode:** calls
     `acp.setConfigOption(sessionId, "model", base)` in `agyserve/agyagent.mjs`
     and refreshes `info.model`, `info.models`, and `info.effort` from the
-    returned ACP `configOptions`.
+    returned ACP `configOptions`. An effort agy refuses is logged and the
+    model switch stands; a timeout or crash on that call is an error, so the
+    API answers `"on the next restart"`.
 - **Restart-only fallback:** when the session is asleep, has a pending SDK or
   account switch (checked via `Supervisor.RunningTarget` against the running
   spec on disk), runs on a third-party Claude account (where Claude Code's

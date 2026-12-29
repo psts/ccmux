@@ -1383,8 +1383,12 @@ export class AgyAgent {
     }
     this.o.model = next;
     const patch = this.modelPatchFromAcp(base, res);
-    await this.reapplyModelEffort(this.o.effort || effort, patch);
-    this.learn(patch);
+    try {
+      await this.reapplyModelEffort(this.o.effort || effort, patch);
+    } finally {
+      // Also when the effort call crashed: ACP already confirmed the model.
+      this.learn(patch);
+    }
   }
 
   async reapplyModelEffort(wantEffort, patch) {
@@ -1393,6 +1397,8 @@ export class AgyAgent {
       await this.acp.setConfigOption(this.acpSessionId, this.effortConfigId, wantEffort);
       patch.effort = wantEffort;
     } catch (err) {
+      // Only agy's own "no" (a JSON-RPC code) leaves the switch standing.
+      if (typeof err?.code !== "number") throw err;
       this.log(`! could not set effort ${wantEffort}: ${err && err.message ? err.message : err}`);
     }
   }

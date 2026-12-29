@@ -156,3 +156,49 @@ func TestModelHotswapsOnRunningSessionAndDefersWhenUnsafe(t *testing.T) {
 		t.Fatalf("what reached the runner: %v", r.proc.did)
 	}
 }
+
+// postModel sets s1's model and fails the test unless the answer says it
+// applies as wanted.
+func (r *streamRig) postModel(model, applies string) {
+	r.t.Helper()
+	w := callSessions(r.t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"`+model+`"}`)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"`+applies+`"`) {
+		r.t.Fatalf("model %s, want applies %q: %d %s", model, applies, w.Code, w.Body)
+	}
+}
+
+// Whether an account is third-party is not guessed when the account list
+// cannot be read: the model is saved and waits for a restart.
+func TestAnUnreadableAccountListDefersTheModelToARestart(t *testing.T) {
+	r := newStreamRig(t)
+	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	llm := llmproxy.New(st)
+	accs := []llmproxy.Account{{Name: "claude-work", Kind: "claude", APIKey: "sk-ant-oat01-work"}}
+	if err := llm.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.srv.llm = llm
+	r.rows.setTarget(store.SDKClaude, "claude-work")
+	r.sup.runningTarget = map[string][2]string{"s1": {store.SDKClaude, "claude-work"}}
+
+	// With a readable list the same session takes the model live.
+	r.postModel("opus", "now")
+
+	if err := st.SetSetting("llm_accounts", "{not json"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := llm.AccountByName("claude-work"); err == nil {
+		t.Fatal("the corrupt account list was read without an error")
+	}
+	r.postModel("sonnet", "on the next restart")
+	if !slices.Contains(r.sup.models, "sonnet") {
+		t.Fatalf("not saved for the next start: %q", r.sup.models)
+	}
+	if !slices.Equal(r.proc.did, []string{"model opus"}) {
+		t.Fatalf("what reached the runner: %v", r.proc.did)
+	}
+}

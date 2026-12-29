@@ -1562,25 +1562,26 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
   }
 });
 
-test("AgyAgent.setModel hotswaps Antigravity model, preserves pinned effort, and separates refusals from crashes", async () => {
+// hotswapAgent is a ready Antigravity agent whose agy reports "medium" as the
+// effort after every model change. Set fail.effort to an error and the effort
+// call throws it.
+async function hotswapAgent() {
   const files = {};
   const logs = [];
+  const fail = { effort: null };
   const stub = makeStubACP();
-  let failEffort = false;
   stub.acp.setConfigOption = async (sid, cid, val) => {
     stub.acp.calls.push(["setConfigOption", sid, cid, val]);
     if (cid === "model" && val === "unknown-model") throw Object.assign(new Error("Unknown model ID: unknown-model"), { code: -32602 });
     if (cid === "model" && val === "crash-model") throw new Error("ACP request timed out");
-    if (cid === "thought_level" && failEffort) throw new Error("unsupported effort");
-    if (cid === "model") {
-      return {
-        configOptions: [
-          { id: "model", currentValue: val, options: [{ value: "gemini-4-neon", name: "Neon" }, { value: "gemini-4-carbon", name: "Carbon" }] },
-          { id: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }] },
-        ],
-      };
-    }
-    return {};
+    if (cid === "thought_level" && fail.effort) throw fail.effort;
+    if (cid !== "model") return {};
+    return {
+      configOptions: [
+        { id: "model", currentValue: val, options: [{ value: "gemini-4-neon", name: "Neon" }, { value: "gemini-4-carbon", name: "Carbon" }] },
+        { id: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }] },
+      ],
+    };
   };
   const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/m.state.json", "--session-auto", "conv-m", "--agy", "/usr/bin/agy"]);
   const agent = new AgyAgent(o, {
@@ -1596,22 +1597,27 @@ test("AgyAgent.setModel hotswaps Antigravity model, preserves pinned effort, and
     createACPClient: stub.factory,
   });
   await agent.preload();
+  return { agent, stub, logs, fail };
+}
+
+test("AgyAgent.setModel hotswaps Antigravity model, preserves pinned effort, and separates refusals from crashes", async () => {
+  const { agent, logs, fail } = await hotswapAgent();
   await agent.setModel("gemini-4-carbon-high");
   assert.equal(agent.info.model, "gemini-4-carbon");
   assert.equal(agent.info.effort, "high");
   assert.deepEqual(agent.info.models.find((m) => m.value === "gemini-4-carbon").efforts, ["low", "medium", "high"]);
 
-  // Pinned effort via setEffort survives subsequent model hotswap; failed effort reapply logs and keeps ACP default.
+  // Pinned effort via setEffort survives subsequent model hotswap; refused effort reapply logs and keeps ACP default.
   await agent.setEffort("low");
   assert.equal(agent.o.effort, "low");
   await agent.setModel("gemini-4-neon-high");
   assert.equal(agent.info.effort, "low", "explicit pinned effort takes precedence over slug suffix");
-  failEffort = true;
+  fail.effort = Object.assign(new Error("unsupported effort"), { code: -32602 });
   await agent.setModel("gemini-4-carbon");
   assert.equal(agent.info.model, "gemini-4-carbon");
-  assert.equal(agent.info.effort, "medium", "failed effort reapply keeps ACP-reported default");
+  assert.equal(agent.info.effort, "medium", "refused effort reapply keeps ACP-reported default");
   assert.ok(logs.some((l) => l.includes("could not set effort low")));
-  failEffort = false;
+  fail.effort = null;
 
   // JSON-RPC error -> 409 refusal; transport/timeout -> unrefused 500; bare suffix & non-runner -> refused.
   await assert.rejects(agent.setModel("unknown-model"), (e) => e.refused && /Unknown model ID/.test(e.message));
@@ -1620,6 +1626,32 @@ test("AgyAgent.setModel hotswaps Antigravity model, preserves pinned effort, and
   await assert.rejects(agent.setModel(""), (e) => e.refused && /no model named/.test(e.message));
   agent.turns = null;
   await assert.rejects(agent.setModel("gemini-4-neon"), (e) => e.refused && /only a session runner/.test(e.message));
+  await agent.shutdown();
+});
+
+test("AgyAgent.setModel rejects when agy crashes on the effort call, and still publishes the confirmed model", async () => {
+  const { agent, logs, fail } = await hotswapAgent();
+  await agent.setEffort("low");
+  fail.effort = new Error("ACP request timed out");
+  await assert.rejects(agent.setModel("gemini-4-carbon"), (e) => e === fail.effort && !e.refused);
+  assert.equal(agent.info.model, "gemini-4-carbon");
+  assert.equal(agent.info.effort, "medium", "the effort ACP reported, not the one that never landed");
+  assert.ok(!logs.some((l) => l.includes("could not set effort")));
+  await agent.shutdown();
+});
+
+test("AgyAgent.setModel applies the slug's effort suffix once the pinned effort is cleared", async () => {
+  const { agent, stub } = await hotswapAgent();
+  await agent.setEffort("low");
+  await agent.setModel("gemini-4-carbon-high");
+  assert.equal(agent.info.effort, "low", "the pin wins over the suffix");
+  await agent.setEffort("");
+  assert.equal(agent.o.effort, "");
+  await agent.setModel("gemini-4-neon-high");
+  assert.equal(agent.info.model, "gemini-4-neon");
+  assert.equal(agent.info.effort, "high");
+  const last = stub.acp.calls.filter((c) => c[0] === "setConfigOption").at(-1);
+  assert.deepEqual(last.slice(2), ["thought_level", "high"]);
   await agent.shutdown();
 });
 
