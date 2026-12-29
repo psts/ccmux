@@ -25,9 +25,10 @@ const (
 )
 
 const (
-	defaultBackoffMin    = 1 * time.Second
-	defaultBackoffMax    = 30 * time.Second
-	defaultProbeInterval = 200 * time.Millisecond
+	defaultBackoffMin      = 1 * time.Second
+	defaultBackoffMax      = 30 * time.Second
+	defaultProbeInterval   = 200 * time.Millisecond
+	defaultStabilityWindow = 5 * time.Second
 )
 
 // Store is the persistence slice Manager needs.
@@ -72,12 +73,13 @@ func ConnectionParamsChanged(a, b store.Tunnel) bool {
 
 // Options configures optional hooks and timings (primarily for tests).
 type Options struct {
-	Runner        Runner
-	Probe         func(ctx context.Context, addr string) error
-	Now           func() time.Time
-	BackoffMin    time.Duration
-	BackoffMax    time.Duration
-	ProbeInterval time.Duration
+	Runner          Runner
+	Probe           func(ctx context.Context, addr string) error
+	Now             func() time.Time
+	BackoffMin      time.Duration
+	BackoffMax      time.Duration
+	ProbeInterval   time.Duration
+	StabilityWindow time.Duration
 }
 
 type tunnelRun struct {
@@ -88,13 +90,14 @@ type tunnelRun struct {
 
 // Manager supervises host-side SSH tunnel processes.
 type Manager struct {
-	st            Store
-	runner        Runner
-	probe         func(ctx context.Context, addr string) error
-	now           func() time.Time
-	backoffMin    time.Duration
-	backoffMax    time.Duration
-	probeInterval time.Duration
+	st              Store
+	runner          Runner
+	probe           func(ctx context.Context, addr string) error
+	now             func() time.Time
+	backoffMin      time.Duration
+	backoffMax      time.Duration
+	probeInterval   time.Duration
+	stabilityWindow time.Duration
 
 	mu      sync.Mutex
 	baseCtx context.Context
@@ -107,17 +110,18 @@ type Manager struct {
 // New constructs a tunnel Manager backed by st.
 func New(st Store, opts ...Options) *Manager {
 	m := &Manager{
-		st:            st,
-		runner:        defaultRunner(),
-		probe:         defaultTCPProbe,
-		now:           time.Now,
-		backoffMin:    defaultBackoffMin,
-		backoffMax:    defaultBackoffMax,
-		probeInterval: defaultProbeInterval,
-		baseCtx:       context.Background(),
-		runs:          map[string]*tunnelRun{},
-		status:        map[string]Status{},
-		gens:          map[string]uint64{},
+		st:              st,
+		runner:          defaultRunner(),
+		probe:           defaultTCPProbe,
+		now:             time.Now,
+		backoffMin:      defaultBackoffMin,
+		backoffMax:      defaultBackoffMax,
+		probeInterval:   defaultProbeInterval,
+		stabilityWindow: defaultStabilityWindow,
+		baseCtx:         context.Background(),
+		runs:            map[string]*tunnelRun{},
+		status:          map[string]Status{},
+		gens:            map[string]uint64{},
 	}
 	if len(opts) > 0 {
 		m.applyOptions(opts[0])
@@ -143,6 +147,9 @@ func (m *Manager) applyOptions(o Options) {
 	}
 	if o.ProbeInterval > 0 {
 		m.probeInterval = o.ProbeInterval
+	}
+	if o.StabilityWindow > 0 {
+		m.stabilityWindow = o.StabilityWindow
 	}
 }
 
@@ -305,14 +312,13 @@ func (m *Manager) List() ([]ActiveTunnel, error) {
 
 // AllowedFor returns all configured tunnels authorized for repoKey or windowID,
 // paired with their live status.
-func (m *Manager) AllowedFor(repoKey, windowID string) []ActiveTunnel {
+func (m *Manager) AllowedFor(repoKey, windowID string) ([]ActiveTunnel, error) {
 	if repoKey == "" && windowID == "" {
-		return nil
+		return nil, nil
 	}
 	list, err := m.st.ListTunnels()
 	if err != nil {
-		log.Printf("tunnels: list failed while resolving scopes: %v", err)
-		return nil
+		return nil, err
 	}
 	var out []ActiveTunnel
 	for _, t := range list {
@@ -320,7 +326,7 @@ func (m *Manager) AllowedFor(repoKey, windowID string) []ActiveTunnel {
 			out = append(out, ActiveTunnel{Tunnel: t, Status: m.Status(t.ID)})
 		}
 	}
-	return out
+	return out, nil
 }
 
 // Delete stops a tunnel (if running), clears its live status, and removes it
@@ -361,7 +367,7 @@ func (m *Manager) supervise(ctx context.Context, run *tunnelRun, t store.Tunnel)
 	defer close(run.done)
 	backoff := m.backoffMin
 	for attempt := 0; ; attempt++ {
-		connected, fatal, err := m.runAttempt(ctx, run.gen, t, attempt)
+		stable, fatal, err := m.runAttempt(ctx, run.gen, t, attempt)
 		if ctx.Err() != nil {
 			m.finishRun(t.ID, run.gen, Status{State: StateOff})
 			return
@@ -370,7 +376,7 @@ func (m *Manager) supervise(ctx context.Context, run *tunnelRun, t store.Tunnel)
 			m.finishRun(t.ID, run.gen, Status{State: StateError, LastError: errText(err)})
 			return
 		}
-		if connected {
+		if stable {
 			backoff = m.backoffMin
 		}
 		m.setStatus(t.ID, run.gen, Status{
@@ -385,13 +391,18 @@ func (m *Manager) supervise(ctx context.Context, run *tunnelRun, t store.Tunnel)
 	}
 }
 
-func (m *Manager) runAttempt(ctx context.Context, gen uint64, t store.Tunnel, attempt int) (connected, fatal bool, err error) {
+func (m *Manager) runAttempt(ctx context.Context, gen uint64, t store.Tunnel, attempt int) (stable, fatal bool, err error) {
 	state := StateConnecting
 	if attempt > 0 {
 		state = StateReconnecting
 	}
 	startedAt := m.now().UnixMilli()
 	m.setStatus(t.ID, gen, Status{State: state, StartedAt: startedAt})
+
+	addr := fmt.Sprintf("127.0.0.1:%d", t.LocalPort)
+	if m.probe != nil && m.probe(ctx, addr) == nil {
+		return false, false, fmt.Errorf("local port %s is already in use", addr)
+	}
 
 	proc, err := m.runner.Start(ctx, SSHArgs(t))
 	if err != nil {
@@ -400,33 +411,32 @@ func (m *Manager) runAttempt(ctx context.Context, gen uint64, t store.Tunnel, at
 	waitCh := make(chan error, 1)
 	go func() { waitCh <- proc.Wait() }()
 
-	connected, err = m.monitorAttempt(ctx, gen, t, startedAt, proc, waitCh)
-	return connected, false, err
+	stable, err = m.monitorAttempt(ctx, gen, t, addr, startedAt, proc, waitCh)
+	return stable, false, err
 }
 
-func (m *Manager) monitorAttempt(ctx context.Context, gen uint64, t store.Tunnel, startedAt int64, proc Process, waitCh <-chan error) (bool, error) {
-	addr := fmt.Sprintf("127.0.0.1:%d", t.LocalPort)
+func (m *Manager) monitorAttempt(ctx context.Context, gen uint64, t store.Tunnel, addr string, startedAt int64, proc Process, waitCh <-chan error) (bool, error) {
 	ticker := time.NewTicker(m.probeInterval)
 	defer ticker.Stop()
 
-	connected := false
+	var connectedAt time.Time
 	for {
-		if !connected && m.probeOnce(ctx, addr) {
-			connected = true
+		if connectedAt.IsZero() && m.probeOnce(ctx, addr) {
+			connectedAt = m.now()
 			m.setStatus(t.ID, gen, Status{
 				State:       StateConnected,
 				StartedAt:   startedAt,
-				ConnectedAt: m.now().UnixMilli(),
+				ConnectedAt: connectedAt.UnixMilli(),
 			})
 			ticker.Stop()
 		}
 		select {
 		case err := <-waitCh:
-			return connected, err
+			return !connectedAt.IsZero() && m.now().Sub(connectedAt) >= m.stabilityWindow, err
 		case <-ctx.Done():
 			_ = proc.Stop()
 			<-waitCh
-			return connected, ctx.Err()
+			return false, ctx.Err()
 		case <-ticker.C:
 		}
 	}

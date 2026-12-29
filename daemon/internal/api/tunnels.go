@@ -34,7 +34,7 @@ type tunnelService interface {
 	Stop(id string) error
 	Restart(id string) error
 	Delete(id string) error
-	AllowedFor(repoKey, windowID string) []tunnels.ActiveTunnel
+	AllowedFor(repoKey, windowID string) ([]tunnels.ActiveTunnel, error)
 }
 
 // SetTunnels wires host-managed SSH tunnels into the API server and bus context.
@@ -322,7 +322,11 @@ func (s *Server) tunnelsToTell(ws *model.Workspace) []buscontext.Tunnel {
 	if s.tunnels == nil || ws == nil {
 		return nil
 	}
-	allowed := s.tunnels.AllowedFor(s.workspaceRepoKey(ws), s.workspaceWindowID(ws))
+	allowed, err := s.tunnels.AllowedFor(s.workspaceRepoKey(ws), s.workspaceWindowID(ws))
+	if err != nil {
+		log.Printf("tunnels: list failed for bus context: %v", err)
+		return nil
+	}
 	var out []buscontext.Tunnel
 	for _, item := range allowed {
 		if !item.Active() {

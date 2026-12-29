@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ccmux.dev/ccmuxd/internal/agent"
+	"ccmux.dev/ccmuxd/internal/llmproxy"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/peers"
@@ -573,5 +574,75 @@ func TestRestartInstancesRestartsAnAgentSession(t *testing.T) {
 	}
 	if rec := do(t, f.srv, "POST", "/v1/agents/scout/instances/restart", ``); rec.Code != 202 || !strings.Contains(rec.Body.String(), `"restarting":0`) {
 		t.Fatalf("an asleep instance is not restarted: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAgentStartReturnsRouteWithoutMutatingPaneRoutes(t *testing.T) {
+	f := newAgentSessionFixture(t)
+	llm := llmproxy.New(f.st)
+	accs := []llmproxy.Account{{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "sk-zai", ManualOnly: true}}
+	if err := llm.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.SetLLMProxy(llm)
+
+	f.post(t, "radar", `{}`)
+	row, err := f.st.RunnerSession("sess-1")
+	if err != nil || row == nil {
+		t.Fatalf("RunnerSession: %v %v", row, err)
+	}
+
+	// Unpinned base returns empty Route and leaves llm_pane_routes untouched.
+	start, err := f.srv.AgentStart(*row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Route != "" {
+		t.Fatalf("unpinned start.Route = %q, want empty", start.Route)
+	}
+	if routes, _ := llm.PaneRoutes(); len(routes) != 0 {
+		t.Fatalf("unpinned AgentStart mutated llm_pane_routes: %v", routes)
+	}
+
+	// Pinned base returns matching Route without mutating llm_pane_routes.
+	f.put(t, "/v1/agents/radar", `{"account":"zai"}`, 200)
+	start, err = f.srv.AgentStart(*row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Route != "zai" {
+		t.Fatalf("pinned start.Route = %q, want zai", start.Route)
+	}
+	if routes, _ := llm.PaneRoutes(); len(routes) != 0 {
+		t.Fatalf("pinned AgentStart eagerly mutated llm_pane_routes: %v", routes)
+	}
+
+	// When LoadEnvFiles fails, AgentStart returns an error and still does not mutate llm_pane_routes.
+	badEnv := filepath.Join(row.Cwd, agent.EnvFile)
+	if err := os.Mkdir(badEnv, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.AgentStart(*row); err == nil {
+		t.Fatal("expected AgentStart to fail when .env cannot be read")
+	}
+	if routes, _ := llm.PaneRoutes(); len(routes) != 0 {
+		t.Fatalf("failed AgentStart mutated llm_pane_routes: %v", routes)
+	}
+	_ = os.Remove(badEnv)
+
+	// Unpinning returns Route == "" without mutating an existing pane route.
+	if err := llm.SetPaneRoute(row.PaneID, "zai"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "/v1/agents/radar", `{"account":""}`, 200)
+	start, err = f.srv.AgentStart(*row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if start.Route != "" {
+		t.Fatalf("cleared start.Route = %q, want empty", start.Route)
+	}
+	if routes, _ := llm.PaneRoutes(); routes[row.PaneID] != "zai" {
+		t.Fatalf("AgentStart mutated existing pane route before WriteSpec: %v", routes)
 	}
 }

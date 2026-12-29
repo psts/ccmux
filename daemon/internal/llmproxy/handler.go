@@ -61,9 +61,11 @@ func (s *Service) Handler() http.Handler {
 			http.Error(w, "ccmux llm proxy: "+err.Error(), http.StatusBadGateway)
 			return
 		}
-		pool, blockMsg := guardPlaceholder(pool, passthrough, r.Header)
+		pane := r.PathValue("pane")
+		rest := r.PathValue("rest")
+		pool, blockMsg := guardPlaceholder(pane, rest, pool, passthrough, r.Header)
 		if blockMsg != "" {
-			log.Printf("llm: pane %s: refused /%s: %s", r.PathValue("pane"), r.PathValue("rest"), blockMsg)
+			log.Printf("llm: pane %s: refused /%s: %s", pane, rest, blockMsg)
 			http.Error(w, "ccmux llm proxy: "+blockMsg, http.StatusBadGateway)
 			return
 		}
@@ -106,17 +108,23 @@ func (s *Service) Handler() http.Handler {
 // to a keyless or pass-through upstream if a live pane's route changes after
 // startup. Mixed pools drop keyless accounts so failover stays keyed; all-
 // keyless pools fail closed with restart advice instead of leaking a 401.
-func guardPlaceholder(pool []Account, passthrough bool, h http.Header) ([]Account, string) {
+func guardPlaceholder(pane, rest string, pool []Account, passthrough bool, h http.Header) ([]Account, string) {
 	if h.Get("Authorization") != "Bearer "+ProxyOAuthPlaceholder {
 		return pool, ""
 	}
 	out := make([]Account, 0, len(pool))
+	var skipped []string
 	for _, a := range pool {
 		if !forwardsPaneLogin(a) {
 			out = append(out, a)
+		} else {
+			skipped = append(skipped, a.Name)
 		}
 	}
 	if len(out) > 0 {
+		for _, name := range skipped {
+			log.Printf("llm: pane %s: %s dropped from the failover order for /%s — keyless account cannot carry ccmux's OAuth placeholder", pane, name, rest)
+		}
 		return out, ""
 	}
 	if passthrough {

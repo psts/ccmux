@@ -565,3 +565,21 @@ test("check error after failed save keeps save error, clears on retry, and works
   assert.equal(els["sandbox-check"].disabled, false);
   assert.equal(els["sandbox-state"].textContent, "");
 });
+
+test("failing PUT while lastCheckErr is set preserves both errors via renderState", async () => {
+  const { els, open } = mountSandboxSettings(async (url, opts = {}) => {
+    if (opts.method === "GET") return { ok: true, status: 200, json: async () => ({ settings: baseSettings, host: goodHost }) };
+    if (opts.method === "POST") return { ok: false, status: 503, json: async () => ({ error: "probe down" }) };
+    if (opts.method === "PUT") return { ok: false, status: 400, json: async () => ({ error: "bad cap" }) };
+    throw new Error("unexpected");
+  });
+  await open();
+
+  await els["sandbox-check"].fire("click");
+  assert.equal(els["sandbox-state"].textContent, "Couldn't check: probe down");
+
+  els["sandbox-mem"].value = "999";
+  await els["sandbox-mem"].fire("input");
+  await els["sandbox-mem"].fire("change");
+  assert.equal(els["sandbox-state"].textContent, "Couldn't save: bad cap Couldn't check: probe down");
+});

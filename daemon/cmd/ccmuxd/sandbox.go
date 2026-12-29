@@ -41,7 +41,7 @@ import (
 // folders, by design.
 
 type tunnelLister interface {
-	AllowedFor(repoKey, windowID string) []tunnels.ActiveTunnel
+	AllowedFor(repoKey, windowID string) ([]tunnels.ActiveTunnel, error)
 }
 
 // sandbox is the daemon's side of the walls.
@@ -370,7 +370,7 @@ func (s *sandbox) effectiveSSHOptIn(sess store.RunnerSession, res resolvedSessio
 	return res.policy.SSHOptIn
 }
 
-func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) string {
+func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) (string, error) {
 	type sigInput struct {
 		GlobalOn        bool             `json:"globalOn"`
 		Mode            walls.RepoMode   `json:"mode"`
@@ -386,7 +386,11 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
 		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
-		in.TunnelPorts = s.sessionTunnelPorts(sess)
+		tunnelPorts, err := s.sessionTunnelPorts(sess)
+		if err != nil {
+			return "", err
+		}
+		in.TunnelPorts = tunnelPorts
 		if sess.Role == "" {
 			if res.mode == walls.RepoModeStandard {
 				in.Policy = res.policy
@@ -394,7 +398,7 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 				if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
 					in.ChromePoolPort = p
 				}
-				in.SiblingPorts = s.siblingSignature(sess, res)
+				in.SiblingPorts = s.siblingSignature(sess, res, tunnelPorts)
 				if res.policy.SSHOptIn == walls.SSHOptInAgent {
 					in.SSHAgentSockets = walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())
 				}
@@ -406,11 +410,11 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 	}
 	b, _ := json.Marshal(in)
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:8])
+	return hex.EncodeToString(sum[:8]), nil
 }
 
-func (s *sandbox) siblingSignature(sess store.RunnerSession, res resolvedSessionSandbox) []siblingSig {
-	basePorts := append(s.srtSessionBaseLoopbackPorts(res), s.sessionTunnelPorts(sess)...)
+func (s *sandbox) siblingSignature(sess store.RunnerSession, res resolvedSessionSandbox, tunnelPorts []int) []siblingSig {
+	basePorts := append(s.srtSessionBaseLoopbackPorts(res), tunnelPorts...)
 	siblings := s.siblingHostnamePorts(sess, basePorts)
 	if len(siblings) == 0 {
 		return nil
@@ -436,7 +440,11 @@ func (s *sandbox) SessionSandboxMeta(sess store.RunnerSession) (mode, sig string
 	if res.isAgent {
 		return string(walls.RepoModeOff), "", res.globalOn, nil
 	}
-	return string(res.mode), s.sandboxSignature(sess, res), res.globalOn, nil
+	sig, err = s.sandboxSignature(sess, res)
+	if err != nil {
+		return "", "", false, err
+	}
+	return string(res.mode), sig, res.globalOn, nil
 }
 
 func (s *sandbox) sessionSandboxMeta(sess store.RunnerSession) (mode, sig string, err error) {
@@ -470,7 +478,10 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	}
 	sshAgentSocks := s.sshAgentSocketsForSpec(sshSock)
 	unixSocks := append(s.srtUnixSockets(sess, paths), sshAgentSocks...)
-	allowedPorts, portMaps := s.srtSessionLoopback(sess, res)
+	allowedPorts, portMaps, err := s.srtSessionLoopback(sess, res)
+	if err != nil {
+		return nil, err
+	}
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
@@ -581,21 +592,25 @@ func (s *sandbox) srtSessionBaseLoopbackPorts(res resolvedSessionSandbox) []int 
 	return append(ports, res.policy.AllowedPorts...)
 }
 
-func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessionSandbox) ([]int, []walls.LoopbackPortMap) {
+func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessionSandbox) ([]int, []walls.LoopbackPortMap, error) {
 	ports := s.srtSessionBaseLoopbackPorts(res)
-	ports = append(ports, s.sessionTunnelPorts(sess)...)
+	tunnelPorts, err := s.sessionTunnelPorts(sess)
+	if err != nil {
+		return nil, nil, err
+	}
+	ports = append(ports, tunnelPorts...)
 	if res.mode != walls.RepoModeStandard || sess.Role != "" {
-		return ports, nil
+		return ports, nil, nil
 	}
 	siblings := s.siblingHostnamePorts(sess, ports)
 	if len(siblings) == 0 {
-		return ports, nil
+		return ports, nil, nil
 	}
 	if s.siblingBridge == nil {
 		for _, sp := range siblings {
 			ports = append(ports, sp.port)
 		}
-		return ports, nil
+		return ports, nil, nil
 	}
 	portMaps := make([]walls.LoopbackPortMap, 0, len(siblings))
 	for _, sp := range siblings {
@@ -606,18 +621,21 @@ func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessi
 		}
 		portMaps = append(portMaps, walls.LoopbackPortMap{LocalPort: sp.port, HostPort: hostPort})
 	}
-	return ports, portMaps
+	return ports, portMaps, nil
 }
 
-func (s *sandbox) sessionTunnelPorts(sess store.RunnerSession) []int {
+func (s *sandbox) sessionTunnelPorts(sess store.RunnerSession) ([]int, error) {
 	if s.tunnels == nil {
-		return nil
+		return nil, nil
 	}
 	repoKey := s.sessionRepoKey(sess)
 	windowID := s.sessionWindowID(sess)
-	allowed := s.tunnels.AllowedFor(repoKey, windowID)
+	allowed, err := s.tunnels.AllowedFor(repoKey, windowID)
+	if err != nil {
+		return nil, fmt.Errorf("tunnels could not be read: %w", err)
+	}
 	if len(allowed) == 0 {
-		return nil
+		return nil, nil
 	}
 	seen := make(map[int]bool, len(allowed))
 	ports := make([]int, 0, len(allowed))
@@ -630,7 +648,7 @@ func (s *sandbox) sessionTunnelPorts(sess store.RunnerSession) []int {
 		ports = append(ports, p)
 	}
 	sort.Ints(ports)
-	return ports
+	return ports, nil
 }
 
 func (s *sandbox) sessionRepoKey(sess store.RunnerSession) string {

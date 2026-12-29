@@ -390,3 +390,47 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 		t.Fatalf("ending session should clear pane route: %v", routes)
 	}
 }
+
+type errRegistry struct{ err error }
+
+func (e errRegistry) Resolve(string) (harness.Harness, error) { return harness.Harness{}, e.err }
+
+func TestProxyHoldsAuthFailsClosedOnRegistryErrorOrNil(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "auth-failclosed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	llm := llmproxy.New(st)
+	accs := []llmproxy.Account{{Name: "sub", Kind: "claude", APIKey: "sk-ant-oat01-real"}}
+	route := "sub"
+	if err := llm.Apply(&accs, &route); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-empty harnessName with nil registry fails closed (never falls back to tier-3 default).
+	if proxyHoldsAuth(llm, nil, "p1", "claude") {
+		t.Fatal("proxyHoldsAuth with nil registry and harnessName=claude = true, want false")
+	}
+	if proxyHoldsAuthForRoute(llm, nil, "p1", "claude", "sub") {
+		t.Fatal("proxyHoldsAuthForRoute with nil registry and harnessName=claude = true, want false")
+	}
+
+	// Non-unknown-harness store read error fails closed even when default route is keyed.
+	readErrReg := errRegistry{err: errors.New("database is locked")}
+	if proxyHoldsAuth(llm, readErrReg, "p1", "claude") {
+		t.Fatal("proxyHoldsAuth on harness store read error = true, want false")
+	}
+	if proxyHoldsAuthForRoute(llm, readErrReg, "p1", "claude", "sub") {
+		t.Fatal("proxyHoldsAuthForRoute on harness store read error = true, want false")
+	}
+
+	// Unknown harness error still falls back to tier-3 (keyed default "sub" -> true).
+	unknownReg := errRegistry{err: errors.New(`unknown harness "removed"`)}
+	if !proxyHoldsAuth(llm, unknownReg, "p1", "removed") {
+		t.Fatal("proxyHoldsAuth on unknown harness with keyed default = false, want true")
+	}
+	if !proxyHoldsAuthForRoute(llm, unknownReg, "p1", "removed", "sub") {
+		t.Fatal("proxyHoldsAuthForRoute on unknown harness with keyed route = false, want true")
+	}
+}

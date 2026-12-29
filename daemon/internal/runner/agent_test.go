@@ -325,3 +325,135 @@ func TestAnAgentPinnedRouteReachesSessionEnvAndSyncPaneRoute(t *testing.T) {
 		t.Fatalf("missing third-party compat env for pinned agent route: %v", envMap)
 	}
 }
+
+func envSliceToMap(env []string) map[string]string {
+	m := make(map[string]string, len(env))
+	for _, kv := range env {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			m[k] = v
+		}
+	}
+	return m
+}
+
+func TestAnAgentClearedModelOnThirdPartyRouteOmitsStaleModelEnv(t *testing.T) {
+	a := newAgentRig(t)
+	a.start.Model = ""
+	a.start.Route = "zai"
+	a.sup.cfg.AccountInfo = func(name string) (string, bool, bool, error) {
+		if name == "zai" {
+			return "anthropic", true, true, nil
+		}
+		return "", false, false, nil
+	}
+
+	sess, err := a.sup.Create(agentSession()) // sess.Model is "opus"
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp, _ := argsOf(t, a.rig, sess.ID)
+	envMap := envSliceToMap(sp.Env)
+	if envMap["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] != "1" {
+		t.Fatalf("CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = %q, want 1", envMap["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"])
+	}
+	for _, k := range []string{
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"CLAUDE_CODE_SUBAGENT_MODEL",
+	} {
+		if v, ok := envMap[k]; ok {
+			t.Errorf("stale %s = %q injected when base cleared model", k, v)
+		}
+	}
+}
+
+func TestAnAgentSpecFailsWhenAccountInfoErrorsOrDeleted(t *testing.T) {
+	cases := []struct {
+		name    string
+		info    func(string) (string, bool, bool, error)
+		wantErr string
+	}{
+		{
+			name:    "read error",
+			info:    func(string) (string, bool, bool, error) { return "", false, false, errors.New("db locked") },
+			wantErr: "db locked",
+		},
+		{
+			name:    "deleted account",
+			info:    func(string) (string, bool, bool, error) { return "", false, false, nil },
+			wantErr: "no longer exists",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAgentRig(t)
+			a.start.Route = "zai"
+			a.sup.cfg.AccountInfo = tc.info
+			syncCalls := 0
+			a.sup.cfg.SyncPaneRoute = func(string, string) error {
+				syncCalls++
+				return nil
+			}
+			sess, err := a.sup.Create(agentSession())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.units.count("start ") != 0 || syncCalls != 0 {
+				t.Fatalf("unit started (%d) or SyncPaneRoute called (%d) on AccountInfo failure", a.units.count("start "), syncCalls)
+			}
+			if !strings.Contains(sess.Note, tc.wantErr) {
+				t.Fatalf("sess.Note = %q, want substring %q", sess.Note, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestAnAgentWakeAfterClearingRouteClearsCompatEnv(t *testing.T) {
+	a := newAgentRig(t)
+	a.start.Route = "zai"
+	a.sup.cfg.AccountInfo = func(name string) (string, bool, bool, error) {
+		if name == "zai" {
+			return "anthropic", true, true, nil
+		}
+		return "", false, false, nil
+	}
+	var synced []string
+	a.sup.cfg.SyncPaneRoute = func(paneID, route string) error {
+		synced = append(synced, paneID+"="+route)
+		return nil
+	}
+
+	sess, err := a.sup.Create(agentSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sp1, _ := argsOf(t, a.rig, sess.ID)
+	if envSliceToMap(sp1.Env)["CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS"] != "1" {
+		t.Fatalf("expected third-party compat env on first start: %v", sp1.Env)
+	}
+
+	if err := a.sup.Sleep(sess.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	a.start.Route = ""
+	if err := a.sup.SetWanted(sess.ID, store.SessionRunning); err != nil {
+		t.Fatal(err)
+	}
+	a.reconcile()
+
+	sp2, _ := argsOf(t, a.rig, sess.ID)
+	if sp2.LLMAccount != "" {
+		t.Fatalf("spec.LLMAccount after clear = %q, want empty", sp2.LLMAccount)
+	}
+	env2 := envSliceToMap(sp2.Env)
+	for _, k := range []string{"CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS", "ANTHROPIC_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL"} {
+		if v, ok := env2[k]; ok {
+			t.Errorf("third-party compat env %s = %q remained after clearing route", k, v)
+		}
+	}
+	if !slices.Equal(synced, []string{"pane-radar=zai", "pane-radar="}) {
+		t.Fatalf("SyncPaneRoute calls = %v, want [pane-radar=zai pane-radar=]", synced)
+	}
+}

@@ -109,6 +109,60 @@ func TestPlaceholderBlockedOnNamedKeylessAndSkippedOnMixedFailover(t *testing.T)
 	if resp.StatusCode != http.StatusBadGateway || keylessHits.Load() != 0 {
 		t.Fatalf("named keyless status=%d hits=%d, want 502 and 0", resp.StatusCode, keylessHits.Load())
 	}
+
+	// Keyed-head + keyless-middle + keyed-tail failover skips keyless and lands on paid2.
+	t.Run("keyed head skips keyless tail on failover", func(t *testing.T) {
+		var paid1Hits, paid2Hits, localHits atomic.Int32
+		paid1Up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paid1Hits.Add(1)
+			w.WriteHeader(http.StatusTooManyRequests)
+		}))
+		defer paid1Up.Close()
+		localUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			localHits.Add(1)
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer localUp.Close()
+		paid2Up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			paid2Hits.Add(1)
+			if r.Header.Get("x-api-key") != "sk-ant-paid2" {
+				t.Errorf("paid2 got x-api-key=%q, want sk-ant-paid2", r.Header.Get("x-api-key"))
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer paid2Up.Close()
+
+		sThree := configured(t, []Account{
+			{Name: "paid1", Kind: "anthropic", BaseURL: paid1Up.URL, APIKey: "sk-ant-paid1"},
+			{Name: "local", Kind: "anthropic", BaseURL: localUp.URL, APIKey: ""},
+			{Name: "paid2", Kind: "anthropic", BaseURL: paid2Up.URL, APIKey: "sk-ant-paid2"},
+		}, "paid1")
+		pThree := mount(sThree)
+		defer pThree.Close()
+
+		resp := call(t, pThree.URL, "/llm/pane/p1/v1/messages", ProxyOAuthPlaceholder)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("[paid1, local, paid2] status = %d, want 200", resp.StatusCode)
+		}
+		if paid1Hits.Load() != 1 || paid2Hits.Load() != 1 || localHits.Load() != 0 {
+			t.Fatalf("hits paid1=%d paid2=%d local=%d, want 1, 1, 0", paid1Hits.Load(), paid2Hits.Load(), localHits.Load())
+		}
+
+		// [paid1 (429), local] has no other keyed backup: returns paid1's 429 and never touches local.
+		sTwo := configured(t, []Account{
+			{Name: "paid1", Kind: "anthropic", BaseURL: paid1Up.URL, APIKey: "sk-ant-paid1"},
+			{Name: "local", Kind: "anthropic", BaseURL: localUp.URL, APIKey: ""},
+		}, "paid1")
+		pTwo := mount(sTwo)
+		defer pTwo.Close()
+
+		resp = call(t, pTwo.URL, "/llm/pane/p1/v1/messages", ProxyOAuthPlaceholder)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusTooManyRequests || localHits.Load() != 0 || paid1Hits.Load() != 2 {
+			t.Fatalf("[paid1, local] status=%d paid1Hits=%d localHits=%d, want 429, 2, 0", resp.StatusCode, paid1Hits.Load(), localHits.Load())
+		}
+	})
 }
 
 type failingStore struct{}

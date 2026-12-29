@@ -1106,16 +1106,20 @@ func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T)
 
 type fakeTunnelLister struct {
 	list []tunnels.ActiveTunnel
+	err  error
 }
 
-func (f *fakeTunnelLister) AllowedFor(repoKey, windowID string) []tunnels.ActiveTunnel {
+func (f *fakeTunnelLister) AllowedFor(repoKey, windowID string) ([]tunnels.ActiveTunnel, error) {
+	if f.err != nil {
+		return nil, f.err
+	}
 	var out []tunnels.ActiveTunnel
 	for _, item := range f.list {
 		if item.Tunnel.Matches(repoKey, windowID) {
 			out = append(out, item)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func TestSessionSrtSpecBridgesAuthorizedTunnels(t *testing.T) {

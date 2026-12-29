@@ -6,7 +6,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -199,6 +201,11 @@ func TestManagerLifecycleAndReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitForState(t, mgr, tun.ID, StateConnecting)
+	for deadline := time.Now().Add(2 * time.Second); runner.CallCount() < 1; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for initial spawn")
+		}
+	}
 
 	// Allow TCP probe to succeed -> connected.
 	probeMu.Lock()
@@ -219,6 +226,12 @@ func TestManagerLifecycleAndReconnect(t *testing.T) {
 		t.Fatalf("expected LastError while reconnecting: %+v", reconnecting)
 	}
 
+	// Wait until the reconnect attempt has spawned ssh before marking the port ready.
+	for deadline := time.Now().Add(2 * time.Second); runner.CallCount() < 2; time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for reconnect spawn")
+		}
+	}
 	probeMu.Lock()
 	probeOK = true
 	probeMu.Unlock()
@@ -289,8 +302,13 @@ func TestManagerAllowedForAndAutoStartSelective(t *testing.T) {
 
 	runner := &fakeRunner{}
 	mgr := New(st, Options{
-		Runner:        runner,
-		Probe:         func(context.Context, string) error { return nil },
+		Runner: runner,
+		Probe: func(context.Context, string) error {
+			if runner.CallCount() == 0 {
+				return errors.New("not started")
+			}
+			return nil
+		},
 		ProbeInterval: 5 * time.Millisecond,
 	})
 	t.Cleanup(mgr.StopAll)
@@ -303,11 +321,150 @@ func TestManagerAllowedForAndAutoStartSelective(t *testing.T) {
 		t.Fatalf("manual tunnel should stay off, got %q", mgr.Status(manualTun.ID).State)
 	}
 
-	allowed := mgr.AllowedFor("/repos/app", "win-1")
+	allowed, err := mgr.AllowedFor("/repos/app", "win-1")
+	if err != nil {
+		t.Fatalf("AllowedFor: %v", err)
+	}
 	if len(allowed) != 2 {
 		t.Fatalf("AllowedFor len = %d, want 2: %+v", len(allowed), allowed)
 	}
-	if len(mgr.AllowedFor("/repos/other", "win-2")) != 0 {
-		t.Fatal("unrelated repo/window must see no tunnels")
+	other, err := mgr.AllowedFor("/repos/other", "win-2")
+	if err != nil || len(other) != 0 {
+		t.Fatalf("unrelated repo/window = (%d, %v), want (0, nil)", len(other), err)
+	}
+}
+
+func TestManagerPortConflictPreservesBackoff(t *testing.T) {
+	st := openTestStore(t)
+	tun, err := st.CreateTunnel(store.Tunnel{
+		Name: "busy-port", SSHTarget: "h1", RemoteHost: "127.0.0.1", RemotePort: 5432, LocalPort: 15434,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runner := &fakeRunner{}
+	var probeTimesMu sync.Mutex
+	var probeTimes []time.Time
+	mgr := New(st, Options{
+		Runner:        runner,
+		BackoffMin:    15 * time.Millisecond,
+		BackoffMax:    60 * time.Millisecond,
+		ProbeInterval: 5 * time.Millisecond,
+		Probe: func(context.Context, string) error {
+			probeTimesMu.Lock()
+			probeTimes = append(probeTimes, time.Now())
+			probeTimesMu.Unlock()
+			return nil // another process already holds LocalPort
+		},
+	})
+	t.Cleanup(mgr.StopAll)
+
+	if err := mgr.Start(tun.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		probeTimesMu.Lock()
+		n := len(probeTimes)
+		probeTimesMu.Unlock()
+		if n >= 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	got := mgr.Status(tun.ID)
+	mgr.StopAll()
+
+	if runner.CallCount() != 0 {
+		t.Fatalf("ssh started %d times despite port already in use", runner.CallCount())
+	}
+	if !strings.Contains(got.LastError, "already in use") {
+		t.Fatalf("LastError = %q, want port-in-use message", got.LastError)
+	}
+	probeTimesMu.Lock()
+	defer probeTimesMu.Unlock()
+	if len(probeTimes) < 3 {
+		t.Fatalf("expected at least 3 attempts, got %d", len(probeTimes))
+	}
+	d1 := probeTimes[1].Sub(probeTimes[0])
+	d2 := probeTimes[2].Sub(probeTimes[1])
+	if d2 < d1 {
+		t.Fatalf("backoff did not grow on port conflict: d1=%v d2=%v", d1, d2)
+	}
+}
+
+func TestManagerQuickExitDoesNotResetBackoff(t *testing.T) {
+	st := openTestStore(t)
+	tun, err := st.CreateTunnel(store.Tunnel{
+		Name: "flapping", SSHTarget: "h1", RemoteHost: "127.0.0.1", RemotePort: 5432, LocalPort: 15435,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var startedTimesMu sync.Mutex
+	var startedTimes []time.Time
+	var inAttempt atomic.Bool
+	runner := &fakeRunner{
+		onStart: func(int, []string) (Process, error) {
+			startedTimesMu.Lock()
+			startedTimes = append(startedTimes, time.Now())
+			startedTimesMu.Unlock()
+			inAttempt.Store(true)
+			p := newFakeProc()
+			go func() {
+				time.Sleep(8 * time.Millisecond)
+				inAttempt.Store(false)
+				p.Crash(errors.New("exited quickly"))
+			}()
+			return p, nil
+		},
+	}
+	mgr := New(st, Options{
+		Runner:          runner,
+		BackoffMin:      15 * time.Millisecond,
+		BackoffMax:      60 * time.Millisecond,
+		ProbeInterval:   2 * time.Millisecond,
+		StabilityWindow: 5 * time.Second,
+		Probe: func(context.Context, string) error {
+			if inAttempt.Load() {
+				return nil
+			}
+			return errors.New("not listening")
+		},
+	})
+	t.Cleanup(mgr.StopAll)
+
+	if err := mgr.Start(tun.ID); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if runner.CallCount() >= 3 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	mgr.StopAll()
+
+	startedTimesMu.Lock()
+	defer startedTimesMu.Unlock()
+	if len(startedTimes) < 3 {
+		t.Fatalf("expected 3 attempts, got %d", len(startedTimes))
+	}
+	d1 := startedTimes[1].Sub(startedTimes[0])
+	d2 := startedTimes[2].Sub(startedTimes[1])
+	if d2 < d1 {
+		t.Fatalf("quick exit reset backoff: d1=%v d2=%v", d1, d2)
+	}
+}
+
+func TestManagerAllowedForStoreError(t *testing.T) {
+	st := openTestStore(t)
+	mgr := New(st)
+	_ = st.Close()
+	if _, err := mgr.AllowedFor("/repos/app", "win-1"); err == nil {
+		t.Fatal("AllowedFor on closed store should return an error")
 	}
 }

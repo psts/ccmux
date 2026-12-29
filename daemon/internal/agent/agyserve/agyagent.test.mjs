@@ -1554,3 +1554,83 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("AgyAgent logs and broadcasts effective reply when ACP permission falls back to reject or cancel", async () => {
+  const files = {};
+  const logs = [];
+  const stub = makeStubACP();
+  stub.acp.initialize = async () => ({ protocolVersion: 1, agentInfo: { name: "opencode", version: "1.0.0" } });
+  stub.acp.newSession = async () => ({
+    sessionId: "oc-fb-1",
+    configOptions: [{ id: "mode", currentValue: "build", options: [{ value: "build" }, { value: "plan" }] }],
+  });
+  const o = parseAgyArgs([
+    "--socket", "/tmp/s.sock", "--state", "/tmp/fb.state.json", "--session-auto", "conv-fb",
+    "--runtime", "opencode", "--opencode", "/usr/bin/opencode", "--permission-mode", "auto", "--keep-out", "/repo",
+  ]);
+  const agent = new AgyAgent(o, {
+    cwd: "/wt",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: (s) => logs.push(s),
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+  const events = [];
+  agent.clients.add({
+    write: (chunk) => {
+      for (const line of String(chunk).split("\n")) {
+        if (line.startsWith("data: ")) events.push(JSON.parse(line.slice(6)));
+      }
+    },
+    end: () => {},
+  });
+
+  await agent.preload();
+
+  // 1. Auto-permission fallback -> rejectOnce + log.
+  const autoRej = await stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t1", name: "edit", kind: "edit", title: "Edit a.go", rawInput: { filePath: "/wt/a.go" } },
+    options: [{ optionId: "always1", kind: "allow_always" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  assert.deepEqual(autoRej, { outcome: { outcome: "selected", optionId: "deny1" } });
+  assert.ok(logs.some((l) => l.includes("permission edit") && l.includes("falling back to reject")));
+
+  // 2. Auto-permission fallback with no rejectOnce -> cancelled + log.
+  const autoCan = await stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t2", name: "bash", kind: "execute", title: "ls", rawInput: { command: "ls" } },
+    options: [{ optionId: "always1", kind: "allow_always" }],
+  });
+  assert.deepEqual(autoCan, { outcome: { outcome: "cancelled" } });
+  assert.ok(logs.some((l) => l.includes("permission bash") && l.includes("falling back to cancel")));
+
+  // 3. Interactive replyPermission fallback -> broadcasts "reject" and "cancel" instead of "once".
+  await agent.setMode("default");
+  const askRej = stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t3", name: "write", kind: "edit", title: "Write b.go", rawInput: { filePath: "/wt/b.go" } },
+    options: [{ optionId: "always1", kind: "allow_always" }, { optionId: "deny1", kind: "reject_once" }],
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  const idRej = agent.pendingPermissions()[0].id;
+  assert.equal(agent.replyPermission(idRej, "once"), true);
+  assert.deepEqual(await askRej, { outcome: { outcome: "selected", optionId: "deny1" } });
+  assert.ok(logs.some((l) => l.includes("permission write") && l.includes("falling back to reject")));
+
+  const askCan = stub.triggerRequest("session/request_permission", {
+    toolCall: { toolCallId: "t4", name: "read", kind: "read", title: "Read c.go", rawInput: { filePath: "/wt/c.go" } },
+    options: [{ optionId: "always1", kind: "allow_always" }],
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  const idCan = agent.pendingPermissions()[0].id;
+  assert.equal(agent.replyPermission(idCan, "always"), true);
+  assert.deepEqual(await askCan, { outcome: { outcome: "cancelled" } });
+  assert.ok(logs.some((l) => l.includes("permission read") && l.includes("falling back to cancel")));
+
+  const replied = events.filter((e) => e.type === "permission.replied").map((e) => [e.properties.requestID, e.properties.reply]);
+  assert.deepEqual(replied, [[idRej, "reject"], [idCan, "cancel"]]);
+  await agent.shutdown();
+});

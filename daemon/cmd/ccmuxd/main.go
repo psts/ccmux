@@ -863,6 +863,25 @@ func defaultWorktreesDir() string {
 	return filepath.Join(home, ".ccmux", "worktrees")
 }
 
+func resolveHarnessRules(reg llmserve.Registry, paneID, harnessName string) (kinds, order []string, known, ok bool) {
+	if harnessName == "" {
+		return nil, nil, false, true
+	}
+	if reg == nil {
+		log.Printf("llm: pane %s: harness registry unavailable for %q auth check; failing closed", paneID, harnessName)
+		return nil, nil, false, false
+	}
+	h, err := reg.Resolve(harnessName)
+	if err != nil {
+		if strings.Contains(err.Error(), "unknown harness") {
+			return nil, nil, false, true
+		}
+		log.Printf("llm: pane %s: harness %q unreadable for auth check: %v", paneID, harnessName, err)
+		return nil, nil, false, false
+	}
+	return h.AccountKinds, h.AccountOrder, true, true
+}
+
 // proxyHoldsAuth reports whether every account in paneID's resolved LLM pool
 // holds its own key, so the proxy always replaces Authorization upstream.
 // harnessName is passed directly because new tmux panes stamp their env
@@ -870,34 +889,32 @@ func defaultWorktreesDir() string {
 // pools, or read errors so a placeholder token is never handed to a pane
 // that could hit a keyless upstream.
 func proxyHoldsAuth(svc *llmproxy.Service, reg llmserve.Registry, paneID, harnessName string) bool {
-	var kinds, order []string
-	var known bool
-	if harnessName != "" && reg != nil {
-		kinds, order, known = llmserve.HarnessRules(func(string) string { return harnessName }, reg)(paneID)
+	kinds, order, known, ok := resolveHarnessRules(reg, paneID, harnessName)
+	if !ok {
+		return false
 	}
-	ok, err := svc.PoolAllKeyed(paneID, kinds, order, known)
+	allKeyed, err := svc.PoolAllKeyed(paneID, kinds, order, known)
 	if err != nil {
 		log.Printf("llm: could not resolve pool for pane %s auth check: %v", paneID, err)
 		return false
 	}
-	return ok
+	return allKeyed
 }
 
 // proxyHoldsAuthForRoute evaluates proxyHoldsAuth against a prospective target
 // pane route without mutating llm_pane_routes, so BuildSpec stamps or strips
 // ProxyOAuthPlaceholder accurately before syncPaneRoute commits the route.
 func proxyHoldsAuthForRoute(svc *llmproxy.Service, reg llmserve.Registry, paneID, harnessName, route string) bool {
-	var kinds, order []string
-	var known bool
-	if harnessName != "" && reg != nil {
-		kinds, order, known = llmserve.HarnessRules(func(string) string { return harnessName }, reg)(paneID)
+	kinds, order, known, ok := resolveHarnessRules(reg, paneID, harnessName)
+	if !ok {
+		return false
 	}
-	ok, err := svc.PoolAllKeyedForRoute(paneID, route, kinds, order, known)
+	allKeyed, err := svc.PoolAllKeyedForRoute(paneID, route, kinds, order, known)
 	if err != nil {
 		log.Printf("llm: could not resolve pool for pane %s route %q auth check: %v", paneID, route, err)
 		return false
 	}
-	return ok
+	return allKeyed
 }
 
 func wireTunnels(ctx context.Context, st *store.SQLite, apiSrv *api.Server) *tunnels.Manager {

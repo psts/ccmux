@@ -820,13 +820,21 @@ export class AgyAgent {
     return null;
   }
 
+  resolvePermissionReply(tool, card, reply) {
+    const effective = card.effectiveReply ? card.effectiveReply(reply) : reply;
+    if ((reply === "once" || reply === "always") && (effective === "reject" || effective === "cancel")) {
+      this.log(`! permission ${tool}: no single-use allow option offered; falling back to ${effective}`);
+    }
+    return { response: card.resolveReply(reply), effective };
+  }
+
   async openCodeAutoPermission(tool, tc, card) {
     if (this.hasFence) {
       const fenced = await this.checkFence(tool, tc.rawInput, tc);
       if (fenced.decision === "deny") return card.resolveReply("reject");
     }
-    if (this.chosenMode === "auto" || this.o.autoApprove) return card.resolveReply("once");
-    if (this.chosenMode === "acceptEdits" && tc.kind === "edit") return card.resolveReply("once");
+    if (this.chosenMode === "auto" || this.o.autoApprove) return this.resolvePermissionReply(tool, card, "once").response;
+    if (this.chosenMode === "acceptEdits" && tc.kind === "edit") return this.resolvePermissionReply(tool, card, "once").response;
     return null;
   }
 
@@ -842,13 +850,22 @@ export class AgyAgent {
         const fenced = await this.checkFence(tool, tc.rawInput, tc);
         if (fenced.decision === "deny") return card.resolveReply("reject");
       }
-      if (this.autoApprove || answeredHere(callOf(tool, tc.rawInput, tc), this.asking())) return card.resolveReply("once");
+      if (this.autoApprove || answeredHere(callOf(tool, tc.rawInput, tc), this.asking())) {
+        return this.resolvePermissionReply(tool, card, "once").response;
+      }
     }
 
     const id = card.request.id;
     this.log(`? ${card.request.permission}: ${card.request.patterns[0]}`);
     return new Promise((resolve) => {
-      this.permissions.set(id, { request: card.request, resolve: (reply) => resolve(card.resolveReply(reply)) });
+      this.permissions.set(id, {
+        request: card.request,
+        resolve: (reply) => {
+          const { response, effective } = this.resolvePermissionReply(card.request.permission, card, reply);
+          resolve(response);
+          return effective;
+        },
+      });
       this.checkHandover();
       this.broadcast({ type: "permission.asked", properties: card.request });
       this.signal("permission");
@@ -1103,8 +1120,8 @@ export class AgyAgent {
     const p = this.permissions.get(id);
     if (!p) return false;
     this.permissions.delete(id);
-    p.resolve(reply);
-    this.broadcast({ type: "permission.replied", properties: { sessionID: this.sid, requestID: id, reply } });
+    const effective = p.resolve(reply) || reply;
+    this.broadcast({ type: "permission.replied", properties: { sessionID: this.sid, requestID: id, reply: effective } });
     this.signal("replied");
     this.quietSince = this.now();
     this.checkHandover();

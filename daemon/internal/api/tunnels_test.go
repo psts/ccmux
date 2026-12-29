@@ -18,30 +18,62 @@ import (
 type apiFakeProc struct {
 	exitCh chan error
 	once   sync.Once
+	onStop func()
 }
 
-func newAPIFakeProc() *apiFakeProc {
-	return &apiFakeProc{exitCh: make(chan error, 1)}
+func newAPIFakeProc(onStop func()) *apiFakeProc {
+	return &apiFakeProc{exitCh: make(chan error, 1), onStop: onStop}
 }
 
 func (p *apiFakeProc) Wait() error { return <-p.exitCh }
 func (p *apiFakeProc) Stop() error {
-	p.once.Do(func() { p.exitCh <- errors.New("stopped") })
+	p.once.Do(func() {
+		if p.onStop != nil {
+			p.onStop()
+		}
+		p.exitCh <- errors.New("stopped")
+	})
 	return nil
 }
 
 type apiFakeTunnelRunner struct {
-	mu     sync.Mutex
-	starts int
-	args   [][]string
+	mu        sync.Mutex
+	starts    int
+	listening map[string]int
+	args      [][]string
+}
+
+func localAddrFromSSHArgs(args []string) string {
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-L" {
+			parts := strings.Split(args[i+1], ":")
+			if len(parts) >= 2 {
+				return parts[0] + ":" + parts[1]
+			}
+		}
+	}
+	return ""
 }
 
 func (r *apiFakeTunnelRunner) Start(_ context.Context, args []string) (tunnels.Process, error) {
+	addr := localAddrFromSSHArgs(args)
 	r.mu.Lock()
 	r.starts++
+	if r.listening == nil {
+		r.listening = map[string]int{}
+	}
+	if addr != "" {
+		r.listening[addr]++
+	}
 	r.args = append(r.args, append([]string(nil), args...))
 	r.mu.Unlock()
-	return newAPIFakeProc(), nil
+	return newAPIFakeProc(func() {
+		r.mu.Lock()
+		if addr != "" {
+			r.listening[addr]--
+		}
+		r.mu.Unlock()
+	}), nil
 }
 
 func (r *apiFakeTunnelRunner) Starts() int {
@@ -50,12 +82,23 @@ func (r *apiFakeTunnelRunner) Starts() int {
 	return r.starts
 }
 
+func (r *apiFakeTunnelRunner) Listening(addr string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.listening[addr] > 0
+}
+
 func newTestTunnelManager(t *testing.T, st *store.SQLite) (*tunnels.Manager, *apiFakeTunnelRunner) {
 	t.Helper()
 	runner := &apiFakeTunnelRunner{}
 	tm := tunnels.New(st, tunnels.Options{
-		Runner:        runner,
-		Probe:         func(context.Context, string) error { return nil },
+		Runner: runner,
+		Probe: func(_ context.Context, addr string) error {
+			if !runner.Listening(addr) {
+				return errors.New("not listening")
+			}
+			return nil
+		},
 		BackoffMin:    10 * time.Millisecond,
 		BackoffMax:    40 * time.Millisecond,
 		ProbeInterval: 5 * time.Millisecond,

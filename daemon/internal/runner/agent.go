@@ -56,9 +56,7 @@ func (c Config) agentSpec(sess store.RunnerSession, paths Paths, script, node st
 	}
 	effective := sess
 	effective.LLMAccount = start.Route
-	if start.Model != "" {
-		effective.Model = start.Model
-	}
+	effective.Model = start.Model
 	env, err := c.claudeCompatEnv(effective, c.env(effective))
 	if err != nil {
 		return Spec{}, fmt.Errorf("session runner: agent %s: %w", sessionLabel(sess), err)

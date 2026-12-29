@@ -282,6 +282,13 @@ export function permissionFromACP(id, sessionID, params, opts = {}) {
   };
   return {
     request,
+    effectiveReply(reply) {
+      if (reply === "cancel") return "cancel";
+      if (reply === "always" && allowAlways) return "always";
+      if ((reply === "once" || reply === "always") && allowOnce) return "once";
+      if (rejectOnce) return "reject";
+      return "cancel";
+    },
     resolveReply(reply) {
       if (reply === "cancel") return { outcome: { outcome: "cancelled" } };
       if (reply === "always" && allowAlways) return { outcome: { outcome: "selected", optionId: allowAlways.optionId } };
