@@ -5,6 +5,7 @@ import {
   effortConfigIdFromSessionResult,
   infoFromSessionResult,
   modesFromSessionResult,
+  parseCodexModelsCache,
   parseModelsCLI,
   parseOpenCodeModelsCLI,
   permissionFromACP,
@@ -13,6 +14,7 @@ import {
   mergeDiffsFromACP,
   acpToCcmuxMode,
   ccmuxToAcpMode,
+  ccmuxToCodexMode,
   toolNameOf,
 } from "./acptranslate.mjs";
 
@@ -379,4 +381,65 @@ test("permissionFromACP with noAlways never binds allowOnce to always-allow opti
     ],
   }, { noAlways: true });
   assert.deepEqual(c5.resolveReply("once"), { outcome: { outcome: "selected", optionId: "allow_once_custom" } });
+});
+
+test("parseCodexModelsCache filters hidden models, reads reasoning levels, and falls back on missing/invalid JSON", () => {
+  const raw = JSON.stringify({
+    models: [
+      {
+        slug: "gpt-6-astra",
+        display_name: "GPT-6-Astra",
+        visibility: "list",
+        supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }, { effort: "ultra" }],
+      },
+      { slug: "internal-hidden", display_name: "Hidden", visibility: "hide" },
+      { slug: "gpt-6-astra", display_name: "Duplicate", visibility: "list" },
+      { slug: "gpt-5.5", visibility: "list", supported_reasoning_levels: [] },
+    ],
+  });
+  const models = parseCodexModelsCache(raw);
+  assert.deepEqual(models, [
+    { value: "gpt-6-astra", name: "GPT-6-Astra", model: "gpt-6-astra", efforts: ["low", "medium", "high", "ultra"] },
+    { value: "gpt-5.5", name: "gpt-5.5", model: "gpt-5.5" },
+  ]);
+
+  for (const bad of ["", "{bad", JSON.stringify({ models: [{ slug: "h", visibility: "hide" }] })]) {
+    const fb = parseCodexModelsCache(bad);
+    assert.ok(fb.length >= 7);
+    assert.equal(fb[0].value, "gpt-6-astra");
+    assert.equal(fb[fb.length - 1].value, "gpt-5.5");
+  }
+});
+
+test("infoFromSessionResult and mode helpers support codex runtime", () => {
+  const info = infoFromSessionResult({
+    configOptions: [
+      {
+        id: "model", category: "model", currentValue: "gpt-6-astra-max",
+        options: [{ value: "gpt-6-astra-max", name: "GPT-6-Astra Max" }, { value: "gpt-5.6-sol", name: "GPT-5.6-Sol" }],
+      },
+      { id: "thought_level", category: "thought_level", currentValue: "ultra", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "ultra" }] },
+      { id: "mode", category: "mode", currentValue: "agent-full-access", options: [{ value: "read-only" }, { value: "workspace-write" }, { value: "agent" }, { value: "agent-full-access" }] },
+    ],
+  }, "2.18.0", "codex");
+  assert.equal(info.runtime, "codex");
+  assert.equal(info.codexVersion, "2.18.0");
+  assert.equal(info.model, "gpt-6-astra-max");
+  assert.equal(info.effort, "ultra");
+  assert.equal(info.permissionMode, "auto");
+  assert.deepEqual(info.models[0].efforts, ["low", "medium", "high", "ultra"]);
+
+  assert.equal(acpToCcmuxMode("read-only"), "plan");
+  assert.equal(acpToCcmuxMode("workspace-write"), "default");
+  assert.equal(acpToCcmuxMode("agent"), "auto");
+  assert.equal(acpToCcmuxMode("agent-full-access"), "auto");
+  assert.equal(acpToCcmuxMode("external-sandbox"), "auto");
+
+  assert.equal(ccmuxToCodexMode("plan"), "read-only");
+  assert.equal(ccmuxToCodexMode("default"), "workspace-write");
+  assert.equal(ccmuxToCodexMode("acceptEdits"), "workspace-write");
+  assert.equal(ccmuxToCodexMode("auto"), "agent");
+  assert.equal(ccmuxToCodexMode("auto", { externalSandbox: true }), "agent-full-access");
+  assert.equal(ccmuxToCodexMode("auto", { autoApprove: true }), "agent-full-access");
+  assert.equal(ccmuxToCodexMode("auto", { externalSandbox: true, hasFence: true }), "workspace-write");
 });

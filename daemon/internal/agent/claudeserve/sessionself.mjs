@@ -127,7 +127,7 @@ export const MODES = ["default", "acceptEdits", "plan", "auto"];
 
 // EFFORTS are the effort levels a person may set a running session to
 // from its page (Claude Code's /effort); "" goes back to the model's own.
-export const EFFORTS = ["", "low", "medium", "high", "xhigh", "max"];
+export const EFFORTS = ["", "low", "medium", "high", "xhigh", "max", "ultra"];
 
 // modelOf is one model a login may pick, as the page lists it; efforts are
 // the levels Claude Code says it takes, when it says.

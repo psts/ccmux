@@ -5,7 +5,8 @@
 import { readFileSync, writeFileSync, renameSync, rmSync, mkdirSync, existsSync, readdirSync, statSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { dirname } from "node:path";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
 
 const execFileAsync = async (bin, args, opts) => (await promisify(execFile)(bin, args, opts)).stdout;
 import { createAgentServer } from "../claudeserve/routes.mjs";
@@ -13,11 +14,17 @@ import { loadState } from "../claudeserve/runnerstate.mjs";
 import { MediaStore } from "../claudeserve/media.mjs";
 import { parseAgyArgs } from "./agyargs.mjs";
 import { ACPClient } from "./acpclient.mjs";
-import { ACPTranscript, parseModelsCLI, parseOpenCodeModelsCLI } from "./acptranslate.mjs";
+import { ACPTranscript, parseCodexModelsCache, parseModelsCLI, parseOpenCodeModelsCLI } from "./acptranslate.mjs";
 import { AgyAgent } from "./agyagent.mjs";
 
 function acpBin(o) {
-  return o.runtime === "opencode" ? (o.opencode || "opencode") : (o.agy || "agy");
+  if (o.runtime === "opencode") return o.opencode || "opencode";
+  if (o.runtime === "codex") return o.codexAcp || "codex-acp";
+  return o.agy || "agy";
+}
+
+function acpArgs(o) {
+  return o.runtime === "codex" ? [] : ["acp"];
 }
 
 const mediaFS = {
@@ -100,7 +107,7 @@ async function cmdExport(o) {
   }
   const acp = new ACPClient({
     bin: acpBin(o),
-    args: ["acp"],
+    args: acpArgs(o),
     cwd: o.dir || process.cwd(),
     env: process.env,
     onUpdate: (params) => { if (params?.update) transcript.applyUpdate(params.update); },
@@ -124,7 +131,7 @@ async function cmdExport(o) {
 async function cmdSessions(o) {
   const acp = new ACPClient({
     bin: acpBin(o),
-    args: ["acp"],
+    args: acpArgs(o),
     cwd: o.dir || process.cwd(),
     env: process.env,
     onStderr: () => {},
@@ -148,6 +155,13 @@ function cmdModels(o) {
   if (o.runtime === "opencode") {
     const out = execFileSync(o.opencode || "opencode", ["models"], { encoding: "utf8", timeout: 15000 });
     process.stdout.write(JSON.stringify(parseOpenCodeModelsCLI(out)) + "\n");
+    return;
+  }
+  if (o.runtime === "codex") {
+    const cachePath = o.codexModelsCache || join(process.env.CODEX_HOME || join(homedir(), ".codex"), "models_cache.json");
+    let raw = "";
+    try { raw = readFileSync(cachePath, "utf8"); } catch {}
+    process.stdout.write(JSON.stringify(parseCodexModelsCache(raw)) + "\n");
     return;
   }
   const out = execFileSync(o.agy || "agy", ["models"], { encoding: "utf8", timeout: 15000 });

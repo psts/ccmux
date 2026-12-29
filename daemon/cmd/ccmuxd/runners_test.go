@@ -370,9 +370,9 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 		t.Fatalf("prospective auth checks mutated llm_pane_routes: %v", routes)
 	}
 
-	// runnerDoors.Conversations returns nil when agy/opencode binary is absent rather than falling through to Claude.
-	doors := runnerDoors(t.TempDir(), "", "", paths, nil)
-	for _, sdk := range []string{store.SDKAntigravity, store.SDKOpenCode} {
+	// runnerDoors.Conversations returns nil when agy/opencode/codex binary is absent rather than falling through to Claude.
+	doors := runnerDoors(t.TempDir(), "", "", "", paths, nil)
+	for _, sdk := range []string{store.SDKAntigravity, store.SDKOpenCode, store.SDKCodex} {
 		list, err := doors.Conversations(context.Background(), store.RunnerSession{Cwd: t.TempDir(), SDK: sdk})
 		if err != nil || len(list) != 0 {
 			t.Fatalf("Conversations(%s) with missing binary = %v, %v; want nil, nil", sdk, list, err)

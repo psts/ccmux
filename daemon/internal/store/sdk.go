@@ -12,6 +12,7 @@ const (
 	SDKClaude      = "claude"
 	SDKAntigravity = "antigravity"
 	SDKOpenCode    = "opencode"
+	SDKCodex       = "codex"
 )
 
 // NormalizeSDK turns "" into SDKClaude and returns every other value as-is.
@@ -25,7 +26,7 @@ func NormalizeSDK(sdk string) string {
 // ValidSDK reports whether sdk is a known runner SDK ("" counts as claude).
 func ValidSDK(sdk string) bool {
 	switch NormalizeSDK(sdk) {
-	case SDKClaude, SDKAntigravity, SDKOpenCode:
+	case SDKClaude, SDKAntigravity, SDKOpenCode, SDKCodex:
 		return true
 	default:
 		return false

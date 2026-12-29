@@ -1534,3 +1534,67 @@ func TestSessionSrtSpecOpenCode(t *testing.T) {
 		t.Fatalf("unexpected Claude SrtEnv: %+v", claudeEnv)
 	}
 }
+
+func TestSessionSrtSpecCodex(t *testing.T) {
+	set := walls.Settings{On: true}
+	srtOK := true
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+	hostCodex := filepath.Join(sb.home, ".codex")
+	if err := os.MkdirAll(hostCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"auth.json":         `{"token":"t1"}`,
+		"config.toml":       `model = "gpt-6-astra"`,
+		"models_cache.json": `{"models":[]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(hostCodex, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	root := t.TempDir()
+	repo, _ := gitRepo(t, root)
+	paths := runner.Paths{State: filepath.Join(root, "state"), Runtime: filepath.Join(root, "run")}
+	sess := store.RunnerSession{ID: "cx1", Kind: store.SessionCoworker, SDK: store.SDKCodex, Repo: repo, Cwd: repo}
+
+	spec, err := sb.sessionSrtSpec(sess, paths)
+	if err != nil || spec == nil {
+		t.Fatalf("codex srt spec: %+v %v", spec, err)
+	}
+	ownDir := paths.OwnDir(sess.ID)
+	codexDir := filepath.Join(ownDir, "codex")
+	for _, want := range []string{ownDir, codexDir} {
+		if !slices.Contains(spec.AllowWrite, want) {
+			t.Errorf("codex AllowWrite missing %s: %v", want, spec.AllowWrite)
+		}
+	}
+	for _, name := range []string{"auth.json", "config.toml", "models_cache.json"} {
+		fi, err := os.Stat(filepath.Join(codexDir, name))
+		if err != nil {
+			t.Errorf("codex seeded file %s missing: %v", name, err)
+			continue
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("codex seeded file %s mode = %o, want 0600", name, fi.Mode().Perm())
+		}
+	}
+	if !slices.Contains(spec.DenyWrite, hostCodex) {
+		t.Errorf("codex DenyWrite missing ~/.codex: %v", spec.DenyWrite)
+	}
+	if slices.Contains(spec.AllowWrite, hostCodex) || slices.Contains(spec.AllowWrite, filepath.Join(sb.home, ".claude", "projects")) {
+		t.Errorf("codex must not open ~/.codex or ~/.claude/projects: %v", spec.AllowWrite)
+	}
+
+	env := sb.sessionSrtEnv(sess, paths)
+	if env[walls.EnvCodexHome] != codexDir || env["CODEX_ACP_EXTERNAL_SANDBOX"] != "true" {
+		t.Fatalf("unexpected Codex SrtEnv: %+v", env)
+	}
+	if env[walls.EnvGoCache] == "" {
+		t.Errorf("Codex SrtEnv must preserve SrtCacheEnv entries: %+v", env)
+	}
+}

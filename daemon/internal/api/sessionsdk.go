@@ -36,11 +36,18 @@ var errAgyUnavailable = errors.New("Antigravity (agy) is not installed on this h
 // errOpenCodeUnavailable is returned when OpenCode is not installed on this host.
 var errOpenCodeUnavailable = errors.New("OpenCode (opencode) is not installed on this host")
 
+// errCodexUnavailable is returned when Codex is not installed on this host.
+var errCodexUnavailable = errors.New("Codex (codex-acp) is not installed on this host")
+
 func sdkUnavailableErr(sdk string) error {
-	if store.NormalizeSDK(sdk) == store.SDKOpenCode {
+	switch store.NormalizeSDK(sdk) {
+	case store.SDKOpenCode:
 		return errOpenCodeUnavailable
+	case store.SDKCodex:
+		return errCodexUnavailable
+	default:
+		return errAgyUnavailable
 	}
-	return errAgyUnavailable
 }
 
 func (s *Server) sdkAvailable(sdk string) bool {
@@ -72,6 +79,7 @@ func (s *Server) listSDKs(w http.ResponseWriter, r *http.Request) {
 		{ID: store.SDKClaude, Name: "Claude", Available: true},
 		{ID: store.SDKAntigravity, Name: "Antigravity", Available: false},
 		{ID: store.SDKOpenCode, Name: "OpenCode", Available: false},
+		{ID: store.SDKCodex, Name: "Codex", Available: false},
 	}})
 }
 

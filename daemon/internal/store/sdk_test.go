@@ -68,6 +68,21 @@ func TestRunnerSessionSDK(t *testing.T) {
 	if got.SDKName() != SDKOpenCode || got.Model != "opencode/deepseek-v4.1-flash-free" {
 		t.Fatalf("after OpenCode SetRunnerSessionSDK: sdk=%q model=%q", got.SDK, got.Model)
 	}
+
+	// Codex is a valid runner SDK, while task builder modes stay Claude/Antigravity.
+	if !ValidSDK(SDKCodex) {
+		t.Fatal("ValidSDK(SDKCodex) = false, want true")
+	}
+	if ValidBuilderMode(SDKCodex) {
+		t.Fatal("ValidBuilderMode(SDKCodex) = true, want false")
+	}
+	if err := st.SetRunnerSessionSDK("s1", SDKCodex, "gpt-6-astra", 6); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.RunnerSession("s1")
+	if got.SDKName() != SDKCodex || got.Model != "gpt-6-astra" {
+		t.Fatalf("after Codex SetRunnerSessionSDK: sdk=%q model=%q", got.SDK, got.Model)
+	}
 }
 
 func TestRunnerSessionLLMAccount(t *testing.T) {

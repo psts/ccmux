@@ -806,8 +806,16 @@ func (s *sandbox) srtDenyRead(paths runner.Paths, ctlSock string) []string {
 
 func (s *sandbox) sessionSrtEnv(sess store.RunnerSession, paths runner.Paths) map[string]string {
 	env := walls.SrtCacheEnv(s.caches)
-	if sess.SDKName() == store.SDKOpenCode {
+	switch sess.SDKName() {
+	case store.SDKOpenCode:
 		return mergeEnvMaps(env, walls.SrtOpenCodeEnv(paths.OwnDir(sess.ID)))
+	case store.SDKCodex:
+		codexEnv := walls.SrtCodexEnv(paths.OwnDir(sess.ID))
+		if codexEnv == nil {
+			codexEnv = map[string]string{}
+		}
+		codexEnv["CODEX_ACP_EXTERNAL_SANDBOX"] = "true"
+		return mergeEnvMaps(env, codexEnv)
 	}
 	return env
 }
@@ -823,6 +831,48 @@ func ensureOpenCodeXDGDirs(ownDir string) {
 	}
 }
 
+func ensureCodexHomeDir(home, ownDir string) {
+	if ownDir == "" {
+		return
+	}
+	dstDir := filepath.Join(ownDir, "codex")
+	if err := os.MkdirAll(dstDir, 0o700); err != nil {
+		log.Printf("sandbox: a folder Codex needs behind walls could not be made: %v", err)
+		return
+	}
+	if home == "" {
+		return
+	}
+	srcDir := filepath.Join(home, ".codex")
+	for _, name := range []string{"auth.json", "config.toml", "models_cache.json"} {
+		seedCodexFile(filepath.Join(srcDir, name), filepath.Join(dstDir, name))
+	}
+}
+
+func seedCodexFile(src, dst string) {
+	sfi, err := os.Stat(src)
+	if err != nil || sfi.IsDir() {
+		return
+	}
+	if dfi, err := os.Stat(dst); err == nil && !dfi.ModTime().Before(sfi.ModTime()) {
+		return
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		log.Printf("sandbox: reading %s for Codex seed: %v", filepath.Base(src), err)
+		return
+	}
+	tmp := dst + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		log.Printf("sandbox: seeding %s for Codex: %v", filepath.Base(src), err)
+		return
+	}
+	if err := os.Rename(tmp, dst); err != nil {
+		_ = os.Remove(tmp)
+		log.Printf("sandbox: seeding %s for Codex: %v", filepath.Base(src), err)
+	}
+}
+
 func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allowWrite, denyWrite []string) {
 	switch sess.SDKName() {
 	case store.SDKAntigravity:
@@ -833,6 +883,9 @@ func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allo
 	case store.SDKOpenCode:
 		ensureOpenCodeXDGDirs(ownDir)
 		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home)
+	case store.SDKCodex:
+		ensureCodexHomeDir(s.home, ownDir)
+		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home)
 	default:
 		if err := walls.MakeClaudeFolders(s.home); err != nil {
 			log.Printf("sandbox: a folder Claude Code needs behind walls could not be made: %v", err)

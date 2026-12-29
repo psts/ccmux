@@ -46,6 +46,13 @@ func TestCoworkerBusNameSlugsAndCollisions(t *testing.T) {
 	if got := CoworkerBusName("/r/ccmux", "", store.SDKOpenCode, isTaken); got != "ccmux-opencode-2" {
 		t.Fatalf("second opencode: got %q, want ccmux-opencode-2", got)
 	}
+	if got := CoworkerBusName("/r/ccmux", "", store.SDKCodex, isTaken); got != "ccmux-codex" {
+		t.Fatalf("first codex: got %q, want ccmux-codex", got)
+	}
+	taken["ccmux-codex"] = true
+	if got := CoworkerBusName("/r/ccmux", "", store.SDKCodex, isTaken); got != "ccmux-codex-2" {
+		t.Fatalf("second codex: got %q, want ccmux-codex-2", got)
+	}
 	if got := CoworkerBusName("/r/ccmux", "ccmux-Design Review!", store.SDKClaude, isTaken); got != "ccmux-design-review" {
 		t.Fatalf("prefixed hint: got %q, want ccmux-design-review", got)
 	}

@@ -10,6 +10,9 @@ const marked = (mark, text) => lineSplit(text).map((l) => mark + l);
 
 export function acpToCcmuxMode(mode) {
   if (mode === "accept-edits") return "acceptEdits";
+  if (mode === "read-only") return "plan";
+  if (mode === "workspace-write") return "default";
+  if (mode === "agent" || mode === "agent-full-access" || mode === "external-sandbox") return "auto";
   if (mode === "plan" || mode === "default" || mode === "auto") return mode;
   return mode || "default";
 }
@@ -19,6 +22,18 @@ export function ccmuxToAcpMode(mode, availableModes = []) {
   if (mode === "acceptEdits") return "accept-edits";
   if (mode === "plan") return "plan";
   return "default";
+}
+
+export function ccmuxToCodexMode(mode, { autoApprove = false, externalSandbox = false, hasFence = false, availableModes = [] } = {}) {
+  if (mode === "plan") return "read-only";
+  if (hasFence) return "workspace-write";
+  if (mode === "auto") {
+    const wantFull = !!(autoApprove || externalSandbox);
+    if (wantFull && (!availableModes.length || availableModes.includes("agent-full-access"))) return "agent-full-access";
+    if (!availableModes.length || availableModes.includes("agent")) return "agent";
+    if (availableModes.includes("agent-full-access")) return "agent-full-access";
+  }
+  return "workspace-write";
 }
 
 // modesFromSessionResult returns the ACP mode IDs advertised by session/new,
@@ -139,6 +154,48 @@ export function parseOpenCodeModelsCLI(stdout) {
   return sorted.map((id) => ({ value: id, name: id, model: id }));
 }
 
+const CODEX_DEFAULT_MODELS = [
+  "gpt-6-astra",
+  "gpt-6-sol",
+  "gpt-6-luna",
+  "gpt-5.6-sol",
+  "gpt-5.6-terra",
+  "gpt-5.6-luna",
+  "gpt-5.5",
+];
+
+// parseCodexModelsCache parses ~/.codex/models_cache.json into ccmux model
+// descriptors, excluding models with visibility === "hide" and falling back
+// to CODEX_DEFAULT_MODELS when the cache is missing, invalid, or empty.
+export function parseCodexModelsCache(jsonText) {
+  const fallback = () => CODEX_DEFAULT_MODELS.map((slug) => ({ value: slug, name: slug, model: slug }));
+  if (!jsonText || !String(jsonText).trim()) return fallback();
+  let parsed;
+  try {
+    parsed = JSON.parse(String(jsonText));
+  } catch {
+    return fallback();
+  }
+  const raw = Array.isArray(parsed?.models) ? parsed.models : [];
+  const seen = new Set();
+  const out = [];
+  for (const m of raw) {
+    if (!m || m.visibility === "hide") continue;
+    const slug = String(m.slug || "").trim();
+    if (!slug || seen.has(slug)) continue;
+    seen.add(slug);
+    const efforts = [];
+    for (const lvl of Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []) {
+      const e = String(lvl?.effort || "").trim();
+      if (e && !efforts.includes(e)) efforts.push(e);
+    }
+    const entry = { value: slug, name: String(m.display_name || slug), model: slug };
+    if (efforts.length) entry.efforts = efforts;
+    out.push(entry);
+  }
+  return out.length ? out : fallback();
+}
+
 function findEffortConfigOption(result) {
   const cfg = Array.isArray(result?.configOptions) ? result.configOptions : [];
   return cfg.find((c) => c.id === "thought_level" || c.id === "effort" || c.category === "thought_level") || null;
@@ -152,7 +209,7 @@ export function effortConfigIdFromSessionResult(result, fallback = "thought_leve
 }
 
 function modelsFromAvailableModels(available, runtime) {
-  if (runtime === "opencode") {
+  if (runtime === "opencode" || runtime === "codex") {
     return available.map((a) => {
       const id = String(a.modelId || "");
       return { value: id, name: String(a.name || id), model: id };
@@ -175,10 +232,11 @@ function modelsFromAvailableModels(available, runtime) {
 // infoFromSessionResult extracts ccmux session.info fields from an ACP
 // session/new or session/load result.
 export function infoFromSessionResult(result, agentVersion = "", runtime = "antigravity") {
-  const rt = runtime === "opencode" ? "opencode" : "antigravity";
+  const rt = runtime === "opencode" ? "opencode" : runtime === "codex" ? "codex" : "antigravity";
   const info = { runtime: rt };
   if (agentVersion) {
     if (rt === "opencode") info.opencodeVersion = agentVersion;
+    else if (rt === "codex") info.codexVersion = agentVersion;
     else info.agyVersion = agentVersion;
   }
   const cfg = Array.isArray(result?.configOptions) ? result.configOptions : [];
@@ -197,7 +255,7 @@ export function infoFromSessionResult(result, agentVersion = "", runtime = "anti
   } else if (result?.models?.availableModels) {
     info.models = modelsFromAvailableModels(result.models.availableModels, rt);
     if (result.models.currentModelId) {
-      info.model = rt === "opencode" ? String(result.models.currentModelId) : splitModelSlug(result.models.currentModelId).base;
+      info.model = (rt === "opencode" || rt === "codex") ? String(result.models.currentModelId) : splitModelSlug(result.models.currentModelId).base;
     }
   }
 

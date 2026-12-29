@@ -12,7 +12,7 @@ import (
 // -2, -3 on collision) for a peer co-worker of repoPath. It uses hint when
 // non-empty (stripping a leading "<repo>-" prefix if already present), else
 // derives a short slug from sdk ("agy" for antigravity, "opencode" for
-// opencode, "claude" for claude).
+// opencode, "codex" for codex, "claude" for claude).
 // taken reports names already in use or matching any repo's plain folder name;
 // "<repo>-planner", "<repo>-for", "<repo>-for-*", "<repo>-task", and
 // "<repo>-task-*" are always reserved so co-workers never collide with repo
@@ -52,6 +52,8 @@ func coworkerSlug(repo, hint, sdk string) string {
 		return "agy"
 	case store.SDKOpenCode:
 		return "opencode"
+	case store.SDKCodex:
+		return "codex"
 	case store.SDKClaude:
 		return "claude"
 	default:

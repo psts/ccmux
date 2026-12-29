@@ -61,7 +61,7 @@ const (
 // untoldTTL is the wait for a turn whose runner gave no cache lifetime.
 func untoldTTL(sess *store.RunnerSession) time.Duration {
 	switch sess.SDKName() {
-	case store.SDKAntigravity, store.SDKOpenCode:
+	case store.SDKAntigravity, store.SDKOpenCode, store.SDKCodex:
 		return agyQuiet
 	default:
 		return defaultCacheTTL
@@ -171,14 +171,15 @@ func (s *Supervisor) changeCheck() func(store.RunnerSession) string {
 	claudeRuns := callMark(s.cfg.RunsNow)
 	agyRuns := callMark(s.cfg.AgyRunsNow)
 	openCodeRuns := callMark(s.cfg.OpenCodeRunsNow)
-	if stale == nil && !anyNonEmpty(claudeRuns, agyRuns, openCodeRuns) {
+	codexRuns := callMark(s.cfg.CodexRunsNow)
+	if stale == nil && !anyNonEmpty(claudeRuns, agyRuns, openCodeRuns, codexRuns) {
 		return nil
 	}
 	return func(sess store.RunnerSession) string {
 		if stale != nil && stale(sess) {
 			return "its skills or plugins changed"
 		}
-		return s.updatedReason(sess, claudeRuns, agyRuns, openCodeRuns)
+		return s.updatedReason(sess, claudeRuns, agyRuns, openCodeRuns, codexRuns)
 	}
 }
 
@@ -198,13 +199,15 @@ func callMark(fn func() string) string {
 	return fn()
 }
 
-func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns, openCodeRuns string) string {
+func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns, openCodeRuns, codexRuns string) string {
 	runs, why := claudeRuns, "Claude Code, the SDK or ccmux's session runner was updated"
 	switch sess.SDKName() {
 	case store.SDKAntigravity:
 		runs, why = agyRuns, "Antigravity or ccmux's session runner was updated"
 	case store.SDKOpenCode:
 		runs, why = openCodeRuns, "OpenCode or ccmux's session runner was updated"
+	case store.SDKCodex:
+		runs, why = codexRuns, "Codex or ccmux's session runner was updated"
 	}
 	if runs != "" && s.startedOnOther(sess.ID, runs) {
 		return why

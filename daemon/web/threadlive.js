@@ -26,6 +26,7 @@
   const EFFORTS = [
     { value: "", label: "Default" }, { value: "low", label: "Low" }, { value: "medium", label: "Medium" },
     { value: "high", label: "High" }, { value: "xhigh", label: "Extra high" }, { value: "max", label: "Max" },
+    { value: "ultra", label: "Ultra" },
   ];
 
   const effortLabel = (value) => (EFFORTS.find((e) => e.value === value) || { label: value }).label;

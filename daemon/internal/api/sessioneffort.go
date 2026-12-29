@@ -12,7 +12,7 @@ import (
 // efforts are the effort levels a session may be set to (Claude Code's
 // /effort); "" goes back to the model's own. claudeserve/sessionself.mjs
 // EFFORTS is the runner's list of the same.
-var efforts = []string{"", "low", "medium", "high", "xhigh", "max"}
+var efforts = []string{"", "low", "medium", "high", "xhigh", "max", "ultra"}
 
 // setRunnerEffort: POST /v1/sessions/{id}/effort with {effort}. The row
 // keeps it for every later start (--effort), and a running session's

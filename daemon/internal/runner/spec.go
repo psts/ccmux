@@ -250,6 +250,10 @@ type Config struct {
 	OpenCode string
 	// OpenCodeRunsNow is the OpenCodeRunsMark a new OpenCode session would get.
 	OpenCodeRunsNow func() string
+	// CodexAcp is the host's codex-acp binary path; "" means codex is not installed.
+	CodexAcp string
+	// CodexRunsNow is the CodexRunsMark a new Codex session would get.
+	CodexRunsNow func() string
 	// AccountInfo resolves a pinned LLM account's kind and manualOnly flag
 	// without exposing its secret key, so buildClaudeSpec can inject third-party
 	// compatibility env vars. Errors fail closed; nil leaves compat env off.
@@ -271,6 +275,12 @@ func AgyRunsMark(agyBin, script, code string) string {
 // binary (plus its mtime and size), sidecar script path, and embedded code hash.
 func OpenCodeRunsMark(opencodeBin, script, code string) string {
 	return binaryRunsMark("opencode", opencodeBin, script, code)
+}
+
+// CodexRunsMark names what a Codex start runs: the resolved codex-acp binary
+// (plus its mtime and size), sidecar script path, and embedded code hash.
+func CodexRunsMark(codexAcpBin, script, code string) string {
+	return binaryRunsMark("codex-acp", codexAcpBin, script, code)
 }
 
 func binaryRunsMark(label, bin, script, code string) string {
@@ -326,6 +336,8 @@ func (c Config) BuildSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
 		return c.buildAgySpec(sess, paths)
 	case store.SDKOpenCode:
 		return c.buildOpenCodeSpec(sess, paths)
+	case store.SDKCodex:
+		return c.buildCodexSpec(sess, paths)
 	default:
 		return c.buildClaudeSpec(sess, paths)
 	}
@@ -443,12 +455,39 @@ func (c Config) buildOpenCodeSpec(sess store.RunnerSession, paths Paths) (Spec, 
 	return sp, nil
 }
 
+func (c Config) buildCodexSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
+	if c.AgySidecar == nil || c.CodexAcp == "" {
+		return Spec{}, errors.New("session runner: Codex (codex-acp) is not installed on this host")
+	}
+	script, node, err := c.AgySidecar()
+	if err != nil {
+		return Spec{}, fmt.Errorf("codex session runner: %w", err)
+	}
+	sp := Spec{
+		Node: node, Script: script, Dir: sess.Cwd, Env: c.agyEnv(sess),
+		Runs: CodexRunsMark(c.CodexAcp, script, c.AgyRunnerCode), SDK: store.SDKCodex,
+	}
+	files, err := c.attach(&sp, sess, paths)
+	if err != nil {
+		return Spec{}, err
+	}
+	sp.Args = append(c.codexStartArgs(sess, paths), files...)
+	if err := c.applyWalls(&sp, sess, paths); err != nil {
+		return Spec{}, err
+	}
+	return sp, nil
+}
+
 func (c Config) agyStartArgs(sess store.RunnerSession, paths Paths) []string {
 	return append([]string{"--agy", c.Agy}, c.acpCommonArgs(sess, paths)...)
 }
 
 func (c Config) openCodeStartArgs(sess store.RunnerSession, paths Paths) []string {
 	return append([]string{"--runtime", "opencode", "--opencode", c.OpenCode}, c.acpCommonArgs(sess, paths)...)
+}
+
+func (c Config) codexStartArgs(sess store.RunnerSession, paths Paths) []string {
+	return append([]string{"--runtime", "codex", "--codex-acp", c.CodexAcp}, c.acpCommonArgs(sess, paths)...)
 }
 
 func (c Config) acpCommonArgs(sess store.RunnerSession, paths Paths) []string {

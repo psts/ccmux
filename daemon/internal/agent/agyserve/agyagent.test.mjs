@@ -1915,3 +1915,146 @@ test("watchDetached ticks do not cancel subagent polling while a detached daemon
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("parseAgyArgs parses --runtime codex, --codex-acp, and --codex-models-cache", () => {
+  const def = parseAgyArgs(["--socket", "/tmp/a.sock"]);
+  assert.equal(def.codexAcp, "codex-acp");
+  assert.equal(def.codexModelsCache, "");
+  const cx = parseAgyArgs(["--runtime", "codex", "--codex-acp", "/home/sanlabs/.local/bin/codex-acp", "--codex-models-cache", "/tmp/m.json"]);
+  assert.equal(cx.runtime, "codex");
+  assert.equal(cx.codexAcp, "/home/sanlabs/.local/bin/codex-acp");
+  assert.equal(cx.codexModelsCache, "/tmp/m.json");
+});
+
+test("AgyAgent with codex runtime spawns codex-acp with empty args, passes systemPrompt/addDirs, supports ultra effort and modes, enforces fences, and wraps auth errors", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ccmux-codex-test-"));
+  const statePath = join(tmp, "s.state.json");
+  const briefPath = join(tmp, "brief.md");
+  writeFileSync(briefPath, "You are the Codex coworker.");
+
+  let spawnedOpts = null;
+  const calls = [];
+  let execCalls = 0;
+  let authFail = false;
+  const acp = {
+    async initialize() {
+      calls.push(["initialize"]);
+      return { protocolVersion: 1, agentInfo: { name: "codex-acp", version: "2.18.0" } };
+    },
+    async newSession(params) {
+      calls.push(["newSession", params]);
+      if (authFail) throw Object.assign(new Error("Authentication required"), { code: -32000 });
+      return {
+        sessionId: "cx-sess-1",
+        configOptions: [
+          {
+            id: "model", category: "model", currentValue: "gpt-6-astra",
+            options: [
+              { value: "gpt-6-astra", name: "GPT-6-Astra" },
+              { value: "gpt-5.6-sol-max", name: "GPT-5.6-Sol Max" },
+            ],
+          },
+          { id: "thought_level", category: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }, { value: "ultra" }] },
+          { id: "mode", category: "mode", currentValue: "agent", options: [{ value: "read-only" }, { value: "workspace-write" }, { value: "agent" }, { value: "agent-full-access" }] },
+        ],
+      };
+    },
+    async setConfigOption(sid, cid, val) { calls.push(["setConfigOption", sid, cid, val]); return {}; },
+    async setMode(sid, mode) { calls.push(["setMode", sid, mode]); return {}; },
+    async closeSession(sid) { calls.push(["closeSession", sid]); },
+    close() { calls.push(["close"]); },
+  };
+
+  const o = parseAgyArgs([
+    "--runtime", "codex", "--codex-acp", "/home/sanlabs/.local/bin/codex-acp",
+    "--socket", join(tmp, "s.sock"), "--state", statePath, "--session-auto", "conv-cx",
+    "--system-prompt-file", briefPath, "--add-dir", "/extra/dir",
+    "--model", "gpt-5.6-sol-max", "--effort", "ultra",
+  ]);
+  const agent = new AgyAgent(o, {
+    cwd: tmp,
+    env: {
+      CCMUX_DAEMON_URL: "http://127.0.0.1:7900",
+      CCMUX_PANE_ID: "p-cx",
+      CCMUX_PANE_TOKEN: "tok",
+      CODEX_ACP_EXTERNAL_SANDBOX: "true",
+    },
+    readFile: (p, enc) => readFileSync(p, enc),
+    writeFile: (p, t) => writeFileSync(p, t),
+    rename: renameSync,
+    exit: () => {},
+    execFile: async () => { execCalls++; return ""; },
+    fetch: async (url) => {
+      if (url.includes("/bus-context")) return { ok: true, text: async () => "CODEX BUS CONTEXT" };
+      return { ok: true, json: async () => ({}) };
+    },
+    out: () => {},
+    err: () => {},
+    createACPClient: (opts) => { spawnedOpts = opts; return acp; },
+  });
+
+  try {
+    await agent.preload();
+    assert.equal(spawnedOpts.bin, "/home/sanlabs/.local/bin/codex-acp");
+    assert.deepEqual(spawnedOpts.args, []);
+    assert.equal(execCalls, 0, "codex must never call agy usage");
+
+    const newParams = calls.find((c) => c[0] === "newSession")[1];
+    assert.equal(newParams._meta, undefined);
+    assert.deepEqual(newParams.additionalDirectories, ["/extra/dir"]);
+    assert.equal(newParams.systemPrompt.mode, "append");
+    assert.match(newParams.systemPrompt.content[0].text, /You are the Codex coworker\./);
+    assert.match(newParams.systemPrompt.content[0].text, /CODEX BUS CONTEXT/);
+
+    assert.equal(agent.hello().runtime, "codex");
+    assert.equal(agent.info.codexVersion, "2.18.0");
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "model" && c[3] === "gpt-5.6-sol-max"));
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "thought_level" && c[3] === "ultra"));
+
+    // Mode switching uses setConfigOption("mode", ...) with Codex mode names.
+    await agent.setMode("plan");
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "cx-sess-1", "mode", "read-only"]);
+    await agent.setMode("default");
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "cx-sess-1", "mode", "workspace-write"]);
+    await agent.setMode("auto");
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "cx-sess-1", "mode", "agent-full-access"]);
+    assert.equal(calls.some((c) => c[0] === "setMode"), false);
+
+    // Effort switch accepts ultra.
+    await agent.setEffort("ultra");
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "cx-sess-1", "thought_level", "ultra"]);
+
+    // Live model switch preserves verbatim slug.
+    await agent.setModel("gpt-5.6-sol-max");
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "model" && c[3] === "gpt-5.6-sol-max"));
+
+    // Rewind refused cleanly.
+    await assert.rejects(agent.rewind("msg-1", false), /rewind is not supported on Codex sessions yet/);
+
+    // Read-only fence denies writes even in auto mode.
+    agent.o.readOnly = true;
+    const permOpts = [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }];
+    const roDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "c1", kind: "edit", title: "Edit a.go", rawInput: { path: join(tmp, "a.go") } },
+      options: permOpts,
+    });
+    assert.deepEqual(roDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    await agent.shutdown();
+
+    // Auth error (-32000) wraps into actionable login message.
+    authFail = true;
+    const agent2 = new AgyAgent(parseAgyArgs([
+      "--runtime", "codex", "--socket", join(tmp, "s2.sock"), "--state", join(tmp, "s2.state.json"), "--session-auto", "conv-cx2",
+    ]), {
+      cwd: tmp, env: {},
+      readFile: (p, enc) => readFileSync(p, enc), writeFile: (p, t) => writeFileSync(p, t), rename: renameSync,
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: () => acp,
+    });
+    await assert.rejects(agent2.preload(), /codex login --device-auth/);
+    await agent2.shutdown();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

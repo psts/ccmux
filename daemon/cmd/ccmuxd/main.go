@@ -98,6 +98,7 @@ func runDaemon() {
 	flag.Duration("session-refresh-after", 0, "no longer used: sessions restart nightly (-session-refresh-hour); accepted so an old unit line still starts")
 	jobPrefix := flag.String("job-unit-prefix", "", "name of the systemd user unit template jobs (a thread's merge, a queued task's merge and tidy-up) run under (<prefix>@.service; default "+jobs.DefaultPrefix+"); a second daemon on this host passes its own name, and a scratch daemon (CCMUXD_ROOT) that passes none runs no jobs")
 	peersShimPath := flag.String("peers-shim", "", "ccmux-peers binary session runners load as their bus shim (default: the one beside this binary, else on the PATH)")
+	codexAcpPath := flag.String("codex-acp", "", "codex-acp binary for Codex co-worker sessions (default: auto-detected from PATH and ~/.local/bin)")
 	proxyUnit := flag.String("llm-proxy-unit", "", "name of the systemd user unit the LLM proxy runs under (default "+llmProxyUnitDefault+"; a second daemon on this host passes its own name, and \""+llmProxyInProcess+"\" keeps the proxy inside the daemon, where a daemon restart cuts replies being streamed)")
 	proxyAddr := flag.String("llm-proxy-addr", "", "loopback address the LLM proxy's service listens on (default: the port after -addr's, on 127.0.0.1)")
 	hubEnabled := flag.Bool("hub", false, "run hub-role services: aggregate every tag:ccmux host into one lens surface, own the peers bus + dev registrar + push (requires -tsnet)")
@@ -244,7 +245,7 @@ func runDaemon() {
 	apiSrv.SetRepoSandbox(st)
 	tunnelMgr := wireTunnels(ctx, st, apiSrv)
 	defer tunnelMgr.StopAll()
-	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, llm: llmSvc, prefix: *runnerPrefix, shim: *peersShimPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
+	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, llm: llmSvc, prefix: *runnerPrefix, shim: *peersShimPath, codexAcp: *codexAcpPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
 	go apiSrv.GrantSharedFolders()

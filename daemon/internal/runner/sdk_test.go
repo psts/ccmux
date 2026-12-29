@@ -211,6 +211,84 @@ func TestOpenCodeRunsMarkTracksInPlaceUpgrade(t *testing.T) {
 	}
 }
 
+func TestBuildSpecCodex(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	cfg := Config{
+		Sidecar:       func() (string, string, error) { return "/bin/claude-serve.mjs", "/usr/bin/node", nil },
+		AgySidecar:    func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil },
+		CodexAcp:      "/usr/local/bin/codex-acp",
+		AgyRunnerCode: "cx123",
+		Peers:         "/usr/local/bin/ccmux-peers",
+		Env:           func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
+		SessionEnv: func(store.RunnerSession) map[string]string {
+			return map[string]string{
+				"CCMUX_PANE_ID":           "p3",
+				"ANTHROPIC_BASE_URL":      "http://127.0.0.1:7901/llm/pane/p3",
+				"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-ccmux-proxy",
+			}
+		},
+	}
+	sess := store.RunnerSession{
+		ID: "s-cx", Cwd: t.TempDir(), SDK: store.SDKCodex, Model: "gpt-6-astra",
+		Effort: "ultra", PermissionMode: "auto", PaneID: "p3",
+	}
+	sp, err := cfg.BuildSpec(sess, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sp.SDK != store.SDKCodex || sp.Script != "/bin/agy-serve.mjs" {
+		t.Fatalf("spec sdk=%q script=%q", sp.SDK, sp.Script)
+	}
+	if !strings.Contains(sp.Runs, "codex-acp=/usr/local/bin/codex-acp") || !strings.Contains(sp.Runs, "code=cx123") {
+		t.Fatalf("unexpected Runs mark: %q", sp.Runs)
+	}
+	for _, want := range []string{
+		"--runtime", "codex", "--codex-acp", "/usr/local/bin/codex-acp",
+		"--model", "gpt-6-astra", "--effort", "ultra",
+		"--permission-mode", "auto", "--peers-command", "/usr/local/bin/ccmux-peers",
+	} {
+		if !slices.Contains(sp.Args, want) {
+			t.Errorf("missing arg %q in %v", want, sp.Args)
+		}
+	}
+	for _, kv := range sp.Env {
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") {
+			t.Errorf("Codex spec must not carry Claude proxy env: %q", kv)
+		}
+	}
+	if !slices.Contains(sp.Env, "CCMUX_PANE_ID=p3") {
+		t.Errorf("missing CCMUX_PANE_ID in env: %v", sp.Env)
+	}
+
+	// Missing codex-acp binary returns a clear error.
+	cfg.CodexAcp = ""
+	if _, err := cfg.BuildSpec(sess, paths); err == nil || !strings.Contains(err.Error(), "Codex") {
+		t.Fatalf("missing codex-acp binary error = %v", err)
+	}
+
+	// Codex untoldTTL matches Antigravity's 1-hour quiet wait.
+	if got := untoldTTL(&sess); got != agyQuiet {
+		t.Fatalf("untoldTTL(codex) = %v, want %v", got, agyQuiet)
+	}
+}
+
+func TestCodexRunsMarkTracksInPlaceUpgrade(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "codex-acp")
+	if err := os.WriteFile(bin, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	m1 := CodexRunsMark(bin, "/s/serve.mjs", "code1")
+	if err := os.WriteFile(bin, []byte("v2-longer"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	_ = os.Chtimes(bin, future, future)
+	m2 := CodexRunsMark(bin, "/s/serve.mjs", "code1")
+	if m1 == m2 {
+		t.Fatalf("CodexRunsMark did not change after in-place binary upgrade: %q", m1)
+	}
+}
+
 func TestRestartRotatesConversationOnSDKSwitch(t *testing.T) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

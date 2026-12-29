@@ -15,7 +15,7 @@ shows what this host allows with the command that fixes what it lacks.
 - **Walls for runner sessions use `srtwrap` (tasks #373-#375, #378, #383);
   jobs still use a systemd drop-in file.** For walled runner sessions (task
   builders, thread helpers, and Standard/Strict repo sessions and co-workers,
-  Claude, Antigravity, and OpenCode), the supervisor writes a `0600` JSON spec
+  Claude, Antigravity, OpenCode, and Codex), the supervisor writes a `0600` JSON spec
   (`<state>/<id>.sandbox.json`, `walls.SrtSpec`) and `runner-exec` execs the
   bundled `srtwrap` launcher (`daemon/internal/agent/srtwrap/wrap.mjs`, built
   on `@anthropic-ai/sandbox-runtime`). The legacy session-side systemd
@@ -276,6 +276,12 @@ shows what this host allows with the command that fixes what it lacks.
     without host `auth.json`. Additional providers such as OpenRouter can be
     enabled by supplying `OPENROUTER_API_KEY` (e.g. via ccmux Keys or shared
     `.env`) or authenticating OpenCode on the host when running unsandboxed.
+  - **Codex ACP co-workers under `srt` (task #393):** Codex runner sessions
+    (`sdk == "codex"`) use `walls.SrtCodexWrite` and `walls.SrtCodexEnv`
+    (`CODEX_HOME=<ownDir>/codex`) plus `CODEX_ACP_EXTERNAL_SANDBOX=true`,
+    seeding `auth.json`, `config.toml`, and `models_cache.json` (`0600`) from
+    host `~/.codex` into `<ownDir>/codex` when missing or stale while keeping
+    host `~/.codex` sealed in `denyWrite`.
   - **Strict:** Task builders and thread helpers (`sess.Role != ""`) run
     Strict when global Sandbox is on, and a repo's `standard` never widens
     them. Only a repo that is `off` opens them (`memberMode`, user's call

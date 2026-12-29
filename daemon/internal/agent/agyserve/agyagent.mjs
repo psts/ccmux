@@ -23,6 +23,7 @@ import {
   permissionFromACP,
   questionFromACP,
   ccmuxToAcpMode,
+  ccmuxToCodexMode,
   acpToCcmuxMode,
   splitModelSlug,
   toolNameOf,
@@ -92,8 +93,10 @@ export class AgyAgent {
     this.media = o.socket && o.media ? new MediaStore(o.media, deps.mediaFS, (w) => this.log("! " + w)) : null;
     this.transcript = new ACPTranscript(this.sid, undefined, this.media);
     this.now = deps.now || (() => Date.now());
-    this.runtime = o.runtime === "opencode" ? "opencode" : "antigravity";
+    this.runtime = o.runtime === "opencode" ? "opencode" : o.runtime === "codex" ? "codex" : "antigravity";
     this.isOpenCode = this.runtime === "opencode";
+    this.isCodex = this.runtime === "codex";
+    this.isNonAgy = this.isOpenCode || this.isCodex;
     this.effortConfigId = this.isOpenCode ? "effort" : "thought_level";
     this.opencodeInstrFile = "";
     this.tasks = new LiveTasks(this.now, { stoppable: (deps.platform || process.platform) === "linux" });
@@ -124,7 +127,7 @@ export class AgyAgent {
     this.limitFailure = "";
     this.savedTranscript = "";
     this.limitMinIntervalMs = deps.limitMinIntervalMs ?? 120000;
-    if (this.isOpenCode) {
+    if (this.isNonAgy) {
       this.settingsDefaultMode = "";
       this.hookAsks = false;
       this.hasHook = false;
@@ -194,32 +197,40 @@ export class AgyAgent {
   // is asked (but for what asking.mjs answers).
   choose(mode) {
     this.chosenMode = mode;
-    this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence || this.isOpenCode);
+    this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence || this.isNonAgy);
   }
 
   // canAsk is whether an asking mode really asks on this host.
   canAsk() {
-    if (this.isOpenCode) return true;
+    if (this.isNonAgy) return true;
     return this.settingsDefaultMode !== "auto" || this.hookAsks;
   }
 
   // acpTargetMode maps a ccmux mode to the ACP mode sent to the agent.
   acpTargetMode(mode) {
     if (this.isOpenCode) return mode === "plan" ? "plan" : "build";
+    if (this.isCodex) {
+      return ccmuxToCodexMode(mode, {
+        autoApprove: !!this.o.autoApprove,
+        externalSandbox: this.sdk.env?.CODEX_ACP_EXTERNAL_SANDBOX === "true",
+        hasFence: this.hasFence,
+        availableModes: this.availableModes,
+      });
+    }
     if (this.hasFence && (mode === "acceptEdits" || mode === "auto")) return "default";
     if (mode === "auto" && this.settingsDefaultMode === "auto" && !this.availableModes.includes("auto")) return "default";
     return ccmuxToAcpMode(mode, this.availableModes);
   }
 
   applyAcpMode(targetMode) {
-    if (this.isOpenCode) return this.acp.setConfigOption(this.acpSessionId, "mode", targetMode);
+    if (this.isNonAgy) return this.acp.setConfigOption(this.acpSessionId, "mode", targetMode);
     return this.acp.setMode(this.acpSessionId, targetMode);
   }
 
   // effectiveMode is the ccmux pill value for a mode the agent reports.
   effectiveMode(reported) {
     if (reported === "plan") return reported;
-    if (this.isOpenCode) return this.chosenMode && this.chosenMode !== "plan" ? this.chosenMode : "auto";
+    if (this.isNonAgy) return this.chosenMode && this.chosenMode !== "plan" ? this.chosenMode : "auto";
     if (this.settingsDefaultMode === "auto") return asksFirst(this.chosenMode) && !this.hookAsks ? "auto" : this.chosenMode;
     if (reported === "default" && this.hasFence && (this.chosenMode === "auto" || this.chosenMode === "acceptEdits")) return this.chosenMode;
     return reported;
@@ -227,7 +238,7 @@ export class AgyAgent {
 
   // reportedMode takes a mode the agent says it is in.
   reportedMode(reported) {
-    if (this.isOpenCode) {
+    if (this.isNonAgy) {
       if (reported === "plan") return "plan";
       if (this.chosenMode === "plan") this.choose("auto");
       return this.chosenMode || "auto";
@@ -445,44 +456,59 @@ export class AgyAgent {
     return JSON.stringify(cfg);
   }
 
+  runtimeBinLabel() {
+    if (this.isOpenCode) return "opencode";
+    if (this.isCodex) return "codex-acp";
+    return "agy";
+  }
+
+  runtimeTitle() {
+    if (this.isOpenCode) return "OpenCode";
+    if (this.isCodex) return "Codex";
+    return "Antigravity";
+  }
+
+  isCodexAuthError(err) {
+    if (!this.isCodex || !err) return false;
+    return err.code === -32000 || /authentication required/i.test(String(err.message || err));
+  }
+
+  wrapCodexAuthError(err) {
+    if (!this.isCodexAuthError(err)) return err;
+    const msg = "Codex is not signed in (or its login expired): run 'codex login --device-auth' on this host and restart the session.";
+    this.log("! " + msg);
+    return new Error(msg);
+  }
+
   buildClient(appendText = "") {
     this.loadoutDir = this.prepareLoadoutDir();
     const factory = this.sdk.createACPClient || ((opts) => new ACPClient(opts));
-    if (this.isOpenCode) {
-      const env = { ...(this.sdk.env || {}), OPENCODE_CONFIG_CONTENT: this.buildOpenCodeConfig(appendText) };
-      return factory({
-        bin: this.o.opencode || "opencode",
-        args: ["acp"],
-        cwd: this.cwd,
-        env,
-        spawn: this.sdk.spawn,
-        onUpdate: (params) => this.onAcpUpdate(params),
-        onRequest: (method, params) => this.onAcpRequest(method, params),
-        onStderr: (chunk) => this.sdk.err(chunk),
-        onExit: (code, signal) => this.onAcpExit(code, signal),
-      });
-    }
-    const args = ["acp"];
-    for (const d of this.o.addDirs || []) args.push("--add-dir", d);
-    if (this.loadoutDir) args.push("--add-dir", this.loadoutDir);
-    if (this.o.sandbox) args.push("--sandbox");
-    return factory({
-      bin: this.o.agy || "agy",
-      args,
+    const common = {
       cwd: this.cwd,
-      env: this.sdk.env,
       spawn: this.sdk.spawn,
       onUpdate: (params) => this.onAcpUpdate(params),
       onRequest: (method, params) => this.onAcpRequest(method, params),
       onStderr: (chunk) => this.sdk.err(chunk),
       onExit: (code, signal) => this.onAcpExit(code, signal),
-    });
+    };
+    if (this.isOpenCode) {
+      const env = { ...(this.sdk.env || {}), OPENCODE_CONFIG_CONTENT: this.buildOpenCodeConfig(appendText) };
+      return factory({ ...common, bin: this.o.opencode || "opencode", args: ["acp"], env });
+    }
+    if (this.isCodex) {
+      return factory({ ...common, bin: this.o.codexAcp || "codex-acp", args: [], env: this.sdk.env });
+    }
+    const args = ["acp"];
+    for (const d of this.o.addDirs || []) args.push("--add-dir", d);
+    if (this.loadoutDir) args.push("--add-dir", this.loadoutDir);
+    if (this.o.sandbox) args.push("--sandbox");
+    return factory({ ...common, bin: this.o.agy || "agy", args, env: this.sdk.env });
   }
 
   onAcpExit(code, signal) {
     if (this.stopping) return;
-    const bin = this.isOpenCode ? "opencode" : "agy";
-    this.log(`! ${bin} acp stopped (code=${code}, signal=${signal || "none"}); ending runner to restart and resume`);
+    const what = this.isCodex ? "codex-acp" : `${this.runtimeBinLabel()} acp`;
+    this.log(`! ${what} stopped (code=${code}, signal=${signal || "none"}); ending runner to restart and resume`);
     this.sdk.exit(1);
   }
 
@@ -559,12 +585,18 @@ export class AgyAgent {
       try {
         return await this.tryResumeOrLoad(baseParams, caps);
       } catch (err) {
-        this.log(`! could not load previous Antigravity session ${this.acpSessionId.slice(0, 8)} (${err.message}); opening a new one`);
+        if (this.isCodexAuthError(err)) throw this.wrapCodexAuthError(err);
+        this.log(`! could not load previous ${this.runtimeTitle()} session ${this.acpSessionId.slice(0, 8)} (${err.message}); opening a new one`);
         this.transcript = new ACPTranscript(this.sid, undefined, this.media);
         this.acpSessionId = "";
       }
     }
-    const created = await this.acp.newSession(baseParams);
+    let created;
+    try {
+      created = await this.acp.newSession(baseParams);
+    } catch (err) {
+      throw this.wrapCodexAuthError(err);
+    }
     this.acpSessionId = String(created?.sessionId || "");
     if (this.acpSessionId) {
       this.state.setAcpSession(this.sid, this.acpSessionId, this.cwd);
@@ -580,6 +612,14 @@ export class AgyAgent {
         cwd: this.cwd,
         mcpServers,
         ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
+      };
+    }
+    if (this.isCodex) {
+      return {
+        cwd: this.cwd,
+        mcpServers,
+        ...(addDirs.length ? { additionalDirectories: addDirs } : {}),
+        ...(appendText ? { systemPrompt: { mode: "append", content: [{ type: "text", text: appendText }] } } : {}),
       };
     }
     if (this.loadoutDir) addDirs.push(this.loadoutDir);
@@ -636,19 +676,18 @@ export class AgyAgent {
     const learned = infoFromSessionResult(sessionRes, this.agyVersion, this.runtime);
     if (learned.effort) this.defaultEffort = learned.effort;
     if (learned.permissionMode) learned.permissionMode = this.effectiveMode(learned.permissionMode);
-    else if (this.isOpenCode) learned.permissionMode = this.chosenMode;
+    else if (this.isNonAgy) learned.permissionMode = this.chosenMode;
     learned.mcp = mcpServers.map((s) => ({ name: s.name, status: "connected" }));
     this.learn(learned);
     await this.applyInitialOptions();
-    if (!this.isOpenCode) this.refreshLimit();
-    const binLabel = this.isOpenCode ? "opencode" : "agy";
-    this.log(`⚙ ${this.o.agent || "session"} on ${this.runtime} (${this.info.model || "default"}, ${binLabel} ${this.agyVersion || "?"})`);
+    if (!this.isNonAgy) this.refreshLimit();
+    this.log(`⚙ ${this.o.agent || "session"} on ${this.runtime} (${this.info.model || "default"}, ${this.runtimeBinLabel()} ${this.agyVersion || "?"})`);
   }
 
   async applyInitialOptions() {
     if (!this.acpSessionId) return;
     if (this.o.model) {
-      const { base, effort } = this.isOpenCode ? { base: this.o.model, effort: "" } : splitModelSlug(this.o.model);
+      const { base, effort } = this.isNonAgy ? { base: this.o.model, effort: "" } : splitModelSlug(this.o.model);
       if (base && base !== this.info.model) {
         try {
           await this.acp.setConfigOption(this.acpSessionId, "model", base);
@@ -679,7 +718,7 @@ export class AgyAgent {
 
   async applyInitialMode() {
     if (!this.o.permissionMode && !this.hasFence) return;
-    const want = this.o.permissionMode || (this.isOpenCode ? "auto" : this.settingsDefaultMode || "default");
+    const want = this.o.permissionMode || (this.isNonAgy ? "auto" : this.settingsDefaultMode || "default");
     const targetMode = this.acpTargetMode(want);
     try {
       await this.applyAcpMode(targetMode);
@@ -691,7 +730,7 @@ export class AgyAgent {
       this.log(`! could not set mode ${targetMode}: ${err.message}`);
       if (want !== "plan") return;
       // agent is still in its default mode, so it is not planning: ask.
-      this.choose(this.canAsk() ? (this.isOpenCode ? "auto" : "default") : "auto");
+      this.choose(this.canAsk() ? (this.isNonAgy ? "auto" : "default") : "auto");
       this.learn({ permissionMode: this.chosenMode });
     }
   }
@@ -733,7 +772,7 @@ export class AgyAgent {
   }
 
   refreshLimit() {
-    if (this.isOpenCode || !this.turns || this.stopping || typeof this.sdk.execFile !== "function") return;
+    if (this.isNonAgy || !this.turns || this.stopping || typeof this.sdk.execFile !== "function") return;
     const now = this.now();
     if (this.limitCheckedAt && now - this.limitCheckedAt < this.limitMinIntervalMs) return;
     this.limitCheckedAt = now;
@@ -838,7 +877,7 @@ export class AgyAgent {
     return { response: card.resolveReply(reply), effective };
   }
 
-  async openCodeAutoPermission(tool, tc, card) {
+  async nonAgyAutoPermission(tool, tc, card) {
     if (this.hasFence) {
       const fenced = await this.checkFence(tool, tc.rawInput, tc);
       if (fenced.decision === "deny") return card.resolveReply("reject");
@@ -851,9 +890,9 @@ export class AgyAgent {
   async handlePermissionRequest(params) {
     const tc = params?.toolCall || {};
     const tool = toolNameOf(tc);
-    const card = permissionFromACP(askID(), this.sid, params, { noAlways: this.isOpenCode && this.hasFence });
-    if (this.isOpenCode) {
-      const auto = await this.openCodeAutoPermission(tool, tc, card);
+    const card = permissionFromACP(askID(), this.sid, params, { noAlways: this.isNonAgy && this.hasFence });
+    if (this.isNonAgy) {
+      const auto = await this.nonAgyAutoPermission(tool, tc, card);
       if (auto) return auto;
     } else {
       if (this.hasFence) {
@@ -1064,7 +1103,7 @@ export class AgyAgent {
   // pruneSubagents checks agy's brain dir for sub-agents that have reported
   // back or been killed, removing finished ones from the tray right away.
   pruneSubagents() {
-    if (this.isOpenCode || this.stopping || !this.tasks.hasSubagents()) return false;
+    if (this.isNonAgy || this.stopping || !this.tasks.hasSubagents()) return false;
     const dir = brainDirOf(this.home, this.acpSessionId);
     if (!dir) return false;
     this.lastSubScan = this.now();
@@ -1082,7 +1121,7 @@ export class AgyAgent {
   watchSubagents(delayMs = this.subPollMs) {
     if (this.subTimer) clearTimeout(this.subTimer);
     this.subTimer = null;
-    if (this.isOpenCode || this.stopping || !this.tasks.hasSubagents() || !brainDirOf(this.home, this.acpSessionId)) return;
+    if (this.isNonAgy || this.stopping || !this.tasks.hasSubagents() || !brainDirOf(this.home, this.acpSessionId)) return;
     this.subTimer = setTimeout(() => {
       this.subTimer = null;
       if (this.stopping) return;
@@ -1372,7 +1411,7 @@ export class AgyAgent {
     const next = String(model || "").trim();
     if (!next) throw refusal("no model named");
     await this.ensureReady();
-    const { base, effort } = this.isOpenCode ? { base: next, effort: "" } : splitModelSlug(next);
+    const { base, effort } = this.isNonAgy ? { base: next, effort: "" } : splitModelSlug(next);
     if (!base) throw refusal("no model named");
     let res;
     try {
@@ -1439,6 +1478,7 @@ export class AgyAgent {
 
   async rewind(to, dry) {
     if (this.isOpenCode) throw refusal("rewind is not supported on OpenCode sessions yet");
+    if (this.isCodex) throw refusal("rewind is not supported on Codex sessions yet");
     return agyRewind(this, to, dry);
   }
 
@@ -1491,7 +1531,7 @@ export class AgyAgent {
     if (this.subTimer) clearTimeout(this.subTimer);
     this.subTimer = null;
     const wasBusy = this.busy;
-    this.log(`⚙ ending the ${this.isOpenCode ? "OpenCode" : "Antigravity"} session`);
+    this.log(`⚙ ending the ${this.runtimeTitle()} session`);
     this.persistTranscript();
     for (const [, p] of this.permissions) p.resolve("cancel");
     this.permissions.clear();

@@ -16,6 +16,7 @@ import (
 type stubSDKCatalog struct {
 	agy      bool
 	opencode bool
+	codex    bool
 }
 
 func (c stubSDKCatalog) Available(sdk string) bool {
@@ -26,6 +27,8 @@ func (c stubSDKCatalog) Available(sdk string) bool {
 		return c.agy
 	case store.SDKOpenCode:
 		return c.opencode
+	case store.SDKCodex:
+		return c.codex
 	default:
 		return false
 	}
@@ -42,14 +45,18 @@ func (c stubSDKCatalog) List(context.Context) []SDKInfo {
 			ID: store.SDKOpenCode, Name: "OpenCode", Available: c.opencode, Version: "opencode v2.2.5",
 			Models: []agent.AgyModelInfo{{Value: "opencode/deepseek-v4.1-flash-free", Name: "opencode/deepseek-v4.1-flash-free", Model: "opencode/deepseek-v4.1-flash-free"}},
 		},
+		{
+			ID: store.SDKCodex, Name: "Codex", Available: c.codex, Version: "@agentclientprotocol/codex-acp 2.18.0",
+			Models: []agent.AgyModelInfo{{Value: "gpt-6-astra", Name: "GPT-6-Astra", Model: "gpt-6-astra", Efforts: []string{"low", "medium", "high", "ultra"}}},
+		},
 	}
 }
 
 func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	srv, fr, _ := sessionsServer(t, t.TempDir())
-	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true})
+	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
 
-	// GET /v1/sdks returns all three SDKs with models.
+	// GET /v1/sdks returns all four SDKs with models.
 	rec := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/sdks", nil))
 	if rec.Code != http.StatusOK {
@@ -58,7 +65,7 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	var listOut struct {
 		SDKs []SDKInfo `json:"sdks"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &listOut); err != nil || len(listOut.SDKs) != 3 || !listOut.SDKs[1].Available || !listOut.SDKs[2].Available {
+	if err := json.Unmarshal(rec.Body.Bytes(), &listOut); err != nil || len(listOut.SDKs) != 4 || !listOut.SDKs[1].Available || !listOut.SDKs[2].Available || !listOut.SDKs[3].Available {
 		t.Fatalf("unexpected /v1/sdks: %+v err=%v", listOut, err)
 	}
 
@@ -84,6 +91,17 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 		t.Fatalf("expected opencode SetSDK call, got %v", fr.models)
 	}
 
+	// POST /v1/sessions/s1/sdk accepts codex.
+	req = httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"codex","model":"gpt-6-astra"}`))
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /sdk codex: %d %s", rec.Code, rec.Body.String())
+	}
+	if len(fr.models) != 3 || fr.models[2] != "codex:gpt-6-astra" {
+		t.Fatalf("expected codex SetSDK call, got %v", fr.models)
+	}
+
 	// Unknown SDK -> 400.
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"bogus"}`)))
@@ -92,7 +110,7 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	}
 
 	// Unavailable Antigravity -> 409 with Antigravity message.
-	srv.SetSDKCatalog(stubSDKCatalog{agy: false, opencode: false})
+	srv.SetSDKCatalog(stubSDKCatalog{agy: false, opencode: false, codex: false})
 	rec = httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"antigravity"}`)))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Antigravity") {
@@ -104,6 +122,13 @@ func TestListSDKsAndSetRunnerSDK(t *testing.T) {
 	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"opencode"}`)))
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "OpenCode (opencode) is not installed on this host") {
 		t.Fatalf("unavailable opencode: got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Unavailable Codex -> 409 with Codex-specific message.
+	rec = httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/sessions/s1/sdk", strings.NewReader(`{"sdk":"codex"}`)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Codex (codex-acp) is not installed on this host") {
+		t.Fatalf("unavailable codex: got %d %s", rec.Code, rec.Body.String())
 	}
 }
 
