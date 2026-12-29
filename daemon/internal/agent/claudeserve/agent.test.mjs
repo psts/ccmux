@@ -24,7 +24,11 @@ function stubSDK(script = []) {
       q.flags = [];
       q.applyFlagSettings = async (f) => { q.flags.push(f); };
       q.models = [];
-      q.setModel = async (m) => { if (sdk.refuseModel && sdk.refuseModel(m)) throw new Error(`Model '${m}' not found`); q.models.push(m); };
+      q.setModel = async (m) => {
+        if (sdk.failModel) sdk.failModel(m);
+        if (sdk.refuseModel && sdk.refuseModel(m)) throw new Error(`Model '${m}' not found`);
+        q.models.push(m);
+      };
       q.stopTask = async (id) => { q.stopped.push(id); };
       q.servers = []; // what setMcpServers was handed, call by call
       q.setMcpServers = async (servers) => { q.servers.push(servers); return sdk.mcpResult || { added: Object.keys(servers), removed: [], errors: {} }; };
@@ -672,6 +676,8 @@ test("a runner switches its model live, updates settingsEffort, and refuses mode
   assert.equal(last.settingsEffort, "low");
   await assert.rejects(agent.setModel("bad/slug"), (e) => e.refused && /Model 'bad\/slug' not found/.test(e.message));
   assert.equal(agent.o.model, "haiku", "failed switch leaves current model alone");
+  sdk.failModel = (m) => { if (m === "crash") throw new Error("ProcessTransport is not ready"); };
+  await assert.rejects(agent.setModel("crash"), (e) => !e.refused && /ProcessTransport/.test(e.message));
   await assert.rejects(agent.setModel("   "), (e) => e.refused && /no model named/.test(e.message));
   await assert.rejects(makeAgent().agent.setModel("haiku"), /only a session runner/);
 });

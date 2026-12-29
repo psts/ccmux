@@ -1549,9 +1549,10 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     assert.equal(agent.info.effort, "default");
     await assert.rejects(agent.setEffort("medium"), /does not support effort "medium"/);
 
-    // 9. setModel switches OpenCode models live, preserving verbatim provider/model-max slugs.
+    // 9. setModel switches OpenCode models live, preserving verbatim provider/model-max slugs and pinned effort.
     await agent.setModel("anthropic/claude-sonnet-4-max");
-    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "oc-sess-1", "model", "anthropic/claude-sonnet-4-max"]);
+    assert.deepEqual(calls[calls.length - 2], ["setConfigOption", "oc-sess-1", "model", "anthropic/claude-sonnet-4-max"]);
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "oc-sess-1", "effort", "default"]);
     assert.equal(agent.o.model, "anthropic/claude-sonnet-4-max");
     assert.equal(agent.info.model, "anthropic/claude-sonnet-4-max");
 
@@ -1561,12 +1562,16 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
   }
 });
 
-test("AgyAgent.setModel hotswaps Antigravity model, refreshes configOptions, and refuses unknown models", async () => {
+test("AgyAgent.setModel hotswaps Antigravity model, preserves pinned effort, and separates refusals from crashes", async () => {
   const files = {};
+  const logs = [];
   const stub = makeStubACP();
+  let failEffort = false;
   stub.acp.setConfigOption = async (sid, cid, val) => {
     stub.acp.calls.push(["setConfigOption", sid, cid, val]);
-    if (cid === "model" && val === "unknown-model") throw new Error("Unknown model ID: unknown-model");
+    if (cid === "model" && val === "unknown-model") throw Object.assign(new Error("Unknown model ID: unknown-model"), { code: -32602 });
+    if (cid === "model" && val === "crash-model") throw new Error("ACP request timed out");
+    if (cid === "thought_level" && failEffort) throw new Error("unsupported effort");
     if (cid === "model") {
       return {
         configOptions: [
@@ -1586,21 +1591,35 @@ test("AgyAgent.setModel hotswaps Antigravity model, refreshes configOptions, and
     rename: (a, b) => { files[b] = files[a]; delete files[a]; },
     exit: () => {},
     fetch: async () => ({ ok: true, json: async () => ({}) }),
-    out: () => {},
+    out: (s) => logs.push(s),
     err: () => {},
     createACPClient: stub.factory,
   });
   await agent.preload();
   await agent.setModel("gemini-4-carbon-high");
-  assert.ok(stub.acp.calls.some((c) => c[0] === "setConfigOption" && c[2] === "model" && c[3] === "gemini-4-carbon"));
-  assert.ok(stub.acp.calls.some((c) => c[0] === "setConfigOption" && c[2] === "thought_level" && c[3] === "high"));
-  assert.equal(agent.o.model, "gemini-4-carbon-high");
   assert.equal(agent.info.model, "gemini-4-carbon");
   assert.equal(agent.info.effort, "high");
   assert.deepEqual(agent.info.models.find((m) => m.value === "gemini-4-carbon").efforts, ["low", "medium", "high"]);
+
+  // Pinned effort via setEffort survives subsequent model hotswap; failed effort reapply logs and keeps ACP default.
+  await agent.setEffort("low");
+  assert.equal(agent.o.effort, "low");
+  await agent.setModel("gemini-4-neon-high");
+  assert.equal(agent.info.effort, "low", "explicit pinned effort takes precedence over slug suffix");
+  failEffort = true;
+  await agent.setModel("gemini-4-carbon");
+  assert.equal(agent.info.model, "gemini-4-carbon");
+  assert.equal(agent.info.effort, "medium", "failed effort reapply keeps ACP-reported default");
+  assert.ok(logs.some((l) => l.includes("could not set effort low")));
+  failEffort = false;
+
+  // JSON-RPC error -> 409 refusal; transport/timeout -> unrefused 500; bare suffix & non-runner -> refused.
   await assert.rejects(agent.setModel("unknown-model"), (e) => e.refused && /Unknown model ID/.test(e.message));
-  assert.equal(agent.info.model, "gemini-4-carbon", "failed switch keeps current model");
+  await assert.rejects(agent.setModel("crash-model"), (e) => !e.refused && /timed out/.test(e.message));
+  await assert.rejects(agent.setModel("-high"), (e) => e.refused && /no model named/.test(e.message));
   await assert.rejects(agent.setModel(""), (e) => e.refused && /no model named/.test(e.message));
+  agent.turns = null;
+  await assert.rejects(agent.setModel("gemini-4-neon"), (e) => e.refused && /only a session runner/.test(e.message));
   await agent.shutdown();
 });
 

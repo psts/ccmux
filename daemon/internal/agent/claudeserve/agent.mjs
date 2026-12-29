@@ -613,9 +613,8 @@ export class Agent {
   }
 
   // setModel switches the running session's model for subsequent turns, as
-  // /model does in Claude Code. A model Claude Code refuses (unknown,
-  // unavailable, or a third-party gateway slug) becomes a 409 refusal so
-  // the daemon falls back to applying it on the next restart.
+  // /model does in Claude Code. A model rejection from Claude Code becomes a
+  // 409 refusal; unexpected transport/process errors propagate as logged 500s.
   async setModel(model) {
     if (!this.turns) throw refusal("only a session runner switches its model");
     const next = String(model || "").trim();
@@ -625,7 +624,9 @@ export class Agent {
     try {
       await this.q.setModel(next);
     } catch (err) {
-      throw refusal(err && err.message ? err.message : String(err));
+      const msg = err && err.message ? err.message : String(err);
+      if (/\bmodel\b/i.test(msg)) throw refusal(msg);
+      throw err;
     }
     this.o.model = next;
     const found = (this.info.models || []).find((m) => m.value === next || m.model === next);

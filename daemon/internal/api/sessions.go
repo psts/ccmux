@@ -654,7 +654,12 @@ func (s *Server) setRunnerModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	sess, state := s.sessionState(id)
+	sess, err := s.runnerRows.RunnerSession(id)
+	if err != nil {
+		log.Printf("sessions: row of %s not read for its model: %v", id, err)
+		writeError(w, http.StatusInternalServerError, "the session could not be read, so its model was not set; try again")
+		return
+	}
 	if sess != nil && sess.Kind == store.SessionAgent {
 		writeError(w, http.StatusConflict, "an agent runs on the model its base names: change it in the agent editor")
 		return
@@ -668,6 +673,10 @@ func (s *Server) setRunnerModel(w http.ResponseWriter, r *http.Request) {
 	// restart and the lens offers Restart now. A thread's helpers follow their
 	// lead's model at their own next start.
 	s.threadLeadChanged(id)
+	state := ""
+	if sess != nil {
+		state = s.stateOf(sess.ID)
+	}
 	writeJSON(w, http.StatusOK, map[string]string{
 		"model":   in.Model,
 		"applies": s.modelNow(r.Context(), sess, state, in.Model),
@@ -702,21 +711,31 @@ func (s *Server) canHotswapModel(sess *store.RunnerSession) bool {
 		log.Printf("sessions: running target of %s unreadable, deferring model to restart: %v", sess.ID, err)
 		return false
 	}
-	if haveSpec && (specSDK != sess.SDKName() || specAccount != sess.LLMAccount) {
+	if !haveSpec {
+		log.Printf("sessions: running target spec of %s missing, deferring model to restart", sess.ID)
+		return false
+	}
+	if specSDK != sess.SDKName() || specAccount != sess.LLMAccount {
 		return false
 	}
 	if sess.SDKName() == store.SDKClaude && sess.LLMAccount != "" {
-		return !s.isThirdPartyLLMAccount(sess.LLMAccount)
+		return !s.isThirdPartyLLMAccount(sess.ID, sess.LLMAccount)
 	}
 	return true
 }
 
-func (s *Server) isThirdPartyLLMAccount(name string) bool {
+func (s *Server) isThirdPartyLLMAccount(sessionID, name string) bool {
 	if s.llm == nil {
+		log.Printf("sessions: llm proxy unavailable on %s for account %q, deferring model to restart", sessionID, name)
 		return true
 	}
 	acct, ok, err := s.llm.AccountByName(name)
-	if err != nil || !ok {
+	if err != nil {
+		log.Printf("sessions: llm account %q unreadable on %s, deferring model to restart: %v", name, sessionID, err)
+		return true
+	}
+	if !ok {
+		log.Printf("sessions: llm account %q missing on %s, deferring model to restart", name, sessionID)
 		return true
 	}
 	return acct.Kind == "openai" || (acct.ManualOnly && acct.Kind != "claude")

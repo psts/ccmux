@@ -259,6 +259,7 @@ type streamRows struct {
 	kind       string   // s1's kind, "" for a person's session
 	sdk        string
 	llmAccount string
+	rowErr     error
 }
 
 func (r *streamRows) setKind(kind string) {
@@ -274,7 +275,19 @@ func (r *streamRows) setTarget(sdk, account string) {
 	r.llmAccount = account
 }
 
+func (r *streamRows) setRowErr(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.rowErr = err
+}
+
 func (r *streamRows) RunnerSession(id string) (*store.RunnerSession, error) {
+	r.mu.Lock()
+	rowErr := r.rowErr
+	r.mu.Unlock()
+	if rowErr != nil {
+		return nil, rowErr
+	}
 	sess, err := r.fakeRunnerRows.RunnerSession(id)
 	if sess != nil {
 		r.mu.Lock()

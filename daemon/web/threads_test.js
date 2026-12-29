@@ -574,12 +574,52 @@ test("a model picked that applies now updates immediately without showing the re
   assert.equal(p.$("model").value, "haiku");
   assert.equal(p.$("model-bar").classList.contains("hidden"), true, "hotswapped model skips the restart bar");
 
-  // When the daemon falls back to next restart, the restart bar appears as before.
+  // When the daemon falls back to next restart, the restart bar appears, and a subsequent live swap clears it.
   applies = "on the next restart";
   p.$("model").onchange({ target: { value: "sonnet" } });
   await p.settle();
   assert.equal(p.$("model-bar").classList.contains("hidden"), false, "deferred model shows the restart bar");
   assert.match(p.$("model-bar-text").textContent, /Sonnet applies on the next restart/);
+
+  applies = "now";
+  p.$("model").onchange({ target: { value: "opus" } });
+  await p.settle();
+  assert.equal(p.$("model-bar").classList.contains("hidden"), true, "live swap clears an earlier pending restart bar");
+});
+
+test("live model swap guards empty info on non-Claude sessions and ignores stale in-flight tab switches", async () => {
+  let resolvePost;
+  const oc = { ...lead, id: "oc1", kind: "coworker", sdk: "opencode", model: "opencode/deepseek-v4.1-flash-free" };
+  const s2 = { ...lead, id: "lead2", kind: "coworker", sdk: "claude", model: "opus" };
+  const p = await boot({
+    sessions: [oc, s2],
+    search: "?s=oc1",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: [
+        { id: "claude", name: "Claude", available: true },
+        { id: "opencode", name: "OpenCode", available: true, models: [
+          { value: "opencode/deepseek-v4.1-flash-free", name: "DeepSeek", model: "opencode/deepseek-v4.1-flash-free" },
+          { value: "openai/gpt-5.6-cyber", name: "GPT", model: "openai/gpt-5.6-cyber" },
+        ] },
+      ] })],
+      [/^POST \/v1\/sessions\/oc1\/model$/, () => new Promise((r) => { resolvePost = r; })],
+    ],
+  });
+  // Before any snapshot arrives (S.stream.info is {}), a live swap must NOT populate info.model without runtime (would trigger bogus SDK switch bar).
+  p.$("model").onchange({ target: { value: "openai/gpt-5.6-cyber" } });
+  resolvePost({ model: "openai/gpt-5.6-cyber", applies: "now" });
+  await p.settle();
+  assert.equal(p.$("model-bar").classList.contains("hidden"), true, "empty info guard prevents bogus SDK-switch bar");
+
+  // In-flight tab switch: start POST on oc1, switch to lead2 with live snapshot, then resolve oc1 POST -> lead2 must stay untouched.
+  p.$("model").onchange({ target: { value: "opencode/deepseek-v4.1-flash-free" } });
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead2").click();
+  await p.settle();
+  await p.frame(snapshot({ info: { model: "claude-opus-5-5" } }));
+  resolvePost({ model: "opencode/deepseek-v4.1-flash-free", applies: "now" });
+  await p.settle();
+  assert.equal(p.$("model").value, "opus", "stale in-flight swap from oc1 must not overwrite lead2");
+  assert.equal(p.$("model-bar").classList.contains("hidden"), true);
 });
 
 test("an advisor picked is saved and applies on the next restart, on the same bar as a model", async () => {

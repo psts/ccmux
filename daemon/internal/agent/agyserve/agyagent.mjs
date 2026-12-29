@@ -1363,6 +1363,7 @@ export class AgyAgent {
       throw refusal(`this model does not support effort "${target}"`);
     }
     await this.acp.setConfigOption(this.acpSessionId, this.effortConfigId, target);
+    this.o.effort = level;
     this.learn({ effort: level });
   }
 
@@ -1377,19 +1378,23 @@ export class AgyAgent {
     try {
       res = await this.acp.setConfigOption(this.acpSessionId, "model", base);
     } catch (err) {
-      throw refusal(err && err.message ? err.message : String(err));
+      if (typeof err?.code === "number") throw refusal(err.message || String(err));
+      throw err;
     }
     this.o.model = next;
     const patch = this.modelPatchFromAcp(base, res);
-    if (effort && !this.o.effort && effort !== patch.effort) {
-      try {
-        await this.acp.setConfigOption(this.acpSessionId, this.effortConfigId, effort);
-        patch.effort = effort;
-      } catch (err) {
-        this.log(`! could not set effort ${effort}: ${err && err.message ? err.message : err}`);
-      }
-    }
+    await this.reapplyModelEffort(this.o.effort || effort, patch);
     this.learn(patch);
+  }
+
+  async reapplyModelEffort(wantEffort, patch) {
+    if (!wantEffort || wantEffort === patch.effort) return;
+    try {
+      await this.acp.setConfigOption(this.acpSessionId, this.effortConfigId, wantEffort);
+      patch.effort = wantEffort;
+    } catch (err) {
+      this.log(`! could not set effort ${wantEffort}: ${err && err.message ? err.message : err}`);
+    }
   }
 
   modelPatchFromAcp(base, res) {

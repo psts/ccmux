@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -73,14 +74,31 @@ func TestModelHotswapsOnRunningSessionAndDefersWhenUnsafe(t *testing.T) {
 		t.Fatalf("refused model: %d %s", w.Code, w.Body)
 	}
 
-	// 3. Pending SDK or account switch (spec mismatch) never dials the runner.
+	// 3. Pending SDK or account mismatch, missing spec, or unreadable spec never dials runner.
 	r.sup.runningTarget["s1"] = [2]string{store.SDKAntigravity, ""}
-	w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+	if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
 		t.Fatalf("sdk mismatch: %d %s", w.Code, w.Body)
 	}
+	r.sup.runningTarget["s1"] = [2]string{store.SDKClaude, "openrouter"}
+	if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+		t.Fatalf("account mismatch: %d %s", w.Code, w.Body)
+	}
+	delete(r.sup.runningTarget, "s1")
+	if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+		t.Fatalf("missing spec: %d %s", w.Code, w.Body)
+	}
+	r.sup.targetErr = errors.New("corrupt spec")
+	if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+		t.Fatalf("unreadable spec: %d %s", w.Code, w.Body)
+	}
+	r.sup.targetErr = nil
 
-	// 4. Third-party Claude account defers to restart even when spec matches.
+	// 4. Third-party, missing, and nil-llm Claude accounts defer to restart.
+	r.rows.setTarget(store.SDKClaude, "openrouter")
+	r.sup.runningTarget["s1"] = [2]string{store.SDKClaude, "openrouter"}
+	if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"z-ai/glm-latest:free"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+		t.Fatalf("nil llm service: %d %s", w.Code, w.Body)
+	}
 	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
 		t.Fatal(err)
@@ -89,17 +107,23 @@ func TestModelHotswapsOnRunningSessionAndDefersWhenUnsafe(t *testing.T) {
 	llm := llmproxy.New(st)
 	accs := []llmproxy.Account{
 		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or", ManualOnly: true},
+		{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "sk-zai", ManualOnly: true},
 		{Name: "claude-work", Kind: "claude", APIKey: "sk-ant-oat01-work"},
 	}
 	if err := llm.Apply(&accs, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.srv.llm = llm
-	r.rows.setTarget(store.SDKClaude, "openrouter")
-	r.sup.runningTarget["s1"] = [2]string{store.SDKClaude, "openrouter"}
-	w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"z-ai/glm-latest:free"}`)
-	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
-		t.Fatalf("third-party account: %d %s", w.Code, w.Body)
+	for _, tc := range []struct{ acct, model string }{
+		{"openrouter", "z-ai/glm-latest:free"},
+		{"zai", "glm-5"},
+		{"deleted-acct", "opus"},
+	} {
+		r.rows.setTarget(store.SDKClaude, tc.acct)
+		r.sup.runningTarget["s1"] = [2]string{store.SDKClaude, tc.acct}
+		if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"`+tc.model+`"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+			t.Fatalf("account %s: %d %s", tc.acct, w.Code, w.Body)
+		}
 	}
 
 	// 5. First-party Claude account and OpenCode on matching specs hotswap live.
@@ -116,11 +140,16 @@ func TestModelHotswapsOnRunningSessionAndDefersWhenUnsafe(t *testing.T) {
 		t.Fatalf("opencode live hotswap: %d %s", w.Code, w.Body)
 	}
 
-	// 6. Asleep session defers to restart without dialing runner.
+	// 6. Asleep session defers to restart without dialing runner; DB read error fails closed with 500.
 	r.sup.set(store.SessionAsleep)
 	w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
 		t.Fatalf("asleep: %d %s", w.Code, w.Body)
+	}
+	beforeModels := len(r.sup.models)
+	r.rows.setRowErr(errors.New("database is locked"))
+	if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"opus"}`); w.Code != http.StatusInternalServerError || len(r.sup.models) != beforeModels {
+		t.Fatalf("db read error must fail 500 without saving: %d %s", w.Code, w.Body)
 	}
 
 	if !slices.Equal(r.proc.did, []string{"model haiku", "model opus", "model opencode/deepseek-v4.1-flash-free"}) {
