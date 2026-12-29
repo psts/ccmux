@@ -90,10 +90,12 @@ export const handlers = {
       return [500, { error: text }];
     }
   },
-  // A running session's permission mode and effort, switched from its page, and one
-  // of its background tasks stopped. A "no" is a 409 in the agent's words.
+  // A running session's permission mode, effort, and model, switched from its
+  // page, and one of its background tasks stopped. A "no" is a 409 in the
+  // agent's words.
   "POST mode": (a, id, body) => answered(() => a.setMode(String(body.mode || ""))),
   "POST effort": (a, id, body) => answered(() => a.setEffort(String(body.effort || ""))),
+  "POST model": (a, id, body) => answered(() => a.setModel(String(body.model || ""))),
   "POST task/:id/stop": (a, id) => answered(() => a.stopTask(id)),
   // The saved logins the session holds now, from the daemon (logins.mjs):
   // the answer is which browser servers came and went. A runner that takes

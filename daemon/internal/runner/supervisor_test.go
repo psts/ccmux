@@ -258,6 +258,7 @@ func (r *fakeRunner) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /rewind", r.rewind)
 	mux.HandleFunc("POST /mode", r.action)
+	mux.HandleFunc("POST /model", r.action)
 	mux.HandleFunc("POST /task/{id}/stop", r.action)
 	mux.HandleFunc("POST /shell", r.action)
 	mux.HandleFunc("POST /logins", r.action)
@@ -969,6 +970,28 @@ func TestAnEffortIsSavedForTheNextStart(t *testing.T) {
 	r.sup.SetWanted(sess.ID, store.SessionDone)
 	if err := r.sup.SetEffort(sess.ID, "low"); !errors.Is(err, ErrSessionDone) {
 		t.Fatalf("an ended session takes no effort: %v", err)
+	}
+}
+
+func TestRunningTargetReadsSpecSDKAndAccount(t *testing.T) {
+	r := newRig(t)
+	if _, _, have, err := r.sup.RunningTarget("missing"); err != nil || have {
+		t.Fatalf("missing spec: have=%v err=%v", have, err)
+	}
+	sess, err := r.sup.Create(NewSession{Cwd: "/r/app", LLMAccount: "openrouter"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile()
+	sdk, acct, have, err := r.sup.RunningTarget(sess.ID)
+	if err != nil || !have || sdk != store.SDKClaude || acct != "openrouter" {
+		t.Fatalf("RunningTarget = (%q, %q, %v, %v), want (claude, openrouter, true, nil)", sdk, acct, have, err)
+	}
+	if err := os.WriteFile(r.paths.SpecFile(sess.ID), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := r.sup.RunningTarget(sess.ID); err == nil {
+		t.Fatal("corrupt spec returned nil error, want error")
 	}
 }
 

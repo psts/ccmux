@@ -168,7 +168,6 @@ test("the runner routes: hello, prompts by inbox id, delivered, and a replay aft
     assert.equal((await call("POST", "/prompt", { id: "p2", text: " " })).status, 400);
     assert.deepEqual((await call("POST", "/prompt", { id: "p3", text: "", images: ["a.png"] })).body, { sent: true }, "a picture with no words is a prompt");
     assert.equal((await call("POST", "/prompt", { id: "p4", text: " ", images: [] })).status, 400);
-    assert.equal((await call("POST", "/model", { model: "haiku" })).status, 404, "no live model switch: it applies at the next start");
     assert.deepEqual(agent.images, ["a.png"], "the names go to the agent with the prompt");
     assert.deepEqual((await call("POST", "/delivered", { ids: ["p1", "p9"] })).body, { delivered: ["p1"] });
     const ctl = new AbortController();
@@ -233,9 +232,13 @@ test("the mode, effort and task-stop routes: done is a 200, a no is a 409 in the
     assert.equal(broke.status, 500, "a failure is not a refusal");
     assert.ok(agent.logged.some((l) => l.includes("Claude Code exited")), "and it is logged");
     agent.setEffort = async (level) => { did.push(["effort", level]); };
+    agent.setModel = async (model) => { if (model === "bad") throw Object.assign(new Error("Model 'bad' not found"), { refused: true }); did.push(["model", model]); };
     assert.equal((await call("POST", "/effort", { effort: "max" })).status, 200);
     assert.equal((await call("POST", "/effort", {})).status, 200, "none: the model's own");
-    assert.deepEqual(did, [["mode", "plan"], ["stop", "b1"], ["effort", "max"], ["effort", ""]]);
+    assert.equal((await call("POST", "/model", { model: "haiku" })).status, 200);
+    const badModel = await call("POST", "/model", { model: "bad" });
+    assert.deepEqual([badModel.status, badModel.body.error], [409, "Model 'bad' not found"]);
+    assert.deepEqual(did, [["mode", "plan"], ["stop", "b1"], ["effort", "max"], ["effort", ""], ["model", "haiku"]]);
   });
 });
 

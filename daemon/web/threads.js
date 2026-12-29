@@ -1536,10 +1536,15 @@
     const sess = session();
     if (!sess) { S.draftModel = value; drawAll(); return; }
     await act(async () => {
-      await call("POST", `/v1/sessions/${sess.id}/model`, { model: value });
+      const out = await call("POST", `/v1/sessions/${sess.id}/model`, { model: value });
       sess.model = value;
-      S.picked = sess.id;
-      S.later.delete(sess.id);
+      if (out && out.applies === "now") {
+        if (isCurrent(sess) && S.stream.info && Object.keys(S.stream.info).length) S.stream.info = { ...S.stream.info, model: value };
+        if (S.picked === sess.id) S.picked = "";
+      } else {
+        S.picked = sess.id;
+        S.later.delete(sess.id);
+      }
       S.restarted = false;
     });
   }

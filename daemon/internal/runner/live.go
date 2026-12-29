@@ -34,6 +34,12 @@ func (c *Client) SetEffort(ctx context.Context, level string) error {
 	return c.action(ctx, "/effort", map[string]string{"effort": level})
 }
 
+// SetModel switches the session's model for subsequent turns until it ends
+// or starts again.
+func (c *Client) SetModel(ctx context.Context, model string) error {
+	return c.action(ctx, "/model", map[string]string{"model": model})
+}
+
 // StopTask stops one of the session's background tasks.
 func (c *Client) StopTask(ctx context.Context, taskID string) error {
 	return c.action(ctx, "/task/"+url.PathEscape(taskID)+"/stop", struct{}{})

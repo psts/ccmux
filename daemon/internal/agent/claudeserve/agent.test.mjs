@@ -23,6 +23,8 @@ function stubSDK(script = []) {
       q.setPermissionMode = async (mode) => { q.modes.push(mode); };
       q.flags = [];
       q.applyFlagSettings = async (f) => { q.flags.push(f); };
+      q.models = [];
+      q.setModel = async (m) => { if (sdk.refuseModel && sdk.refuseModel(m)) throw new Error(`Model '${m}' not found`); q.models.push(m); };
       q.stopTask = async (id) => { q.stopped.push(id); };
       q.servers = []; // what setMcpServers was handed, call by call
       q.setMcpServers = async (servers) => { q.servers.push(servers); return sdk.mcpResult || { added: Object.keys(servers), removed: [], errors: {} }; };
@@ -653,6 +655,25 @@ test("a runner says the effort its settings give its model, and Default goes bac
   await agent.setEffort("xhigh");
   await agent.setEffort("");
   assert.deepEqual(sdk.queries[0].flags, [{ effortLevel: "xhigh" }, { effortLevel: "medium" }]);
+});
+
+test("a runner switches its model live, updates settingsEffort, and refuses models the SDK rejects", async () => {
+  const settings = { "/home/u/.claude/settings.json": JSON.stringify({ effortLevel: "high", modelSettings: { "claude-haiku-5-5": { effortLevel: "low" } } }) };
+  const readFile = (p) => { if (p in settings) return settings[p]; const e = new Error("no"); e.code = "ENOENT"; throw e; };
+  const { agent, sdk, events } = runnerAgent({ env: { HOME: "/home/u" }, readFile, model: "opus" });
+  sdk.refuseModel = (m) => m === "bad/slug";
+  agent.info.models = [{ value: "haiku", name: "Haiku", model: "claude-haiku-5-5" }];
+  agent.prompt("hi", "p1");
+  await agent.setModel("haiku");
+  assert.deepEqual(sdk.queries[0].models, ["haiku"]);
+  assert.equal(agent.o.model, "haiku");
+  const last = events.filter((e) => e.type === "session.info").pop().properties.info;
+  assert.equal(last.model, "claude-haiku-5-5");
+  assert.equal(last.settingsEffort, "low");
+  await assert.rejects(agent.setModel("bad/slug"), (e) => e.refused && /Model 'bad\/slug' not found/.test(e.message));
+  assert.equal(agent.o.model, "haiku", "failed switch leaves current model alone");
+  await assert.rejects(agent.setModel("   "), (e) => e.refused && /no model named/.test(e.message));
+  await assert.rejects(makeAgent().agent.setModel("haiku"), /only a session runner/);
 });
 
 test("a task's builder runs in the mode and at the effort its row names", () => {

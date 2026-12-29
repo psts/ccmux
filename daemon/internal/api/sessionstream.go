@@ -42,6 +42,7 @@ type SessionRunner interface {
 	AnswerCard(ctx context.Context, a runner.Answer) (bool, error)
 	SetMode(ctx context.Context, mode string) error
 	SetEffort(ctx context.Context, level string) error
+	SetModel(ctx context.Context, model string) error
 	StopTask(ctx context.Context, taskID string) error
 	RunShell(ctx context.Context, command string) (runner.ShellResult, error)
 	SetLogins(ctx context.Context, list []runner.LoginServer) (runner.LoginsSet, error)

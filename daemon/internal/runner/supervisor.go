@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"sync"
 	"time"
 
@@ -414,10 +415,9 @@ func (s *Supervisor) SetAccount(sessionID, account, model string) error {
 	return nil
 }
 
-// SetModel sets the model a session starts on. It applies at the
-// session's next start, never to a turn already running: switching a live
-// session's model waits until what the SDK does with a model it will not
-// take is known. Restart is the "apply now" next to it.
+// SetModel sets the model a session starts on. The page also asks a running
+// session's runner to take it at once (Client.SetModel); this is what its
+// later starts run with.
 func (s *Supervisor) SetModel(sessionID, model string) error {
 	defer s.lock(sessionID)()
 	sess, err := s.row(sessionID)
@@ -428,6 +428,20 @@ func (s *Supervisor) SetModel(sessionID, model string) error {
 		return ErrSessionDone
 	}
 	return s.st.SetRunnerSessionModel(sessionID, model, s.millis())
+}
+
+// RunningTarget returns the normalized SDK and LLM account recorded in the
+// session's last-written spec on disk. haveSpec is false when no spec exists
+// yet; corrupt or unreadable specs return an error so callers fail closed.
+func (s *Supervisor) RunningTarget(sessionID string) (sdk, llmAccount string, haveSpec bool, err error) {
+	sp, err := ReadSpec(s.paths.SpecFile(sessionID))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	return store.NormalizeSDK(sp.SDK), sp.LLMAccount, true, nil
 }
 
 // SetAdvisor sets the advisor model a session starts with ("" for the

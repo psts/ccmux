@@ -38,6 +38,7 @@ type runnerSupervisor interface {
 	ViolationsFile(sessionID string) string
 	ControlSocket(sessionID string) string
 	SandboxApplied(sessionID string) (mode, sig string, haveSpec bool, err error)
+	RunningTarget(sessionID string) (sdk, llmAccount string, haveSpec bool, err error)
 	SetWanted(sessionID, wanted string) error
 	SetModel(sessionID, model string) error
 	SetAccount(sessionID, account, model string) error
@@ -647,26 +648,78 @@ func (s *Server) setRunnerModel(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
+	in.Model = strings.TrimSpace(in.Model)
 	if in.Model == "" {
 		writeError(w, http.StatusBadRequest, "no model named")
 		return
 	}
-	if sess, _ := s.runnerRows.RunnerSession(r.PathValue("id")); sess != nil && sess.Kind == store.SessionAgent {
+	id := r.PathValue("id")
+	sess, state := s.sessionState(id)
+	if sess != nil && sess.Kind == store.SessionAgent {
 		writeError(w, http.StatusConflict, "an agent runs on the model its base names: change it in the agent editor")
 		return
 	}
-	if err := s.runners.SetModel(r.PathValue("id"), in.Model); err != nil {
+	if err := s.runners.SetModel(id, in.Model); err != nil {
 		writeRunnerError(w, err)
 		return
 	}
-	// A model applies when the session next starts (runner.SetModel); the
-	// lens says so and offers the restart route as "Restart now". A thread's
-	// helpers follow their lead's model, at their own next start.
-	id := r.PathValue("id")
+	// A running session takes the model live when its current process matches
+	// the saved SDK and account (modelNow); otherwise it applies on the next
+	// restart and the lens offers Restart now. A thread's helpers follow their
+	// lead's model at their own next start.
 	s.threadLeadChanged(id)
 	writeJSON(w, http.StatusOK, map[string]string{
-		"model": in.Model, "applies": "on the next restart", "restart": "/v1/sessions/" + id + "/restart",
+		"model":   in.Model,
+		"applies": s.modelNow(r.Context(), sess, state, in.Model),
+		"restart": "/v1/sessions/" + id + "/restart",
 	})
+}
+
+func (s *Server) modelNow(ctx context.Context, sess *store.RunnerSession, state, model string) string {
+	if sess == nil || state != store.SessionRunning || s.doors.Dial == nil {
+		return "on the next restart"
+	}
+	if !s.canHotswapModel(sess) {
+		return "on the next restart"
+	}
+	ctx, cancel := context.WithTimeout(ctx, runnerActionWithin)
+	defer cancel()
+	if err := s.doors.Dial(sess.ID).SetModel(ctx, model); err != nil {
+		log.Printf("sessions: model on %s: the runner did not take it, it applies on the next restart: %v", sess.ID, err)
+		return "on the next restart"
+	}
+	return "now"
+}
+
+// canHotswapModel reports whether a running session's current process matches
+// its saved SDK and LLM account and can take a live model switch without a
+// restart. Third-party Claude accounts stay restart-only because Claude Code's
+// setModel refuses non-Claude slugs and claudeCompatEnv pins subagent models
+// in the process environment at startup.
+func (s *Server) canHotswapModel(sess *store.RunnerSession) bool {
+	specSDK, specAccount, haveSpec, err := s.runners.RunningTarget(sess.ID)
+	if err != nil {
+		log.Printf("sessions: running target of %s unreadable, deferring model to restart: %v", sess.ID, err)
+		return false
+	}
+	if haveSpec && (specSDK != sess.SDKName() || specAccount != sess.LLMAccount) {
+		return false
+	}
+	if sess.SDKName() == store.SDKClaude && sess.LLMAccount != "" {
+		return !s.isThirdPartyLLMAccount(sess.LLMAccount)
+	}
+	return true
+}
+
+func (s *Server) isThirdPartyLLMAccount(name string) bool {
+	if s.llm == nil {
+		return true
+	}
+	acct, ok, err := s.llm.AccountByName(name)
+	if err != nil || !ok {
+		return true
+	}
+	return acct.Kind == "openai" || (acct.ManualOnly && acct.Kind != "claude")
 }
 
 // restartRunnerSession is "Restart now": the session starts again on its

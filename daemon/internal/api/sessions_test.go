@@ -23,6 +23,8 @@ type fakeRunners struct {
 	violationsFile string // where ViolationsFile points every session
 	controlSocket  string // where ControlSocket points every session
 	sandboxApplied map[string][2]string
+	runningTarget  map[string][2]string
+	targetErr      error
 	prompts        []runner.Prompt // what SendPrompt was given
 	created        []runner.NewSession
 	sent           []string
@@ -50,6 +52,16 @@ func (f *fakeRunners) ViolationsFile(string) string { return f.violationsFile }
 func (f *fakeRunners) ControlSocket(string) string  { return f.controlSocket }
 func (f *fakeRunners) SandboxApplied(id string) (string, string, bool, error) {
 	if pair, ok := f.sandboxApplied[id]; ok {
+		return pair[0], pair[1], true, nil
+	}
+	return "", "", false, nil
+}
+
+func (f *fakeRunners) RunningTarget(id string) (string, string, bool, error) {
+	if f.targetErr != nil {
+		return "", "", false, f.targetErr
+	}
+	if pair, ok := f.runningTarget[id]; ok {
 		return pair[0], pair[1], true, nil
 	}
 	return "", "", false, nil

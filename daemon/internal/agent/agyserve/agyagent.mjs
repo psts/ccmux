@@ -1366,6 +1366,44 @@ export class AgyAgent {
     this.learn({ effort: level });
   }
 
+  async setModel(model) {
+    if (!this.turns) throw refusal("only a session runner switches its model");
+    const next = String(model || "").trim();
+    if (!next) throw refusal("no model named");
+    await this.ensureReady();
+    const { base, effort } = this.isOpenCode ? { base: next, effort: "" } : splitModelSlug(next);
+    if (!base) throw refusal("no model named");
+    let res;
+    try {
+      res = await this.acp.setConfigOption(this.acpSessionId, "model", base);
+    } catch (err) {
+      throw refusal(err && err.message ? err.message : String(err));
+    }
+    this.o.model = next;
+    const patch = this.modelPatchFromAcp(base, res);
+    if (effort && !this.o.effort && effort !== patch.effort) {
+      try {
+        await this.acp.setConfigOption(this.acpSessionId, this.effortConfigId, effort);
+        patch.effort = effort;
+      } catch (err) {
+        this.log(`! could not set effort ${effort}: ${err && err.message ? err.message : err}`);
+      }
+    }
+    this.learn(patch);
+  }
+
+  modelPatchFromAcp(base, res) {
+    const patch = { model: base };
+    if (!res || !Array.isArray(res.configOptions)) return patch;
+    const learned = infoFromSessionResult(res, this.agyVersion, this.runtime);
+    if (learned.models && learned.models.length) patch.models = learned.models;
+    if (learned.model) patch.model = learned.model;
+    this.defaultEffort = learned.effort || "";
+    patch.effort = learned.effort || "";
+    this.effortConfigId = effortConfigIdFromSessionResult(res, this.effortConfigId);
+    return patch;
+  }
+
   // stopTask ends one running command (acpcommands.mjs). agy then says the
   // command failed, which takes it out of the tray; the agent is told with
   // its next prompt that the person stopped it. A sub-agent has no process

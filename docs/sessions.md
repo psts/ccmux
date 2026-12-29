@@ -92,3 +92,24 @@ fresh); its typed `/clear` is refused with that.
   `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`, and
   `CLAUDE_CODE_SUBAGENT_MODEL` to that model so background and subagent calls
   do not hit hardcoded `claude-haiku-*` IDs.
+
+## Live model hotswapping (Linux)
+
+- **`POST /v1/sessions/{id}/model`** saves the model to the session row and,
+  when the session is running on the same SDK and LLM account, forwards the
+  switch live to the runner (`POST /model` in `claudeserve/routes.mjs`,
+  `runner/live.go`):
+  - **Claude (default / first-party accounts):** calls `query.setModel(model)`
+    in `claudeserve/agent.mjs`, updates `o.model`, and broadcasts the new
+    `info.model` and `info.settingsEffort`.
+  - **Antigravity and OpenCode:** calls
+    `acp.setConfigOption(sessionId, "model", base)` in `agyserve/agyagent.mjs`
+    and refreshes `info.model`, `info.models`, and `info.effort` from the
+    returned ACP `configOptions`.
+- **Restart-only fallback:** when the session is asleep, has a pending SDK or
+  account switch (checked via `Supervisor.RunningTarget` against the running
+  spec on disk), runs on a third-party Claude account (where Claude Code's
+  `setModel` rejects non-Claude slugs and `claudeCompatEnv` pins subagent
+  models at process start), or the runner refuses/lacks `/model`, the API
+  answers `"applies": "on the next restart"` and the web UI keeps the restart
+  bar. Account, SDK, and Claude Advisor changes remain restart-only.

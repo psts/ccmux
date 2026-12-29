@@ -1549,10 +1549,59 @@ test("AgyAgent with opencode runtime builds OPENCODE_CONFIG_CONTENT, preserves v
     assert.equal(agent.info.effort, "default");
     await assert.rejects(agent.setEffort("medium"), /does not support effort "medium"/);
 
+    // 9. setModel switches OpenCode models live, preserving verbatim provider/model-max slugs.
+    await agent.setModel("anthropic/claude-sonnet-4-max");
+    assert.deepEqual(calls[calls.length - 1], ["setConfigOption", "oc-sess-1", "model", "anthropic/claude-sonnet-4-max"]);
+    assert.equal(agent.o.model, "anthropic/claude-sonnet-4-max");
+    assert.equal(agent.info.model, "anthropic/claude-sonnet-4-max");
+
     await agent.shutdown();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
+});
+
+test("AgyAgent.setModel hotswaps Antigravity model, refreshes configOptions, and refuses unknown models", async () => {
+  const files = {};
+  const stub = makeStubACP();
+  stub.acp.setConfigOption = async (sid, cid, val) => {
+    stub.acp.calls.push(["setConfigOption", sid, cid, val]);
+    if (cid === "model" && val === "unknown-model") throw new Error("Unknown model ID: unknown-model");
+    if (cid === "model") {
+      return {
+        configOptions: [
+          { id: "model", currentValue: val, options: [{ value: "gemini-4-neon", name: "Neon" }, { value: "gemini-4-carbon", name: "Carbon" }] },
+          { id: "thought_level", currentValue: "medium", options: [{ value: "low" }, { value: "medium" }, { value: "high" }] },
+        ],
+      };
+    }
+    return {};
+  };
+  const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/m.state.json", "--session-auto", "conv-m", "--agy", "/usr/bin/agy"]);
+  const agent = new AgyAgent(o, {
+    cwd: "/wt",
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+    readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+    writeFile: (p, t) => { files[p] = t; },
+    rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+    exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: () => {},
+    err: () => {},
+    createACPClient: stub.factory,
+  });
+  await agent.preload();
+  await agent.setModel("gemini-4-carbon-high");
+  assert.ok(stub.acp.calls.some((c) => c[0] === "setConfigOption" && c[2] === "model" && c[3] === "gemini-4-carbon"));
+  assert.ok(stub.acp.calls.some((c) => c[0] === "setConfigOption" && c[2] === "thought_level" && c[3] === "high"));
+  assert.equal(agent.o.model, "gemini-4-carbon-high");
+  assert.equal(agent.info.model, "gemini-4-carbon");
+  assert.equal(agent.info.effort, "high");
+  assert.deepEqual(agent.info.models.find((m) => m.value === "gemini-4-carbon").efforts, ["low", "medium", "high"]);
+  await assert.rejects(agent.setModel("unknown-model"), (e) => e.refused && /Unknown model ID/.test(e.message));
+  assert.equal(agent.info.model, "gemini-4-carbon", "failed switch keeps current model");
+  await assert.rejects(agent.setModel(""), (e) => e.refused && /no model named/.test(e.message));
+  await agent.shutdown();
 });
 
 test("AgyAgent logs and broadcasts effective reply when ACP permission falls back to reject or cancel", async () => {

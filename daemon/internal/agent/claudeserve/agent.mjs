@@ -612,6 +612,27 @@ export class Agent {
     this.learn({ effort: level });
   }
 
+  // setModel switches the running session's model for subsequent turns, as
+  // /model does in Claude Code. A model Claude Code refuses (unknown,
+  // unavailable, or a third-party gateway slug) becomes a 409 refusal so
+  // the daemon falls back to applying it on the next restart.
+  async setModel(model) {
+    if (!this.turns) throw refusal("only a session runner switches its model");
+    const next = String(model || "").trim();
+    if (!next) throw refusal("no model named");
+    this.ensureQuery();
+    if (typeof this.q.setModel !== "function") throw refusal("this Claude SDK does not support live model switching");
+    try {
+      await this.q.setModel(next);
+    } catch (err) {
+      throw refusal(err && err.message ? err.message : String(err));
+    }
+    this.o.model = next;
+    const found = (this.info.models || []).find((m) => m.value === next || m.model === next);
+    const resolved = (found && found.model) || next;
+    this.learn({ model: resolved, settingsEffort: this.effortFor(resolved) });
+  }
+
   // effortFor is the effort the settings give model (settingsEffort), ""
   // for none or an agent pane.
   effortFor(model) {

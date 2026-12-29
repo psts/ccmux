@@ -21,15 +21,22 @@ func TestModeAndTaskStopReachTheRunnerAndOnlyItsNoIsARefusal(t *testing.T) {
 	if err := c.SetMode(ctx, "plan"); err != nil {
 		t.Fatal(err)
 	}
+	if err := c.SetModel(ctx, "haiku"); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.StopTask(ctx, "b 1"); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{`/mode {"mode":"plan"}`, "/task/b 1/stop {}"}; !slices.Equal(fr.actions, want) {
+	if want := []string{`/mode {"mode":"plan"}`, `/model {"model":"haiku"}`, "/task/b 1/stop {}"}; !slices.Equal(fr.actions, want) {
 		t.Fatalf("what the runner was sent: %q", fr.actions)
 	}
 	fr.actionCode, fr.actionSaid = http.StatusConflict, "not a mode to switch to: x"
 	if err := c.SetMode(ctx, "x"); !errors.Is(err, ErrRunnerSaidNo) || !strings.HasSuffix(err.Error(), ": not a mode to switch to: x") {
 		t.Fatalf("a no, in the runner's words: %v", err)
+	}
+	fr.actionCode, fr.actionSaid = http.StatusConflict, "Model 'bad' not found"
+	if err := c.SetModel(ctx, "bad"); !errors.Is(err, ErrRunnerSaidNo) || !strings.HasSuffix(err.Error(), ": Model 'bad' not found") {
+		t.Fatalf("a refused model, in the runner's words: %v", err)
 	}
 	fr.actionCode, fr.actionSaid = http.StatusInternalServerError, "Claude Code exited"
 	if err := c.StopTask(ctx, "b1"); err == nil || errors.Is(err, ErrRunnerSaidNo) || !strings.Contains(err.Error(), "HTTP 500") {

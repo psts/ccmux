@@ -557,6 +557,31 @@ test("a model picked is saved, said to apply on the next restart, and Restart no
   assert.equal(p.$("restarted-bar").textContent, "Restarted on Haiku. The session picked up where it was.");
 });
 
+test("a model picked that applies now updates immediately without showing the restart bar", async () => {
+  let applies = "now";
+  const p = await boot({
+    sessions: [{ ...lead, model: "opus" }],
+    search: "?s=lead1",
+    routes: [
+      [/^POST \/v1\/sessions\/lead1\/model$/, (body) => ({ model: body.model, applies, restart: "/v1/sessions/lead1/restart" })],
+    ],
+  });
+  await p.frame(snapshot({ info: { model: "claude-opus-5-5" } }));
+  assert.equal(p.$("model-bar").classList.contains("hidden"), true);
+  p.$("model").onchange({ target: { value: "haiku" } });
+  await p.settle();
+  assert.deepEqual(p.posts().map((c) => [c.url, c.body]), [["/v1/sessions/lead1/model", { model: "haiku" }]]);
+  assert.equal(p.$("model").value, "haiku");
+  assert.equal(p.$("model-bar").classList.contains("hidden"), true, "hotswapped model skips the restart bar");
+
+  // When the daemon falls back to next restart, the restart bar appears as before.
+  applies = "on the next restart";
+  p.$("model").onchange({ target: { value: "sonnet" } });
+  await p.settle();
+  assert.equal(p.$("model-bar").classList.contains("hidden"), false, "deferred model shows the restart bar");
+  assert.match(p.$("model-bar-text").textContent, /Sonnet applies on the next restart/);
+});
+
 test("an advisor picked is saved and applies on the next restart, on the same bar as a model", async () => {
   const p = await boot({ sessions: [{ ...lead, model: "opus" }], search: "?s=lead1" });
   await p.frame(snapshot({ info: { model: "claude-opus-5-5" } }));

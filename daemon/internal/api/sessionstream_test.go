@@ -189,6 +189,19 @@ func (p *fakeProc) SetEffort(_ context.Context, level string) error {
 	return nil
 }
 
+func (p *fakeProc) SetModel(_ context.Context, model string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.down {
+		return errors.New("connection refused")
+	}
+	if model == "refuse-me" {
+		return fmt.Errorf("%w: Model 'refuse-me' not found", runner.ErrRunnerSaidNo)
+	}
+	p.did = append(p.did, "model "+model)
+	return nil
+}
+
 // SetLogins keeps what the daemon told the runner its logins are: the
 // names, in the order they came.
 func (p *fakeProc) SetLogins(_ context.Context, list []runner.LoginServer) (runner.LoginsSet, error) {
@@ -241,9 +254,11 @@ func (p *fakeProc) AnswerCard(_ context.Context, a runner.Answer) (bool, error) 
 // streamRows is the registry behind the stream routes: one session, s1.
 type streamRows struct {
 	fakeRunnerRows
-	mu     sync.Mutex
-	closed []string // "<card> <state>"
-	kind   string   // s1's kind, "" for a person's session
+	mu         sync.Mutex
+	closed     []string // "<card> <state>"
+	kind       string   // s1's kind, "" for a person's session
+	sdk        string
+	llmAccount string
 }
 
 func (r *streamRows) setKind(kind string) {
@@ -252,11 +267,22 @@ func (r *streamRows) setKind(kind string) {
 	r.kind = kind
 }
 
+func (r *streamRows) setTarget(sdk, account string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sdk = sdk
+	r.llmAccount = account
+}
+
 func (r *streamRows) RunnerSession(id string) (*store.RunnerSession, error) {
 	sess, err := r.fakeRunnerRows.RunnerSession(id)
 	if sess != nil {
 		r.mu.Lock()
 		sess.Kind = r.kind
+		if r.sdk != "" {
+			sess.SDK = r.sdk
+		}
+		sess.LLMAccount = r.llmAccount
 		r.mu.Unlock()
 	}
 	return sess, err
