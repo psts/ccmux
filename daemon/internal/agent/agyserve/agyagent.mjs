@@ -98,9 +98,10 @@ export class AgyAgent {
     this.opencodeInstrFile = "";
     this.tasks = new LiveTasks(this.now, { stoppable: (deps.platform || process.platform) === "linux" });
     this.home = deps.env.HOME || "";
-    this.subagents = new SubagentWatcher(deps.subagentFS);
+    this.subagents = new SubagentWatcher(deps.subagentFS, { log: (w) => this.log(w) });
     this.subPollMs = deps.subPollMs ?? 1000;
     this.subTimer = null;
+    this.lastSubScan = 0;
     this.info = { runtime: this.runtime };
     this.result = o.socket ? this.state.resultFor(this.sid) : null;
     this.suggestion = "";
@@ -719,7 +720,8 @@ export class AgyAgent {
       this.watchDetached();
       this.watchSubagents();
     } else if (!this.replaying && this.tasks.hasSubagents() && saysSomething(update)) {
-      this.pruneSubagents();
+      const gap = Math.min(250, this.subPollMs);
+      if (this.now() - this.lastSubScan >= gap) this.pruneSubagents();
     }
     this.noteWork(update);
     if (context) {
@@ -1047,6 +1049,8 @@ export class AgyAgent {
   watchDetached(delayMs = this.bgPollMs) {
     if (this.bgTimer) clearTimeout(this.bgTimer);
     this.bgTimer = null;
+    if (this.subTimer) clearTimeout(this.subTimer);
+    this.subTimer = null;
     if (this.stopping || !this.tasks.hasDetached()) return;
     this.bgTimer = setTimeout(() => {
       this.bgTimer = null;
@@ -1065,6 +1069,7 @@ export class AgyAgent {
     if (this.isOpenCode || this.stopping || !this.tasks.hasSubagents()) return false;
     const dir = brainDirOf(this.home, this.acpSessionId);
     if (!dir) return false;
+    this.lastSubScan = this.now();
     const { bound, done } = this.subagents.scan(dir, this.tasks.subagentEntries());
     for (const { callID, convId } of bound) this.tasks.bindSubagent(callID, convId);
     if (this.tasks.completeSubagents(done)) {
@@ -1105,6 +1110,8 @@ export class AgyAgent {
   endTasks() {
     if (this.bgTimer) clearTimeout(this.bgTimer);
     this.bgTimer = null;
+    if (this.subTimer) clearTimeout(this.subTimer);
+    this.subTimer = null;
     if (this.subTimer) clearTimeout(this.subTimer);
     this.subTimer = null;
     this.subagents.reset();
@@ -1436,6 +1443,8 @@ export class AgyAgent {
     this.handoverTimer = null;
     if (this.bgTimer) clearTimeout(this.bgTimer);
     this.bgTimer = null;
+    if (this.subTimer) clearTimeout(this.subTimer);
+    this.subTimer = null;
     const wasBusy = this.busy;
     this.log(`⚙ ending the ${this.isOpenCode ? "OpenCode" : "Antigravity"} session`);
     this.persistTranscript();

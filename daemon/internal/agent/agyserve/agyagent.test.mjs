@@ -1681,7 +1681,72 @@ test("AgyAgent drops finished Antigravity subagents from the tray before the tur
     }));
     await new Promise((r) => setTimeout(r, 60));
     assert.deepEqual(agent.info.tasks, []);
+
+    // Fast subagent bound + completed on immediate saysSomething prune still enables send_message follow-up.
+    stub.triggerUpdate({
+      sessionUpdate: "tool_call", toolCallId: "s-follow", name: "send_message", kind: "other", status: "completed",
+      rawInput: { Recipient: "sub-1", Message: "one more check" },
+    });
+    assert.deepEqual(agent.info.tasks.map((t) => t.description), ["Code Reviewer"]);
     await agent.shutdown();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("AgyAgent prunes subagents on saysSomething (throttled) and skips brain dir on OpenCode", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ccmux-agy-sub2-"));
+  try {
+    const brain = join(home, ".gemini", "antigravity-cli", "brain", "acp-sub-2", ".system_generated");
+    mkdirSync(join(brain, "subagents"), { recursive: true });
+    mkdirSync(join(brain, "messages"), { recursive: true });
+    let now = Date.now();
+    const files = {};
+    const stub = makeStubACP();
+    stub.acp.newSession = async () => ({ sessionId: "acp-sub-2" });
+    const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/sub2.state.json", "--session-auto", "conv-sub2", "--agy", "/usr/bin/agy"]);
+    const agent = new AgyAgent(o, {
+      cwd: "/repo", env: { HOME: home }, now: () => now, subPollMs: 60000,
+      readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: stub.factory,
+    });
+    await agent.preload();
+    stub.triggerUpdate({
+      sessionUpdate: "tool_call", toolCallId: "c1", name: "invoke_subagent", kind: "other", status: "in_progress",
+      rawInput: { TypeName: "code-reviewer", Role: "Fast Reviewer", Prompt: "Fast" },
+    });
+    writeFileSync(join(brain, "subagents", "fast-1.json"), JSON.stringify({
+      conversationId: "fast-1", subagentDescriptor: { typeName: "code-reviewer", role: "Fast Reviewer" }, state: "SUBAGENT_STATE_ALIVE",
+    }));
+    writeFileSync(join(brain, "messages", "m-fast.json"), JSON.stringify({
+      sender: "fast-1", timestamp: new Date(now + 10).toISOString(), content: "done",
+    }));
+    // With subPollMs=60000, an incoming agent_message_chunk prunes immediately without waiting on the timer.
+    now += 300;
+    stub.triggerUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } });
+    assert.deepEqual(agent.info.tasks, []);
+    await agent.shutdown();
+
+    // OpenCode runtime never touches Antigravity's brain directory.
+    let touched = false;
+    const ocStub = makeStubACP();
+    ocStub.acp.newSession = async () => ({ sessionId: "acp-sub-2" });
+    const oc = new AgyAgent(parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/oc2.state.json", "--session-auto", "conv-oc2", "--runtime", "opencode", "--opencode", "/usr/bin/opencode"]), {
+      cwd: "/repo", env: { HOME: home }, now: () => now, subPollMs: 10,
+      subagentFS: { readdir: () => { touched = true; return []; }, stat: () => null, readFile: () => "" },
+      readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: ocStub.factory,
+    });
+    await oc.preload();
+    ocStub.triggerUpdate({ sessionUpdate: "tool_call", toolCallId: "oc1", name: "invoke_subagent", kind: "other", status: "in_progress", rawInput: { Role: "R" } });
+    ocStub.triggerUpdate({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(touched, false);
+    await oc.shutdown();
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

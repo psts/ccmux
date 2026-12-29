@@ -92,7 +92,7 @@ export class LiveTasks {
     this.detached = new Set(); // commands still running after their turn returned (e.g. IsDaemon)
     this.subagents = new Map(); // callID -> { role, typeName, convId }
     this.knownSubagents = new Map(); // convId -> { role, typeName } for send_message follow-ups
-    this.seenSends = new Set(); // send_message callIDs already folded in
+    this.pendingMeta = new Map(); // callID -> { input, at } for send_message / manage_subagents
   }
 
   // commandOf is what finds a running command's process: its whole line,
@@ -159,42 +159,54 @@ export class LiveTasks {
     if (!callID) return false;
     if (update.name) this.names.set(callID, String(update.name));
     const name = this.names.get(callID) || nameOf(update);
-    const failed = update.status === "failed" || update.status === "error";
-    if (name === "invoke_subagent" && !failed) return this.add(name, update, callID); // completed means sent off
-    if (name === "send_message" && !failed) return this.observeSendMessage(update, callID);
-    if (name === "manage_subagents" && update.status === "completed") return this.observeManageSubagents(update);
+    const aborted = update.status === "failed" || update.status === "error" || update.status === "cancelled";
+    if (name === "invoke_subagent" && !aborted) return this.add(name, update, callID); // completed means sent off
+    if (name === "send_message") return this.observeSendMessage(update, callID);
+    if (name === "manage_subagents") return this.observeManageSubagents(update, callID);
     if (ended.has(update.status)) return this.dropCall(callID);
     return this.add(name, update, callID);
   }
 
+  cachePending(callID, update) {
+    const raw = update.rawInput && typeof update.rawInput === "object" && Object.keys(update.rawInput).length ? update.rawInput : null;
+    const prev = this.pendingMeta.get(callID);
+    const entry = { input: raw || (prev && prev.input) || {}, at: prev ? prev.at : this.now() };
+    this.pendingMeta.set(callID, entry);
+    return entry;
+  }
+
   observeSendMessage(update, callID) {
-    if (this.seenSends.has(callID)) return false;
-    const input = update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {};
-    const convId = String(input.Recipient || "");
-    if (!convId) return false;
-    const known = this.knownSubagents.get(convId);
+    const meta = this.cachePending(callID, update);
+    if (!ended.has(update.status)) return false;
+    this.names.delete(callID);
+    this.pendingMeta.delete(callID);
+    if (update.status !== "completed") return false;
+    const convId = String(meta.input.Recipient || "");
+    const known = convId ? this.knownSubagents.get(convId) : null;
     if (!known) return false;
-    this.seenSends.add(callID);
-    const now = this.now();
-    for (const [cid, meta] of this.subagents) {
-      if (meta.convId === convId) {
+    for (const [cid, sub] of this.subagents) {
+      if (sub.convId === convId) {
         const task = this.byCall.get(cid);
-        if (task) task.since = now;
+        if (task) task.since = meta.at;
         return false;
       }
     }
     const subCallID = "sub:" + convId;
     const agent = known.typeName && known.typeName !== "self" ? known.typeName : "";
-    this.byCall.set(subCallID, { id: "agy-" + subCallID, type: "local_agent", description: known.role || "sub-agent", agent, since: now, stoppable: false });
+    this.byCall.set(subCallID, { id: "agy-" + subCallID, type: "local_agent", description: known.role || "sub-agent", agent, since: meta.at, stoppable: false });
     this.subagents.set(subCallID, { role: known.role, typeName: known.typeName, convId });
     return true;
   }
 
-  observeManageSubagents(update) {
-    const input = update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {};
-    if (input.Action === "kill_all") return this.completeSubagents([...this.subagents.keys()]);
-    if (input.Action === "kill" && Array.isArray(input.ConversationIds)) {
-      const targets = new Set(input.ConversationIds.map(String));
+  observeManageSubagents(update, callID) {
+    const meta = this.cachePending(callID, update);
+    if (!ended.has(update.status)) return false;
+    this.names.delete(callID);
+    this.pendingMeta.delete(callID);
+    if (update.status !== "completed") return false;
+    if (meta.input.Action === "kill_all") return this.completeSubagents([...this.subagents.keys()]);
+    if (meta.input.Action === "kill" && Array.isArray(meta.input.ConversationIds)) {
+      const targets = new Set(meta.input.ConversationIds.map(String));
       const hit = [...this.subagents.entries()].filter(([, m]) => targets.has(m.convId)).map(([cid]) => cid);
       return this.completeSubagents(hit);
     }
@@ -277,6 +289,7 @@ export class LiveTasks {
     this.lines.delete(callID);
     this.detached.delete(callID);
     this.subagents.delete(callID);
+    this.pendingMeta.delete(callID);
     return had;
   }
 
@@ -289,7 +302,7 @@ export class LiveTasks {
     this.detached.clear();
     this.subagents.clear();
     this.knownSubagents.clear();
-    this.seenSends.clear();
+    this.pendingMeta.clear();
     return had;
   }
 }
