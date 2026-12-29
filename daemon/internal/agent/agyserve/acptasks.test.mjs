@@ -66,3 +66,31 @@ test("run_workflow and IsDaemon commands are tracked; clearTurn keeps live comma
   assert.deepEqual(t.list(), []);
   assert.equal(t.hasDetached(), false);
 });
+
+test("bound subagents drop on completeSubagents, re-track on send_message follow-up, and clear on manage_subagents kill", () => {
+  let now = 100;
+  const t = new LiveTasks(() => now);
+  const input = { Prompt: "Review diff", Role: "Code Reviewer", TypeName: "code-reviewer" };
+  assert.equal(t.observe(call("tool_call", "c1", "invoke_subagent", "in_progress", input), toolNameOf), true);
+  assert.equal(t.hasSubagents(), true);
+  assert.equal(t.bindSubagent("c1", "sub-1"), true);
+  assert.deepEqual(t.subagentEntries(), [{ callID: "c1", role: "Code Reviewer", typeName: "code-reviewer", since: 100, convId: "sub-1" }]);
+
+  // Completing a non-tracked tool (read_file) returns false.
+  assert.equal(t.observe(call("tool_call_update", "r1", "read_file", "completed", { Path: "/a" }), toolNameOf), false);
+
+  // Subagent reports back -> dropped from tray.
+  assert.equal(t.completeSubagents(["c1"]), true);
+  assert.deepEqual(t.list(), []);
+  assert.equal(t.hasSubagents(), false);
+
+  // Parent sends follow-up message to known subagent -> re-added with updated since.
+  now = 500;
+  assert.equal(t.observe(call("tool_call", "s1", "send_message", "in_progress", { Recipient: "sub-1", Message: "here is the diff" }), toolNameOf), true);
+  assert.equal(t.observe(call("tool_call_update", "s1", "send_message", "completed", { Recipient: "sub-1", Message: "here is the diff" }), toolNameOf), false);
+  assert.deepEqual(t.list(), [{ id: "agy-sub:sub-1", type: "local_agent", description: "Code Reviewer", agent: "code-reviewer", since: 500, stoppable: false }]);
+
+  // manage_subagents kill removes the targeted subagent immediately.
+  assert.equal(t.observe(call("tool_call_update", "m1", "manage_subagents", "completed", { Action: "kill", ConversationIds: ["sub-1"] }), toolNameOf), true);
+  assert.deepEqual(t.list(), []);
+});

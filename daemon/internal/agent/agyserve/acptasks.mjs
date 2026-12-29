@@ -90,6 +90,9 @@ export class LiveTasks {
     this.names = new Map(); // a call's name: a tool_call_update may leave it out
     this.lines = new Map(); // a command's whole line, by its call
     this.detached = new Set(); // commands still running after their turn returned (e.g. IsDaemon)
+    this.subagents = new Map(); // callID -> { role, typeName, convId }
+    this.knownSubagents = new Map(); // convId -> { role, typeName } for send_message follow-ups
+    this.seenSends = new Set(); // send_message callIDs already folded in
   }
 
   // commandOf is what finds a running command's process: its whole line,
@@ -117,6 +120,38 @@ export class LiveTasks {
     return this.detached.size > 0;
   }
 
+  hasSubagents() {
+    return this.subagents.size > 0;
+  }
+
+  subagentEntries() {
+    const out = [];
+    for (const [callID, meta] of this.subagents) {
+      const task = this.byCall.get(callID);
+      if (task) out.push({ callID, role: meta.role, typeName: meta.typeName, since: task.since, convId: meta.convId });
+    }
+    return out;
+  }
+
+  bindSubagent(callID, convId) {
+    const meta = this.subagents.get(callID);
+    if (!meta || !convId || meta.convId === convId) return false;
+    meta.convId = String(convId);
+    this.knownSubagents.set(meta.convId, { role: meta.role, typeName: meta.typeName });
+    return true;
+  }
+
+  completeSubagents(callIDs) {
+    let changed = false;
+    for (const callID of callIDs || []) {
+      if (this.byCall.has(callID)) {
+        this.dropCall(callID);
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   // observe folds one session/update in; true when the list changed.
   observe(update, nameOf) {
     if (!update || (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update")) return false;
@@ -126,12 +161,44 @@ export class LiveTasks {
     const name = this.names.get(callID) || nameOf(update);
     const failed = update.status === "failed" || update.status === "error";
     if (name === "invoke_subagent" && !failed) return this.add(name, update, callID); // completed means sent off
-    if (ended.has(update.status)) {
-      this.lines.delete(callID);
-      this.detached.delete(callID);
-      return this.byCall.delete(callID);
-    }
+    if (name === "send_message" && !failed) return this.observeSendMessage(update, callID);
+    if (name === "manage_subagents" && update.status === "completed") return this.observeManageSubagents(update);
+    if (ended.has(update.status)) return this.dropCall(callID);
     return this.add(name, update, callID);
+  }
+
+  observeSendMessage(update, callID) {
+    if (this.seenSends.has(callID)) return false;
+    const input = update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {};
+    const convId = String(input.Recipient || "");
+    if (!convId) return false;
+    const known = this.knownSubagents.get(convId);
+    if (!known) return false;
+    this.seenSends.add(callID);
+    const now = this.now();
+    for (const [cid, meta] of this.subagents) {
+      if (meta.convId === convId) {
+        const task = this.byCall.get(cid);
+        if (task) task.since = now;
+        return false;
+      }
+    }
+    const subCallID = "sub:" + convId;
+    const agent = known.typeName && known.typeName !== "self" ? known.typeName : "";
+    this.byCall.set(subCallID, { id: "agy-" + subCallID, type: "local_agent", description: known.role || "sub-agent", agent, since: now, stoppable: false });
+    this.subagents.set(subCallID, { role: known.role, typeName: known.typeName, convId });
+    return true;
+  }
+
+  observeManageSubagents(update) {
+    const input = update.rawInput && typeof update.rawInput === "object" ? update.rawInput : {};
+    if (input.Action === "kill_all") return this.completeSubagents([...this.subagents.keys()]);
+    if (input.Action === "kill" && Array.isArray(input.ConversationIds)) {
+      const targets = new Set(input.ConversationIds.map(String));
+      const hit = [...this.subagents.entries()].filter(([, m]) => targets.has(m.convId)).map(([cid]) => cid);
+      return this.completeSubagents(hit);
+    }
+    return false;
   }
 
   add(name, update, callID) {
@@ -141,6 +208,9 @@ export class LiveTasks {
     if (!task) return false;
     this.byCall.set(callID, task);
     if (task.type === "local_bash") this.lines.set(callID, lineOf(input));
+    if (task.type === "local_agent") {
+      this.subagents.set(callID, { role: String(input.Role || ""), typeName: String(input.TypeName || ""), convId: "" });
+    }
     return true;
   }
 
@@ -202,10 +272,12 @@ export class LiveTasks {
   }
 
   dropCall(callID) {
-    this.byCall.delete(callID);
+    const had = this.byCall.delete(callID);
     this.names.delete(callID);
     this.lines.delete(callID);
     this.detached.delete(callID);
+    this.subagents.delete(callID);
+    return had;
   }
 
   // clear ends every task: cancel, replay, or shutdown. True when there were any.
@@ -215,6 +287,9 @@ export class LiveTasks {
     this.names.clear();
     this.lines.clear();
     this.detached.clear();
+    this.subagents.clear();
+    this.knownSubagents.clear();
+    this.seenSends.clear();
     return had;
   }
 }

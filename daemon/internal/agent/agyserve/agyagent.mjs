@@ -28,6 +28,7 @@ import {
   toolNameOf,
 } from "./acptranslate.mjs";
 import { LiveTasks, QUIET_MS, queuedBehind, saysSomething } from "./acptasks.mjs";
+import { SubagentWatcher, brainDirOf } from "./acpsubagents.mjs";
 import { OpenCalls, HANDOVER_QUIET_MS, HANDOVER_REPLY_MS, handover, handoverNote, stoppedNote, turnResult } from "./acphandover.mjs";
 import { countCommands, findCommand, procFS } from "./acpcommands.mjs";
 import { agyRewind } from "./acprewind.mjs";
@@ -96,6 +97,10 @@ export class AgyAgent {
     this.effortConfigId = this.isOpenCode ? "effort" : "thought_level";
     this.opencodeInstrFile = "";
     this.tasks = new LiveTasks(this.now, { stoppable: (deps.platform || process.platform) === "linux" });
+    this.home = deps.env.HOME || "";
+    this.subagents = new SubagentWatcher(deps.subagentFS);
+    this.subPollMs = deps.subPollMs ?? 1000;
+    this.subTimer = null;
     this.info = { runtime: this.runtime };
     this.result = o.socket ? this.state.resultFor(this.sid) : null;
     this.suggestion = "";
@@ -712,6 +717,9 @@ export class AgyAgent {
     if (!this.replaying && this.tasks.observe(update, toolNameOf)) {
       this.learn({ tasks: this.tasks.list() });
       this.watchDetached();
+      this.watchSubagents();
+    } else if (!this.replaying && this.tasks.hasSubagents() && saysSomething(update)) {
+      this.pruneSubagents();
     }
     this.noteWork(update);
     if (context) {
@@ -1051,9 +1059,41 @@ export class AgyAgent {
     if (this.bgTimer.unref) this.bgTimer.unref();
   }
 
+  // pruneSubagents checks agy's brain dir for sub-agents that have reported
+  // back or been killed, removing finished ones from the tray right away.
+  pruneSubagents() {
+    if (this.isOpenCode || this.stopping || !this.tasks.hasSubagents()) return false;
+    const dir = brainDirOf(this.home, this.acpSessionId);
+    if (!dir) return false;
+    const { bound, done } = this.subagents.scan(dir, this.tasks.subagentEntries());
+    for (const { callID, convId } of bound) this.tasks.bindSubagent(callID, convId);
+    if (this.tasks.completeSubagents(done)) {
+      this.learn({ tasks: this.tasks.list() });
+      return true;
+    }
+    return false;
+  }
+
+  // watchSubagents polls agy's brain dir while sub-agents are active so
+  // finished ones drop out of the tray before the whole turn ends.
+  watchSubagents(delayMs = this.subPollMs) {
+    if (this.subTimer) clearTimeout(this.subTimer);
+    this.subTimer = null;
+    if (this.isOpenCode || this.stopping || !this.tasks.hasSubagents() || !brainDirOf(this.home, this.acpSessionId)) return;
+    this.subTimer = setTimeout(() => {
+      this.subTimer = null;
+      if (this.stopping) return;
+      this.pruneSubagents();
+      this.watchSubagents();
+    }, delayMs);
+    if (this.subTimer.unref) this.subTimer.unref();
+  }
+
   // endTurnTasks clears the turn's tool calls and finished tasks, while
   // keeping commands whose child process is still running in /proc.
   endTurnTasks() {
+    if (this.subTimer) clearTimeout(this.subTimer);
+    this.subTimer = null;
     this.calls.clear();
     if (this.tasks.clearTurn((line) => this.countCommandProcs(line))) {
       this.learn({ tasks: this.tasks.list() });
@@ -1065,6 +1105,9 @@ export class AgyAgent {
   endTasks() {
     if (this.bgTimer) clearTimeout(this.bgTimer);
     this.bgTimer = null;
+    if (this.subTimer) clearTimeout(this.subTimer);
+    this.subTimer = null;
+    this.subagents.reset();
     this.calls.clear();
     if (this.tasks.clear()) this.learn({ tasks: [] });
   }

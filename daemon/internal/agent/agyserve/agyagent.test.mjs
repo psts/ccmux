@@ -1634,3 +1634,55 @@ test("AgyAgent logs and broadcasts effective reply when ACP permission falls bac
   assert.deepEqual(replied, [[idRej, "reject"], [idCan, "cancel"]]);
   await agent.shutdown();
 });
+
+test("AgyAgent drops finished Antigravity subagents from the tray before the turn ends", async () => {
+  const home = mkdtempSync(join(tmpdir(), "ccmux-agy-sub-"));
+  try {
+    const brain = join(home, ".gemini", "antigravity-cli", "brain", "acp-sub-1", ".system_generated");
+    mkdirSync(join(brain, "subagents"), { recursive: true });
+    mkdirSync(join(brain, "messages"), { recursive: true });
+    const files = {};
+    const stub = makeStubACP();
+    stub.acp.newSession = async () => ({ sessionId: "acp-sub-1" });
+    const now = Date.now();
+    const o = parseAgyArgs(["--socket", "/tmp/s.sock", "--state", "/tmp/sub.state.json", "--session-auto", "conv-sub", "--agy", "/usr/bin/agy"]);
+    const agent = new AgyAgent(o, {
+      cwd: "/repo", env: { HOME: home }, now: () => now, subPollMs: 15,
+      readFile: (p) => { if (files[p]) return files[p]; const e = new Error("enoent"); e.code = "ENOENT"; throw e; },
+      writeFile: (p, t) => { files[p] = t; }, rename: (a, b) => { files[b] = files[a]; delete files[a]; },
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: stub.factory,
+    });
+    await agent.preload();
+    const invoke = (id, status, type, role) => stub.triggerUpdate({
+      sessionUpdate: status === "in_progress" ? "tool_call" : "tool_call_update",
+      toolCallId: id, name: "invoke_subagent", kind: "other", status,
+      rawInput: { TypeName: type, Role: role, Prompt: role },
+    });
+    invoke("c1", "in_progress", "code-reviewer", "Code Reviewer");
+    invoke("c1", "completed", "code-reviewer", "Code Reviewer");
+    invoke("c2", "in_progress", "security-reviewer", "Security Reviewer");
+    assert.equal(agent.info.tasks.length, 2);
+
+    writeFileSync(join(brain, "subagents", "sub-1.json"), JSON.stringify({
+      conversationId: "sub-1", subagentDescriptor: { typeName: "code-reviewer", role: "Code Reviewer" }, state: "SUBAGENT_STATE_ALIVE",
+    }));
+    writeFileSync(join(brain, "subagents", "sub-2.json"), JSON.stringify({
+      conversationId: "sub-2", subagentDescriptor: { typeName: "security-reviewer", role: "Security Reviewer" }, state: "SUBAGENT_STATE_ALIVE",
+    }));
+    writeFileSync(join(brain, "messages", "m1.json"), JSON.stringify({
+      sender: "sub-1", timestamp: new Date(now + 100).toISOString(), content: "clean",
+    }));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(agent.info.tasks.map((t) => t.description), ["Security Reviewer"]);
+
+    writeFileSync(join(brain, "messages", "m2.json"), JSON.stringify({
+      sender: "sub-2", timestamp: new Date(now + 200).toISOString(), content: "clean",
+    }));
+    await new Promise((r) => setTimeout(r, 60));
+    assert.deepEqual(agent.info.tasks, []);
+    await agent.shutdown();
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
