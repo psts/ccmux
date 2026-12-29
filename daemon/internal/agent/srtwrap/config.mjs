@@ -139,6 +139,7 @@ export function validateSpec(raw) {
     controlSocket: assertOptionalAbsPath(raw.controlSocket, "controlSocket"),
     devMuxSocket: assertOptionalAbsPath(raw.devMuxSocket, "devMuxSocket"),
     checkWriteDir: assertOptionalAbsPath(raw.checkWriteDir, "checkWriteDir"),
+    checkWriteDirs: assertStringList(raw.checkWriteDirs, "checkWriteDirs", { absolute: true }),
     checkReadOnlyDir: assertOptionalAbsPath(raw.checkReadOnlyDir, "checkReadOnlyDir"),
     checkHiddenPaths: assertStringList(raw.checkHiddenPaths, "checkHiddenPaths", { absolute: true }),
     bwrapPath: assertOptionalAbsPath(raw.bwrapPath, "bwrapPath"),

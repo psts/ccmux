@@ -490,3 +490,43 @@ func TestSrtRepoStandardDenyWriteLinkedWorktreeKeepsOwnGitDirWritable(t *testing
 		}
 	}
 }
+
+// A link above a daemon folder is resolved, or srt drops the folder; the
+// folder's own name never is, or a link there would open its target.
+func TestOpenDaemonDirsResolvesOnlyWhatIsAboveTheFolder(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	real, elsewhere := filepath.Join(root, "real-state"), filepath.Join(root, "elsewhere")
+	for _, dir := range []string{real, elsewhere} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(root, "link")
+	for from, to := range map[string]string{link: real, filepath.Join(real, "own"): elsewhere} {
+		if err := os.Symlink(to, from); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repoDir := filepath.Join(link, "a-persons-folder")
+	spec := SrtSpec{AllowWrite: []string{repoDir}}
+	// caches does not exist yet: opening makes nothing.
+	if err := spec.OpenDaemonDirs(filepath.Join(link, "caches"), filepath.Join(link, "own")); err != nil {
+		t.Fatal(err)
+	}
+	opened := []string{filepath.Join(real, "caches"), filepath.Join(real, "own")}
+	if want := append([]string{repoDir}, opened...); !slices.Equal(spec.AllowWrite, want) {
+		t.Errorf("AllowWrite = %v, want %v", spec.AllowWrite, want)
+	}
+	if !slices.Equal(spec.CheckWriteDirs, opened) {
+		t.Errorf("CheckWriteDirs = %v, want %v", spec.CheckWriteDirs, opened)
+	}
+	if _, err := os.Lstat(opened[0]); !os.IsNotExist(err) {
+		t.Errorf("opening a folder made it: %v", err)
+	}
+	if err := spec.OpenDaemonDirs(filepath.Join(root, "gone", "caches")); err == nil {
+		t.Error("a folder whose parent is missing was opened")
+	}
+}

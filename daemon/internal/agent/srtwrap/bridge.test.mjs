@@ -80,6 +80,7 @@ test("buildSelfCheckCommand builds flags or returns null when no checks configur
   const cmd = buildSelfCheckCommand(
     {
       checkWriteDir: "/tmp/w",
+      checkWriteDirs: ["/state/own", "/tmp/w"],
       checkReadOnlyDir: "/home/u",
       checkHiddenPaths: ["/home/u/.ssh", "/home/u/.config/ccmuxd"],
     },
@@ -87,7 +88,7 @@ test("buildSelfCheckCommand builds flags or returns null when no checks configur
   );
   assert.equal(
     cmd,
-    "'/usr/bin/node' '/opt/selfcheck.mjs' '--write-dir' '/tmp/w' '--ro-dir' '/home/u' '--hidden' '/home/u/.ssh' '--hidden' '/home/u/.config/ccmuxd'",
+    "'/usr/bin/node' '/opt/selfcheck.mjs' '--write-dir' '/tmp/w' '--write-dir' '/state/own' '--ro-dir' '/home/u' '--hidden' '/home/u/.ssh' '--hidden' '/home/u/.config/ccmuxd'",
   );
 });
 

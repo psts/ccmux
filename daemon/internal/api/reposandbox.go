@@ -166,7 +166,7 @@ func rejectSessionRepoPersist(sess *store.RunnerSession) string {
 		return "role agents do not use per-repo sandbox settings"
 	}
 	if sess.Role != "" {
-		return "task builders and thread helpers always run strict and cannot persist to repo sandbox settings"
+		return "task builders and thread helpers cannot change repo sandbox settings"
 	}
 	if sess.WorkspaceID == "" {
 		return "session has no workspace for per-repo sandbox settings"

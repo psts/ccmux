@@ -324,13 +324,13 @@ func (s *sandbox) resolveSessionPolicy(sess store.RunnerSession) (resolvedSessio
 	if !set.On {
 		return resolvedSessionSandbox{mode: walls.RepoModeOff, globalOn: false, set: set}, nil
 	}
-	if sess.Role != "" {
-		return resolvedSessionSandbox{mode: walls.RepoModeStrict, globalOn: true, set: set}, nil
-	}
 	repo := s.repoOf(sess)
 	policy, err := s.readRepoPolicy(repo)
 	if err != nil {
 		return resolvedSessionSandbox{}, err
+	}
+	if sess.Role != "" {
+		return resolvedSessionSandbox{mode: memberMode(policy.Mode), globalOn: true, set: set}, nil
 	}
 	return resolvedSessionSandbox{
 		mode:       policy.Mode,
@@ -340,6 +340,16 @@ func (s *sandbox) resolveSessionPolicy(sess store.RunnerSession) (resolvedSessio
 		repo:       repo,
 		sharedRepo: s.sharedRepoDir(sess, repo),
 	}, nil
+}
+
+// memberMode is how a task builder or a thread helper runs in a repo of this
+// mode: open where the person switched the repo's sandbox off, and Strict
+// everywhere else, whatever the repo's own sessions are allowed.
+func memberMode(repo walls.RepoMode) walls.RepoMode {
+	if repo == walls.RepoModeOff {
+		return walls.RepoModeOff
+	}
+	return walls.RepoModeStrict
 }
 
 type siblingPort struct {
@@ -454,8 +464,8 @@ func (s *sandbox) sessionSandboxMeta(sess store.RunnerSession) (mode, sig string
 
 // sessionSrtSpec is runner.Config.SrtSpec:
 //   - Role agents still run open (nil, nil).
-//   - Task builders & thread helpers (sess.Role != "") always run Strict when
-//     global Sandbox is on, never widened by per-repo Standard/Off settings.
+//   - Task builders & thread helpers (sess.Role != "") run open in a repo
+//     whose mode is Off and Strict in every other: Standard never widens them.
 //   - Regular repo sessions & co-workers (sess.Role == "", non-agent) follow
 //     the repo's RepoPolicy (Standard / Strict / Off) when global Sandbox is on.
 func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (*walls.SrtSpec, error) {
@@ -508,6 +518,15 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		CheckWriteDir:       checkWriteDir,
 		CheckReadOnlyDir:    s.home,
 		CheckHiddenPaths:    s.srtHiddenChecks(ctlSock, sshOptIn),
+	}
+	return s.finishSrtSpec(spec)
+}
+
+// finishSrtSpec opens the shared caches, and the daemon-made folders named,
+// in a spec that is otherwise complete, and puts it in order.
+func (s *sandbox) finishSrtSpec(spec *walls.SrtSpec, own ...string) (*walls.SrtSpec, error) {
+	if err := spec.OpenDaemonDirs(append(own, s.caches)...); err != nil {
+		return nil, err
 	}
 	spec.Normalize()
 	return spec, nil

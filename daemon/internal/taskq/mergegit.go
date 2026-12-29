@@ -157,11 +157,33 @@ func (ExecGit) Uncommitted(worktree string) (string, error) {
 	}
 	var left []string
 	for _, line := range strings.Split(out, "\n") {
-		if line != "" && !strings.HasSuffix(line, " "+localSettings) {
+		if line != "" && !strings.HasSuffix(line, " "+localSettings) && !sandboxPlaceholder(worktree, line) {
 			left = append(left, strings.TrimSpace(line))
 		}
 	}
 	return strings.Join(left, ", "), nil
+}
+
+// sandboxNames are the names the sandbox tool (srt) keeps a session from
+// writing in its folder: its DANGEROUS_FILES and getDangerousDirectories().
+var sandboxNames = map[string]bool{
+	".gitconfig": true, ".gitmodules": true, ".bashrc": true, ".bash_profile": true,
+	".zshrc": true, ".zprofile": true, ".profile": true, ".ripgreprc": true,
+	".mcp.json": true, ".vscode": true, ".idea": true,
+	".claude/commands": true, ".claude/agents": true,
+}
+
+// sandboxPlaceholder reports whether a line of git status is not work but
+// what the sandbox put there: where one of its names does not exist it
+// mounts over an empty read-only file, which stays until the session ends.
+// A file with content, or one that can be written, is somebody's.
+func sandboxPlaceholder(worktree, line string) bool {
+	name, untracked := strings.CutPrefix(line, "?? ")
+	if !untracked || !sandboxNames[name] {
+		return false
+	}
+	fi, err := os.Lstat(filepath.Join(worktree, name))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() == 0 && fi.Mode().Perm()&0o222 == 0
 }
 
 func (ExecGit) Rebase(worktree, trunk string) (string, error) {

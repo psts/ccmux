@@ -45,6 +45,7 @@ type SrtSpec struct {
 	DevMuxSocket              string              `json:"devMuxSocket,omitempty"`
 	ViolationLog              string              `json:"violationLog,omitempty"`
 	CheckWriteDir             string              `json:"checkWriteDir,omitempty"`
+	CheckWriteDirs            []string            `json:"checkWriteDirs,omitempty"`
 	CheckReadOnlyDir          string              `json:"checkReadOnlyDir,omitempty"`
 	CheckHiddenPaths          []string            `json:"checkHiddenPaths,omitempty"`
 	BwrapPath                 string              `json:"bwrapPath,omitempty"`
@@ -66,6 +67,30 @@ const (
 	EnvPipCacheDir  = "PIP_CACHE_DIR"
 )
 
+// OpenDaemonDirs opens folders the daemon made itself for a walled session
+// (its state, its caches), and has the self-check refuse the start when one
+// of them is not writable inside.
+//
+// srt drops an allowed folder, without a word, when its path goes through a
+// link: whoever can write the link could point it anywhere. On a host where
+// ~/.local is a link that is all of the daemon's state. So a link ABOVE the
+// folder is resolved here, which is safe only because no walled session can
+// write where the daemon keeps these. Never use it for a folder in a repo or
+// one a person named: a session could swap a link there and have its next
+// start open the target. The folder's own name is not resolved either.
+func (s *SrtSpec) OpenDaemonDirs(dirs ...string) error {
+	for _, dir := range dirs {
+		parent, err := filepath.EvalSymlinks(filepath.Dir(dir))
+		if err != nil {
+			return fmt.Errorf("a folder of its walls: %w", err)
+		}
+		real := filepath.Join(parent, filepath.Base(dir))
+		s.AllowWrite = append(s.AllowWrite, real)
+		s.CheckWriteDirs = append(s.CheckWriteDirs, real)
+	}
+	return nil
+}
+
 // Normalize cleans, deduplicates, and sorts path and port slices in place so
 // identical specs serialize deterministically.
 func (s *SrtSpec) Normalize() {
@@ -75,6 +100,7 @@ func (s *SrtSpec) Normalize() {
 	s.AllowRead = clean(s.AllowRead)
 	s.AllowUnixSockets = clean(s.AllowUnixSockets)
 	s.CheckHiddenPaths = clean(s.CheckHiddenPaths)
+	s.CheckWriteDirs = clean(s.CheckWriteDirs)
 	s.AllowedLoopbackPorts = uniquePorts(s.AllowedLoopbackPorts)
 	s.LoopbackPortMaps = uniquePortMaps(s.LoopbackPortMaps)
 	s.AllowedHosts = uniqueStrings(s.AllowedHosts)
@@ -106,6 +132,7 @@ func (s SrtSpec) Validate() error {
 		"allowRead":        s.AllowRead,
 		"allowUnixSockets": s.AllowUnixSockets,
 		"checkHiddenPaths": s.CheckHiddenPaths,
+		"checkWriteDirs":   s.CheckWriteDirs,
 	}); err != nil {
 		return err
 	}

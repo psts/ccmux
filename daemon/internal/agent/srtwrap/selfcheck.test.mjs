@@ -7,8 +7,8 @@ import { EXIT_REFUSED, parseSelfCheckArgs, runSelfCheck } from "./selfcheck.mjs"
 
 test("parseSelfCheckArgs parses flags and rejects unknown args", () => {
   assert.deepEqual(
-    parseSelfCheckArgs(["--write-dir", "/w", "--ro-dir", "/r", "--hidden", "/h1", "--hidden", "/h2"]),
-    { writeDir: "/w", readOnlyDir: "/r", hiddenPaths: ["/h1", "/h2"] },
+    parseSelfCheckArgs(["--write-dir", "/w", "--write-dir", "/w2", "--ro-dir", "/r", "--hidden", "/h1", "--hidden", "/h2"]),
+    { writeDirs: ["/w", "/w2"], readOnlyDir: "/r", hiddenPaths: ["/h1", "/h2"] },
   );
   assert.throws(() => parseSelfCheckArgs(["--bogus"]), /unknown/);
   assert.equal(EXIT_REFUSED, 97);
@@ -27,7 +27,7 @@ test("runSelfCheck passes when writeDir is writable, roDir refuses write, and hi
   chmodSync(roDir, 0o555);
   try {
     const res = runSelfCheck({
-      writeDir,
+      writeDirs: [writeDir],
       readOnlyDir: roDir,
       hiddenPaths: [emptyHiddenDir, emptyHiddenFile, join(dir, "does-not-exist")],
     });
@@ -50,15 +50,15 @@ test("runSelfCheck fails if roDir is writable or hidden path has content", () =>
   writeFileSync(join(exposedDir, "id_rsa"), "secret");
   writeFileSync(exposedFile, "token");
   try {
-    const roFail = runSelfCheck({ writeDir, readOnlyDir: writableRoDir });
+    const roFail = runSelfCheck({ writeDirs: [writeDir], readOnlyDir: writableRoDir });
     assert.equal(roFail.ok, false);
     assert.match(roFail.error, /accepted a write/);
 
-    const dirFail = runSelfCheck({ writeDir, hiddenPaths: [exposedDir] });
+    const dirFail = runSelfCheck({ writeDirs: [writeDir], hiddenPaths: [exposedDir] });
     assert.equal(dirFail.ok, false);
     assert.match(dirFail.error, /readable and contains 1 entries/);
 
-    const fileFail = runSelfCheck({ writeDir, hiddenPaths: [exposedFile] });
+    const fileFail = runSelfCheck({ writeDirs: [writeDir], hiddenPaths: [exposedFile] });
     assert.equal(fileFail.ok, false);
     assert.match(fileFail.error, /readable \(5 bytes\)/);
 
@@ -68,6 +68,18 @@ test("runSelfCheck fails if roDir is writable or hidden path has content", () =>
     );
     assert.equal(sockFail.ok, false);
     assert.match(sockFail.error, /exposed socket/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("runSelfCheck refuses when any one of the write dirs is not writable", () => {
+  const dir = mkdtempSync(join(tmpdir(), "srtwrap-selfcheck-"));
+  try {
+    const missing = join(dir, "dropped");
+    const res = runSelfCheck({ writeDirs: [dir, missing] });
+    assert.equal(res.ok, false);
+    assert.match(res.error, /dropped/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

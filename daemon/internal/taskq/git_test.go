@@ -236,6 +236,48 @@ func TestExecGit_Uncommitted(t *testing.T) {
 	}
 }
 
+// The sandbox of a builder that still runs leaves empty read-only files in
+// its worktree. They are not work; anything else by those names is.
+func TestExecGit_UncommittedLeavesOutSandboxPlaceholders(t *testing.T) {
+	repo := gitRepo(t)
+	g := ExecGit{}
+	wt := filepath.Join(t.TempDir(), "task-1")
+	g.AddWorktree(repo, wt, "task/1-x", "main")
+	os.MkdirAll(filepath.Join(wt, ".claude"), 0o755)
+	for _, name := range []string{".bashrc", ".mcp.json", ".vscode", ".idea", ".claude/commands", ".claude/agents"} {
+		if err := os.WriteFile(filepath.Join(wt, name), nil, 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if left, err := g.Uncommitted(wt); err != nil || left != "" {
+		t.Fatalf("only placeholders = %q, %v", left, err)
+	}
+	os.MkdirAll(filepath.Join(wt, "sub"), 0o755)
+	for name, f := range map[string]struct {
+		body string
+		mode os.FileMode
+	}{
+		".gitconfig":     {"[user]", 0o444}, // has content
+		".profile":       {"", 0o644},       // a person's empty file
+		"empty.txt":      {"", 0o444},       // not a name the sandbox uses
+		"sub/.bashrc":    {"", 0o444},       // not at the top
+		".claude/skills": {"", 0o444},       // beside the names, not one of them
+	} {
+		path := filepath.Join(wt, name)
+		if err := os.WriteFile(path, []byte(f.body), f.mode); err != nil {
+			t.Fatal(err)
+		}
+		if left, err := g.Uncommitted(wt); err != nil || left != "?? "+name {
+			t.Errorf("%s = %q, %v; want it named alone", name, left, err)
+		}
+		os.Remove(path)
+	}
+	runGit(wt, "add", ".bashrc")
+	if left, _ := g.Uncommitted(wt); left != "A  .bashrc" {
+		t.Errorf("a staged one is work: %q", left)
+	}
+}
+
 // A trunk checked out in another worktree is left alone, and an off-trunk
 // move refuses a trunk that moved past the checked commit.
 func TestExecGit_TrunkElsewhereAndMoved(t *testing.T) {

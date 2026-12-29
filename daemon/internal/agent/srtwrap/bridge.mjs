@@ -16,7 +16,9 @@ export function formatCommand(argv) {
 
 export function buildSelfCheckCommand(spec, { nodePath, selfCheckPath }) {
   const args = [];
-  if (spec.checkWriteDir) args.push("--write-dir", spec.checkWriteDir);
+  for (const p of new Set([spec.checkWriteDir, ...(spec.checkWriteDirs ?? [])])) {
+    if (p) args.push("--write-dir", p);
+  }
   if (spec.checkReadOnlyDir) args.push("--ro-dir", spec.checkReadOnlyDir);
   for (const p of spec.checkHiddenPaths ?? []) {
     args.push("--hidden", p);

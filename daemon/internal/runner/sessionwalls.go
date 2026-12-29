@@ -70,13 +70,29 @@ func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.
 		return nil, err
 	}
 	id := sess.ID
-	spec.AllowWrite = append(spec.AllowWrite, paths.OwnDir(id), paths.MediaDir(id), paths.SocketDir(id))
+	if err := openOwnDirs(spec, paths, id); err != nil {
+		return nil, err
+	}
 	if sp.Brief != "" {
 		spec.AllowRead = append(spec.AllowRead, paths.BriefFile(id))
 	}
 	if sp.Loadout != nil {
 		spec.AllowRead = append(spec.AllowRead, paths.LoadoutFile(id))
 	}
+	fillSrtPaths(spec, paths, id)
+	spec.AllowUnixSockets = append(spec.AllowUnixSockets, spec.DevMuxSocket)
+	// Host-side control socket must never be reachable inside the sandbox.
+	spec.DenyRead = append(spec.DenyRead, spec.ControlSocket)
+	spec.Normalize()
+	if err := spec.Validate(); err != nil {
+		return nil, fmt.Errorf("session runner: invalid srt sandbox spec: %w", err)
+	}
+	return spec, nil
+}
+
+// fillSrtPaths names the session's own sockets and block log where its spec
+// left them out.
+func fillSrtPaths(spec *walls.SrtSpec, paths Paths, id string) {
 	if spec.ControlSocket == "" {
 		spec.ControlSocket = paths.ControlSocket(id)
 	}
@@ -86,14 +102,20 @@ func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.
 	if spec.ViolationLog == "" {
 		spec.ViolationLog = paths.ViolationsFile(id)
 	}
-	spec.AllowUnixSockets = append(spec.AllowUnixSockets, spec.DevMuxSocket)
-	// Host-side control socket must never be reachable inside the sandbox.
-	spec.DenyRead = append(spec.DenyRead, spec.ControlSocket)
-	spec.Normalize()
-	if err := spec.Validate(); err != nil {
-		return nil, fmt.Errorf("session runner: invalid srt sandbox spec: %w", err)
+}
+
+// openOwnDirs opens the session's own folders in its spec. It names them and
+// does not make them: wallSrt does, once the whole spec is built. A socket
+// folder left by a start that failed would have the daemon look for a
+// session that still runs open behind walls (Paths.Socket). The two folders
+// they are all in are made, for a daemon's first session ever.
+func openOwnDirs(spec *walls.SrtSpec, paths Paths, id string) error {
+	for _, dir := range []string{paths.State, paths.Runtime} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("session runner: a folder of its walls: %w", err)
+		}
 	}
-	return spec, nil
+	return spec.OpenDaemonDirs(paths.OwnDir(id), paths.MediaDir(id), paths.SocketDir(id))
 }
 
 func (c Config) attachSrt(sp *Spec, sess store.RunnerSession, paths Paths, srtSpec *walls.SrtSpec) error {

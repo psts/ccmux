@@ -19,7 +19,7 @@
     {
       id: "off",
       label: "Off",
-      summary: "No srt sandbox for this repo's interactive sessions and co-workers (systemd caps still apply). Task builders and thread helpers still stay Strict when global Sandbox is on.",
+      summary: "No srt sandbox for this repo's sessions, co-workers, task builders and helpers (systemd caps still apply). They can all read this host's secrets, such as SSH keys.",
     },
   ];
 

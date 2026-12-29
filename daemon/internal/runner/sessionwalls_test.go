@@ -628,3 +628,32 @@ func TestSrtDropInTextOnlyBindsSafeTmpSSHAgentSockets(t *testing.T) {
 		t.Fatalf("AllowSSHAgent=false drop-in = %q, want %q", got, srtTmpDropIn)
 	}
 }
+
+// A session that runs open is to be walled, and its spec cannot be built:
+// the running process stays, so it must stay reachable where it listens. The
+// socket folder is what says which socket that is (Paths.Socket).
+func TestARestartIntoWallsThatFailsLeavesTheOpenSessionReachable(t *testing.T) {
+	w := newWalledRig(t)
+	walled, wrap := w.srt, w.sup.cfg.SrtWrap
+	w.srt = func(store.RunnerSession, Paths) (*walls.SrtSpec, error) { return nil, nil }
+	sess, err := w.sup.Create(NewSession{Cwd: "/r/app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.srt = walled
+	w.sup.cfg.SrtWrap = func() (string, string, error) { return "", "", errors.New("npm ci failed") }
+	if err := w.sup.Restart(sess.ID); err == nil || !strings.Contains(err.Error(), "npm ci failed") {
+		t.Fatalf("restart = %v", err)
+	}
+	if got := w.paths.Socket(sess.ID); got != w.paths.OpenSocket(sess.ID) {
+		t.Fatalf("the daemon looks for the running session at %s", got)
+	}
+	// Once the spec can be built, the same restart does wall it.
+	w.sup.cfg.SrtWrap = wrap
+	if err := w.sup.Restart(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := w.paths.Socket(sess.ID); got != w.paths.WalledSocket(sess.ID) {
+		t.Fatalf("walled now, and looked for at %s", got)
+	}
+}

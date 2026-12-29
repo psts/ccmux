@@ -569,7 +569,7 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 		t.Errorf("strict repo session must disable GitHubPush and deny ~/.config/gh: push=%v", strictSpec.GitHubPush)
 	}
 
-	// 4. Off mode for repo session returns nil, nil; task builders remain Strict!
+	// 4. Off mode opens the repo's sessions, and its builders and helpers too.
 	pol.Mode = walls.RepoModeOff
 	if err := st.SetRepoSandbox(repo, pol); err != nil {
 		t.Fatal(err)
@@ -582,9 +582,30 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 		t.Fatalf("meta off: mode=%q sig=%q", modeOff, sigOff)
 	}
 	builder := store.RunnerSession{ID: "b1", WorkspaceID: "ws-repo", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
+	helper := store.RunnerSession{ID: "h1", WorkspaceID: "ws-repo", Role: store.RoleHelper, Repo: repo, Worktree: worktree, Cwd: worktree}
+	for _, member := range []store.RunnerSession{builder, helper} {
+		if spec, err := sb.sessionSrtSpec(member, paths); spec != nil || err != nil {
+			t.Fatalf("a %s follows its repo's off: %+v %v", member.Role, spec, err)
+		}
+		if mode, _, _, err := sb.SessionSandboxMeta(member); mode != "off" || err != nil {
+			t.Fatalf("a %s's mode under off = %q %v", member.Role, mode, err)
+		}
+	}
+
+	// Standard never widens a builder: it stays Strict.
+	pol.Mode = walls.RepoModeStandard
+	if err := st.SetRepoSandbox(repo, pol); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _, _, err := sb.SessionSandboxMeta(builder); mode != "strict" || err != nil {
+		t.Fatalf("a builder's mode under standard = %q %v", mode, err)
+	}
 	builderSpec, err := sb.sessionSrtSpec(builder, paths)
 	if err != nil || builderSpec == nil {
-		t.Fatalf("builder must remain Strict even when repo mode=off: %+v %v", builderSpec, err)
+		t.Fatalf("builder must stay Strict when repo mode=standard: %+v %v", builderSpec, err)
+	}
+	if slices.Contains(builderSpec.AllowWrite, "/opt/repo-extra") || slices.Contains(builderSpec.AllowWrite, repo) {
+		t.Errorf("builder must not get the repo's own folders: %v", builderSpec.AllowWrite)
 	}
 	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) {
 		t.Errorf("builder ports must stay Strict: %v", builderSpec.AllowedLoopbackPorts)
@@ -665,6 +686,16 @@ func TestSrtEndToEndSandbox(t *testing.T) {
 	}))
 	defer blockedSrv.Close()
 
+	// The daemon's state is behind a link, as where ~/.local is one: srt
+	// drops an allowed folder spelled through a link.
+	linked := filepath.Join(root, "linked")
+	if err := os.MkdirAll(filepath.Join(root, "real-state"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "real-state"), linked); err != nil {
+		t.Fatal(err)
+	}
+
 	// Real private dir with secret api-token + another session's spec.
 	if err := os.MkdirAll(privateDir(), 0o700); err != nil {
 		t.Fatal(err)
@@ -678,11 +709,11 @@ func TestSrtEndToEndSandbox(t *testing.T) {
 		settings: func() (walls.Settings, error) { return set, nil },
 		host:     prober,
 		home:     home,
-		caches:   filepath.Join(root, "walled-caches"),
+		caches:   filepath.Join(linked, "walled-caches"),
 		localURL: busSrv.URL,
 		jobs:     filepath.Join(root, "jobs"),
 	}
-	paths := runner.Paths{State: filepath.Join(root, "st"), Runtime: filepath.Join(root, "s")}
+	paths := runner.Paths{State: filepath.Join(linked, "st"), Runtime: filepath.Join(root, "s")}
 	sess := store.RunnerSession{ID: "e2e1", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
 	for _, d := range []string{paths.OwnDir(sess.ID), paths.MediaDir(sess.ID), paths.SocketDir(sess.ID), sb.jobs} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -701,13 +732,18 @@ import { execFileSync } from "node:child_process";
 import net from "node:net";
 import http from "node:http";
 
-const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL] = process.argv.slice(3);
+const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL, ownDir, caches] = process.argv.slice(3);
 const fail = (m) => { console.error("FAIL:", m); process.exit(2); };
 
 // 1. Worktree write + real git commit must succeed.
 writeFileSync(worktree + "/hello.txt", "from-sandbox\n");
 execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "add", "hello.txt"], { cwd: worktree });
 execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "sandbox commit"], { cwd: worktree });
+
+// 1b. Its own state folder and the shared caches must be writable.
+for (const d of [ownDir, caches]) {
+  try { writeFileSync(d + "/probe-write", "x"); } catch (err) { fail("cannot write " + d + ": " + err.code); }
+}
 
 // 2. Write to home (~) must fail with EROFS/EACCES/EPERM.
 try { writeFileSync(home + "/.srt-e2e-should-fail", "x"); fail("wrote to home"); } catch {}
@@ -797,6 +833,7 @@ console.log("E2E_ALL_OK");
 		worktree, home, filepath.Join(home, ".ssh"), apiTokenFile(),
 		filepath.Join(paths.State, "other.json"), paths.ControlSocket(sess.ID),
 		paths.WalledSocket(sess.ID), busSrv.URL, blockedSrv.URL,
+		paths.OwnDir(sess.ID), sb.caches,
 	}
 	cmd := exec.Command(sp.Srt.Node, argv...)
 	cmd.Dir = worktree

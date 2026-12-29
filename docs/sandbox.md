@@ -156,6 +156,22 @@ shows what this host allows with the command that fixes what it lacks.
     - The repo `Sandbox…` dialog includes a `Recent blocks` section showing
       recent violations across the repo's active sandboxed sessions with the
       same unblock actions.
+  - **Folders behind a link (`SrtSpec.OpenDaemonDirs`):** `srt` silently drops
+    an `allowWrite` path that goes through a link, since whoever can write the
+    link could point it anywhere. On verkstan `~/.local` is a link, so until
+    2026-12-29 every walled session lost its own state folder and the shared
+    caches. The daemon's own folders (`.own`, `.media`, the socket folder,
+    `walled-caches`) are now opened by their real path, and the self-check
+    refuses the start (`checkWriteDirs`) when one is not writable. Do not
+    resolve links for a folder in a repo or one a person named: a session
+    could swap a link there and widen its next start. Such a folder must be
+    given by its real path.
+  - **Placeholders in the worktree:** where a protected name (`.bashrc`,
+    `.mcp.json`, `.vscode` and others) does not exist at the top of the
+    worktree, `srt` leaves an empty read-only file there until the session
+    ends. The merge's check for uncommitted work leaves those out
+    (`taskq/mergegit.go` `sandboxPlaceholder`), and only those: untracked,
+    empty, not writable, and one of srt's names.
   - **Startup self-check & readiness:** `srtwrap` runs a startup self-check and
     exits with status 97 (`walls.ExitRefused`) if isolation did not take hold.
     Inner `shellBox` is automatically skipped when `srt` wraps a session.
@@ -260,13 +276,15 @@ shows what this host allows with the command that fixes what it lacks.
     without host `auth.json`. Additional providers such as OpenRouter can be
     enabled by supplying `OPENROUTER_API_KEY` (e.g. via ccmux Keys or shared
     `.env`) or authenticating OpenCode on the host when running unsandboxed.
-  - **Strict:** Task builders and thread helpers (`sess.Role != ""`) ALWAYS run
-    Strict when global Sandbox is on and are never widened by a repo's
-    `standard` or `off` setting. A regular repo session whose repo mode is
+  - **Strict:** Task builders and thread helpers (`sess.Role != ""`) run
+    Strict when global Sandbox is on, and a repo's `standard` never widens
+    them. Only a repo that is `off` opens them (`memberMode`, user's call
+    2026-12-29): they then reach the host's secrets as its other sessions do.
+    A regular repo session whose repo mode is
     `strict` keeps the repo read-only (worktrees only), bridges only `7900` and
     `7901` (no `chrome-pool` or repo extra ports/hosts/folders), and disables
     `GitHubPush`.
-  - **Off:** Interactive repo sessions and co-workers run open under systemd
+  - **Off:** Repo sessions, co-workers, builders and helpers run open under systemd
     caps only (`sessionSrtSpec` returns `nil, nil`). Role agents (`Kind ==
     "agent"` or `ws.Agent != ""`) also remain open for now.
   - **API-token-only workspace routes (`api/reposandbox.go`):**

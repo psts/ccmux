@@ -12,7 +12,7 @@ import (
 
 // RepoMode selects the sandbox posture for a repo's interactive sessions and
 // co-workers when global Sandbox is on. Task builders and thread helpers
-// always run Strict regardless of a repo's mode.
+// run open in a repo that is off, and Strict in every other.
 type RepoMode string
 
 const (

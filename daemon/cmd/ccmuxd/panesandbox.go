@@ -213,8 +213,7 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 		CheckReadOnlyDir:     s.home,
 		CheckHiddenPaths:     s.srtHiddenChecks(pp.ctlSock, sshOptIn),
 	}
-	spec.Normalize()
-	return spec, nil
+	return s.finishSrtSpec(spec, pp.ownDir)
 }
 
 func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSandbox) (allowWrite, denyWrite []string, env map[string]string, checkWriteDir string, err error) {

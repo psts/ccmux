@@ -27,12 +27,12 @@ const realFs = {
 };
 
 export function parseSelfCheckArgs(argv) {
-  const out = { writeDir: undefined, readOnlyDir: undefined, hiddenPaths: [] };
+  const out = { writeDirs: [], readOnlyDir: undefined, hiddenPaths: [] };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];
     const val = argv[i + 1];
     if (flag === "--write-dir" && val) {
-      out.writeDir = val;
+      out.writeDirs.push(val);
       i++;
     } else if (flag === "--ro-dir" && val) {
       out.readOnlyDir = val;
@@ -123,9 +123,9 @@ function checkHiddenPath(p, fs) {
   return st.isDirectory() ? checkHiddenDir(p, fs) : checkHiddenFile(p, fs);
 }
 
-export function runSelfCheck({ writeDir, readOnlyDir, hiddenPaths = [] }, fs = realFs) {
-  if (writeDir) {
-    const err = checkWritable(writeDir, fs);
+export function runSelfCheck({ writeDirs = [], readOnlyDir, hiddenPaths = [] }, fs = realFs) {
+  for (const dir of writeDirs) {
+    const err = checkWritable(dir, fs);
     if (err) return { ok: false, error: err };
   }
   if (readOnlyDir) {
