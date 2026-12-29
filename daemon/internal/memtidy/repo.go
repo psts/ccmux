@@ -79,13 +79,25 @@ func (t *Tidier) tidyRepo(ctx context.Context, r repo, onAt time.Time) {
 	}
 }
 
+const (
+	whyCap    = 300
+	answerCap = 600
+)
+
 // tidy runs one repo's tidy-up, and says up to when its conversations
-// were dealt with.
+// were dealt with. Every logged text field of the outcome passes through
+// sanitizeOutcome here — scanned for secrets in full before clipping.
 func (t *Tidier) tidy(ctx context.Context, r repo, convs []conversation, until time.Time) (outcome, time.Time) {
 	secrets, err := t.secrets()
 	if err != nil {
-		return outcome{Result: "failed", Why: "what must never be written could not be read: " + err.Error()}, until
+		o := outcome{Result: "failed", Why: "what must never be written could not be read: " + err.Error()}
+		return sanitizeOutcome(o, nil), until
 	}
+	o, through := t.runTidy(ctx, r, convs, until, secrets)
+	return sanitizeOutcome(o, secrets), through
+}
+
+func (t *Tidier) runTidy(ctx context.Context, r repo, convs []conversation, until time.Time, secrets []string) (outcome, time.Time) {
 	live := filepath.Join(projectDir(t.Projects, r.Path), "memory")
 	read, err := readNotes(live)
 	if err != nil {
@@ -104,12 +116,12 @@ func (t *Tidier) tidy(ctx context.Context, r repo, convs []conversation, until t
 	}
 	answer, err := t.Claude(ctx, work, prompt(r.Path, b.n))
 	if err != nil {
-		counts.Result, counts.Why, counts.CostUSD = "failed", sayable(err.Error(), secrets), answer.CostUSD
+		counts.Result, counts.Why, counts.CostUSD = "failed", err.Error(), answer.CostUSD
 		return counts, until
 	}
 	o := t.settle(r, live, read, filepath.Join(work, "memory"), secrets)
 	o.Conversations, o.Unreadable, o.Deferred = counts.Conversations, counts.Unreadable, counts.Deferred
-	o.Answer, o.CostUSD = sayable(answer.Text, secrets), answer.CostUSD
+	o.Answer, o.CostUSD = answer.Text, answer.CostUSD
 	if o.ranToTheEnd() && ctx.Err() == nil {
 		o.Todos = t.fileProposals(r.Path, readProposals(work, r.Path, secrets))
 	}
@@ -123,13 +135,28 @@ func (t *Tidier) secrets() ([]string, error) {
 	return t.Secrets()
 }
 
-// sayable is what Claude said, its answer or the error that quotes it, as
-// the night's log keeps it: its start, or why it is left out.
-func sayable(answer string, secrets []string) string {
-	if s := newSecret(nil, []byte(answer), secrets); s != "" {
+// sanitizeOutcome scans every logged text field against secrets before
+// clipping it to its log cap, so a stored key straddling a cut can never
+// slip past newSecret as a truncated prefix.
+func sanitizeOutcome(o outcome, secrets []string) outcome {
+	o.Why = sayable(o.Why, whyCap, secrets)
+	o.Answer = sayable(o.Answer, answerCap, secrets)
+	for i, u := range o.Unreadable {
+		o.Unreadable[i] = sayable(u, whyCap, secrets)
+	}
+	return o
+}
+
+// sayable scans the full text for secrets before clipping it to limit for
+// the night's log: its start, or why it is left out.
+func sayable(text string, limit int, secrets []string) string {
+	if text == "" {
+		return ""
+	}
+	if s := newSecret(nil, []byte(text), secrets); s != "" {
 		return "(left out: it holds " + s + ")"
 	}
-	return clip(strings.TrimSpace(answer), 600)
+	return clip(strings.TrimSpace(text), limit)
 }
 
 // settle checks the tidied copy and puts it in place.

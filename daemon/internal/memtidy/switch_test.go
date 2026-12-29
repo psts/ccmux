@@ -217,7 +217,7 @@ func TestAnswerOfReadsClaudesJSON(t *testing.T) {
 		t.Fatalf("another format is the answer, cost unknown: %+v %v", a, err)
 	}
 	_, err = answerOf([]byte(`{"result":"`+strings.Repeat("x", 1000)+`","is_error":true}`), "", errors.New("exit status 1"))
-	if err == nil || len(err.Error()) > 400 {
-		t.Fatalf("a failure's words are clipped: %d", len(err.Error()))
+	if err == nil || len(err.Error()) < 1000 {
+		t.Fatalf("answerOf must not clip before secret scanning: len=%d err=%v", len(err.Error()), err)
 	}
 }

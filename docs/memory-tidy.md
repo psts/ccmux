@@ -61,6 +61,9 @@ SDK's bare prompt and was never told how to save memory.
   `total_cost_usd`. That is Claude Code's list price, not what the
   account is billed. An answer in another format is taken as the
   answer, cost unknown, so a Claude Code update does not fail every night.
+  Logged text fields (`why`, `answer`, `unreadable`) are scanned in full
+  for secrets before clipping (`sanitizeOutcome` in `memtidy/repo.go`) so
+  a key straddling the log cap cannot leak a partial prefix.
 - **Problems that keep coming back become to-dos** (`memtidy/proposals.go`):
   besides `./memory` its Claude may write `./proposals.json` (at most
   three, each one line with a proposed fix). A night that ran to the end

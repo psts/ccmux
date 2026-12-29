@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"log"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
 
 	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/manager"
@@ -511,5 +514,154 @@ func TestLocalGate_ARefusalIsLoggedOncePerRouteAMinute(t *testing.T) {
 	}
 	if strings.Contains(got, gateToken) || strings.Contains(got, "a-pane-token") {
 		t.Fatalf("no token is ever logged: %s", got)
+	}
+}
+
+func refusedByCSRF(rec *httptest.ResponseRecorder) bool {
+	var body struct{ Code string }
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	return rec.Code == http.StatusForbidden && body.Code == "cross-origin"
+}
+
+func TestCrossOrigin_RejectsCrossSiteUnsafeRequestsAndAllowsLegitCallers(t *testing.T) {
+	s := gatedServer(t)
+	tailnetHost := "verkstan.tail0.ts.net"
+
+	// Cross-origin browser POSTs from a tailnet device are rejected with 403.
+	for _, target := range []string{"/v1/sessions/s1/prompt", "/v1/keys"} {
+		for name, setHeaders := range map[string]func(*http.Request){
+			"evil Origin":              func(r *http.Request) { r.Header.Set("Origin", "https://evil.example") },
+			"Sec-Fetch-Site cross":     func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") },
+			"Sec-Fetch-Site same-site": func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-site") },
+			"evil Origin + cross-site": func(r *http.Request) {
+				r.Header.Set("Origin", "https://evil.example")
+				r.Header.Set("Sec-Fetch-Site", "cross-site")
+			},
+		} {
+			rec := gateCall(s, "POST", target, fromAway, func(r *http.Request) {
+				r.Host = tailnetHost
+				setHeaders(r)
+			})
+			if !refusedByCSRF(rec) {
+				t.Errorf("%s %s: want 403 cross-origin, got %d %s", target, name, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// Same-origin browser POSTs and non-browser POSTs from the tailnet pass.
+	for _, target := range []string{"/v1/sessions/s1/prompt", "/v1/keys"} {
+		for name, setHeaders := range map[string]func(*http.Request){
+			"same-origin Origin": func(r *http.Request) {
+				r.Header.Set("Origin", "https://"+tailnetHost)
+			},
+			"same-origin Sec-Fetch-Site": func(r *http.Request) {
+				r.Header.Set("Origin", "https://"+tailnetHost)
+				r.Header.Set("Sec-Fetch-Site", "same-origin")
+			},
+			"non-browser no headers": func(*http.Request) {},
+		} {
+			rec := gateCall(s, "POST", target, fromAway, func(r *http.Request) {
+				r.Host = tailnetHost
+				setHeaders(r)
+			})
+			if refusedByCSRF(rec) || refusedByGate(rec) {
+				t.Errorf("%s %s: must pass CSRF and local gates, got %d %s", target, name, rec.Code, rec.Body.String())
+			}
+		}
+	}
+
+	// Local web lens on ccmux.localhost:<port> with cookie passes same-origin POST.
+	rec := gateCall(s, "POST", "/v1/sessions/s1/prompt", fromHere, func(r *http.Request) {
+		r.Host = "ccmux.localhost:7900"
+		r.Header.Set("Origin", "http://ccmux.localhost:7900")
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		r.AddCookie(&http.Cookie{Name: "ccmux_key_7900", Value: gateToken})
+	})
+	if refusedByCSRF(rec) || refusedByGate(rec) {
+		t.Errorf("ccmux.localhost lens POST: want pass, got %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWebSocketOrigin_RejectsCrossOriginAndAllowsSameOrEmpty(t *testing.T) {
+	s := gatedServer(t)
+	s.SetAPIToken("") // isolate WebSocket origin check
+	srv := httptest.NewServer(s.Handler())
+	defer srv.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/v1/events?user=pat&device=web"
+	dial := func(origin string) (*websocket.Conn, *http.Response, error) {
+		h := http.Header{}
+		if origin != "" {
+			h.Set("Origin", origin)
+		}
+		return websocket.DefaultDialer.Dial(wsURL, h)
+	}
+
+	// Cross-origin and null origins are rejected with 403.
+	for _, bad := range []string{"https://evil.example", "http://evil.example", "null", "https://127.0.0.1:9999"} {
+		conn, resp, err := dial(bad)
+		if err == nil {
+			conn.Close()
+			t.Fatalf("origin %q: expected 403, got successful upgrade", bad)
+		}
+		if resp == nil || resp.StatusCode != http.StatusForbidden {
+			t.Errorf("origin %q: status = %v, want 403 (err=%v)", bad, resp, err)
+		}
+	}
+
+	// Same-origin and empty Origin (non-browser clients) succeed.
+	for _, good := range []string{srv.URL, ""} {
+		conn, _, err := dial(good)
+		if err != nil {
+			t.Fatalf("origin %q: expected upgrade, got %v", good, err)
+		}
+		conn.Close()
+	}
+
+	// Discovered hub origin is allowed on a member host.
+	s.SetHubURL(func() string { return "https://hub.tail0.ts.net" })
+	conn, _, err := dial("https://hub.tail0.ts.net")
+	if err != nil {
+		t.Fatalf("hub origin: expected upgrade, got %v", err)
+	}
+	conn.Close()
+}
+
+func TestCheckWSOrigin_Cases(t *testing.T) {
+	s := &Server{}
+	s.SetHubURL(func() string { return "https://hub.tail0.ts.net" })
+	cases := []struct {
+		name   string
+		tls    bool
+		host   string
+		origin string
+		want   bool
+	}{
+		{"empty origin", true, "node.tail0.ts.net", "", true},
+		{"same https default port", true, "node.tail0.ts.net", "https://node.tail0.ts.net", true},
+		{"same https explicit 443", true, "node.tail0.ts.net", "https://NODE.TAIL0.TS.NET:443", true},
+		{"http origin against https", true, "node.tail0.ts.net", "http://node.tail0.ts.net", false},
+		{"same http localhost port", false, "ccmux.localhost:7900", "http://ccmux.localhost:7900", true},
+		{"different port", false, "ccmux.localhost:7900", "http://ccmux.localhost:7901", false},
+		{"same ipv6", false, "[::1]:7900", "http://[::1]:7900", true},
+		{"cross origin", true, "node.tail0.ts.net", "https://evil.example", false},
+		{"prefix spoof", true, "node.tail0.ts.net", "https://node.tail0.ts.net.evil.example", false},
+		{"origin with path", true, "node.tail0.ts.net", "https://node.tail0.ts.net/x", false},
+		{"null origin", true, "node.tail0.ts.net", "null", false},
+		{"hub origin https", true, "node.tail0.ts.net", "https://hub.tail0.ts.net", true},
+		{"hub origin wrong scheme", true, "node.tail0.ts.net", "http://hub.tail0.ts.net", false},
+	}
+	for _, tc := range cases {
+		req := httptest.NewRequest("GET", "/v1/events", nil)
+		req.Host = tc.host
+		if tc.tls {
+			req.TLS = &tls.ConnectionState{}
+		}
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		if got := s.checkWSOrigin(req); got != tc.want {
+			t.Errorf("%s: checkWSOrigin = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }

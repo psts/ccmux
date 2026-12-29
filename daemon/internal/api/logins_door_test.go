@@ -23,9 +23,12 @@ func TestLoginDoor_PassesACallOnWithTheKeyAndTheMCPHeaders(t *testing.T) {
 	}
 	rec := k.door("POST", "p-main", id, `{"method":"tools/list"}`,
 		"Accept", "application/json, text/event-stream", "Content-Type", "application/json", "Mcp-Protocol-Version", "2025-06-18",
-		"Last-Event-Id", "7", "Cookie", "c=1", "X-Evil", "1", "Origin", "http://evil.example.com", "X-Ccmux-Client", "p-other")
+		"Last-Event-Id", "7", "Cookie", "c=1", "X-Evil", "1", "Origin", "http://127.0.0.1:7900", "X-Ccmux-Client", "p-other")
 	if rec.Code != 200 || rec.Body.String() != `{"echo":"{\"method\":\"tools/list\"}"}` {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if bad := k.door("POST", "p-main", id, `{}`, "Origin", "http://evil.example.com"); !refusedByCSRF(bad) {
+		t.Errorf("cross-origin door call: want 403 cross-origin, got %d %s", bad.Code, bad.Body.String())
 	}
 	saw := k.pool.doorSaw[0]
 	for name, want := range map[string]string{

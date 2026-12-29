@@ -666,6 +666,43 @@ func TestAFailureWithASecretIsLeftOutOfTheLog(t *testing.T) {
 	}
 }
 
+// A stored key straddling the 300-byte clip boundary in a failed Claude
+// run must be caught in full before clipping so no prefix leaks into the
+// night's log. A long non-secret failure is still clipped to the log cap.
+func TestAFailureSecretStraddlingClipBoundaryIsNeverLeaked(t *testing.T) {
+	key := "stored-secret-key-0123456789abcdefghijkl" // 40 chars
+	if len(key) != 40 {
+		t.Fatalf("key length = %d, want 40", len(key))
+	}
+	payload := strings.Repeat("a", 280) + key
+	rawJSON := []byte(`{"type":"result","is_error":true,"result":"` + payload + `","total_cost_usd":0.12}`)
+	f := newNight(t, nil)
+	f.t.Claude = func(context.Context, string, string) (Answer, error) {
+		return answerOf(rawJSON, "", errors.New("exit status 1"))
+	}
+	f.t.Secrets = func() ([]string, error) { return []string{key}, nil }
+	f.t.Once(context.Background())
+	logs := readLog(t, f.t.StateDir)
+	if len(logs) != 1 || logs[0].Result != "failed" {
+		t.Fatalf("log: %+v", logs)
+	}
+	if strings.Contains(logs[0].Why, key[:8]) || !strings.Contains(logs[0].Why, "left out") {
+		t.Fatalf("secret or prefix leaked into recorded Why: %q", logs[0].Why)
+	}
+
+	// Non-secret long failure is still clipped by sanitizeOutcome.
+	longJSON := []byte(`{"type":"result","is_error":true,"result":"` + strings.Repeat("x", 1000) + `"}`)
+	f2 := newNight(t, nil)
+	f2.t.Claude = func(context.Context, string, string) (Answer, error) {
+		return answerOf(longJSON, "", errors.New("exit status 1"))
+	}
+	f2.t.Once(context.Background())
+	logs2 := readLog(t, f2.t.StateDir)
+	if len(logs2) != 1 || logs2[0].Result != "failed" || len(logs2[0].Why) > whyCap+32 || !strings.HasSuffix(logs2[0].Why, " [...]") {
+		t.Fatalf("long non-secret failure should be clipped: %+v", logs2)
+	}
+}
+
 func TestPruneBackupsKeepsTheNewest(t *testing.T) {
 	dir := t.TempDir()
 	for _, n := range []string{"2026-11-01T0300", "2026-11-02T0300", "2026-11-03T0300", "2026-11-04T0300"} {

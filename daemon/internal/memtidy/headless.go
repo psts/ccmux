@@ -65,9 +65,12 @@ type result struct {
 }
 
 // answerOf reads Claude's output. A run that failed, or says it did
-// (is_error), is an error that still carries the cost. One that worked
-// but printed something else is taken as the answer with no cost known:
-// Claude Code updates itself, and a new format must not fail every night.
+// (is_error), is an error that still carries the cost. It does not clip
+// the failure text: clipping happens only after secret scanning in
+// sanitizeOutcome, so a stored key straddling a cut cannot slip past. One
+// that worked but printed something else is taken as the answer with no
+// cost known: Claude Code updates itself, and a new format must not fail
+// every night.
 func answerOf(out []byte, errOut string, runErr error) (Answer, error) {
 	var r result
 	parsed := json.Unmarshal(bytes.TrimSpace(out), &r) == nil && (r.Result != nil || r.Subtype != "")
@@ -84,9 +87,9 @@ func answerOf(out []byte, errOut string, runErr error) (Answer, error) {
 	}
 	switch {
 	case runErr != nil:
-		return a, fmt.Errorf("claude: %w: %s", runErr, clip(why, 300))
+		return a, fmt.Errorf("claude: %w: %s", runErr, why)
 	case r.IsError:
-		return a, fmt.Errorf("claude: %s", clip(why, 300))
+		return a, fmt.Errorf("claude: %s", why)
 	case !parsed:
 		log.Printf("memory tidy: claude's answer is not the JSON it should be, so its cost is not known")
 		return Answer{Text: string(out)}, nil

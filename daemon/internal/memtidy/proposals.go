@@ -62,18 +62,23 @@ func readProposals(work, repo string, secrets []string) []proposal {
 	return out
 }
 
-// checkProposal is a proposal as it is filed, or why it is not.
+// checkProposal is a proposal as it is filed, or why it is not. Secrets
+// are checked first on the raw fields so an invalid urgency or long text
+// cannot echo a secret into the log.
 func checkProposal(p proposal, secrets []string) (proposal, string) {
-	text, err := todos.CheckText(p.Text)
-	if err != nil {
-		return p, err.Error()
+	if s := newSecret(nil, []byte(p.Text+"\n"+p.Urgency), secrets); s != "" {
+		return p, "it holds " + s
 	}
-	urgency, err := todos.CheckUrgency(p.Urgency)
+	text, err := todos.CheckText(p.Text)
 	if err != nil {
 		return p, err.Error()
 	}
 	if s := newSecret(nil, []byte(text), secrets); s != "" {
 		return p, "it holds " + s
+	}
+	urgency, err := todos.CheckUrgency(p.Urgency)
+	if err != nil {
+		return p, err.Error()
 	}
 	return proposal{Text: text, Urgency: urgency}, ""
 }

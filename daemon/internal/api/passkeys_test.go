@@ -31,10 +31,10 @@ const (
 // browser is a person's browser on another device: it keeps the unlock's
 // cookie and says which page it is on.
 type browser struct {
-	k                    *keysRig
-	from, origin, agent  string
-	login, token, cookie string
-	unverified           bool
+	k                         *keysRig
+	from, host, origin, agent string
+	login, token, cookie      string
+	unverified                bool
 }
 
 func (k *keysRig) browser(login string) *browser {
@@ -44,7 +44,11 @@ func (k *keysRig) browser(login string) *browser {
 func (b *browser) send(method, target, body string) *httptest.ResponseRecorder {
 	b.k.login, b.k.verified = b.login, !b.unverified
 	req := httptest.NewRequest(method, target, strings.NewReader(body))
-	req.RemoteAddr, req.Host = b.from, passkeySite
+	host := b.host
+	if host == "" {
+		host = passkeySite
+	}
+	req.RemoteAddr, req.Host = b.from, host
 	req.Header.Set("User-Agent", b.agent)
 	if b.origin != "" {
 		req.Header.Set("Origin", b.origin)
@@ -195,8 +199,8 @@ func TestPasskeys_WhoIsRefusedAValue(t *testing.T) {
 		"no cookie":                                         {func(b *browser) { b.cookie = "" }, "401 locked"},
 		"a made-up cookie":                                  {func(b *browser) { b.cookie = strings.Repeat("0", 64) }, "401 locked"},
 		"the API token and no cookie":                       {func(b *browser) { b.cookie, b.token = "", gateToken }, "401 locked"},
-		"another page":                                      {func(b *browser) { b.origin = "https://shop.tail0.ts.net" }, "403 wrong-address"},
-		"the lens under its dev name":                       {func(b *browser) { b.origin = "https://ccmux.dev.example.com" }, "403 wrong-address"},
+		"another page":                                      {func(b *browser) { b.origin = "https://shop.tail0.ts.net" }, "403 cross-origin"},
+		"the lens under its dev name":                       {func(b *browser) { b.host, b.origin = "ccmux.dev.example.com", "https://ccmux.dev.example.com" }, "403 wrong-address"},
 		"no origin at all":                                  {func(b *browser) { b.origin = "" }, "403 wrong-address"},
 	} {
 		b := *pat
@@ -236,8 +240,13 @@ func TestPasskeys_EveryRouteWantsAKeyPersonAtThePage(t *testing.T) {
 		}
 		elsewhere := *pat
 		elsewhere.origin = "https://shop.tail0.ts.net"
-		if rec := elsewhere.send(method, target, "{}"); method != "GET" && refusal(rec) != "403 wrong-address" {
+		if rec := elsewhere.send(method, target, "{}"); method != "GET" && refusal(rec) != "403 cross-origin" {
 			t.Errorf("%s from another page: %d %s", route, rec.Code, rec.Body)
+		}
+		devLens := *pat
+		devLens.host, devLens.origin = "ccmux.dev.example.com", "https://ccmux.dev.example.com"
+		if rec := devLens.send(method, target, "{}"); method != "GET" && refusal(rec) != "403 wrong-address" {
+			t.Errorf("%s from dev lens: %d %s", route, rec.Code, rec.Body)
 		}
 	}
 	if list := got(t, pat.send("GET", "/v1/passkeys", ""))["devices"].([]any); len(list) != 1 {

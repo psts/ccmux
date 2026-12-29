@@ -298,3 +298,45 @@ func TestWithoutAnHTTPSNameThereIsNothing(t *testing.T) {
 	_, err := r.StartRegister(pat, "")
 	r.want("no name", err, NoSite)
 }
+
+func TestGrantsAreHashedInMemory(t *testing.T) {
+	r := newRig(t)
+	mac := device(pat)
+	r.register(pat, "", mac)
+
+	g := r.unlock(pat, mac)
+	if g.Value == "" {
+		t.Fatal("FinishUnlock must return the raw cookie value once")
+	}
+	wantKey := grantKey(g.Value)
+	if len(r.grants) != 1 {
+		t.Fatalf("grants len = %d, want 1", len(r.grants))
+	}
+	stored, ok := r.grants[wantKey]
+	if !ok {
+		t.Fatal("grant is not stored under SHA-256 of cookie value")
+	}
+	if stored.Value != "" {
+		t.Fatalf("stored grant must not keep raw cookie value, got %q", stored.Value)
+	}
+	got, ok := r.Unlocked(pat, g.Value)
+	if !ok || got.Value != "" || got.Login != pat || got.Label != "Mac" {
+		t.Fatalf("Unlocked = %+v, %v", got, ok)
+	}
+
+	// Re-unlocking replaces the hashed old grant and keeps no raw value.
+	next, err := r.FinishUnlock(pat, g.Value, mac.Get(r.askUnlock(pat)))
+	r.want("re-unlock", err, "")
+	if _, ok := r.grants[wantKey]; ok {
+		t.Fatal("old hashed grant was not removed on re-unlock")
+	}
+	if nextStored, ok := r.grants[grantKey(next.Value)]; !ok || nextStored.Value != "" {
+		t.Fatalf("re-unlocked grant not hashed cleanly: %+v, %v", nextStored, ok)
+	}
+
+	// Lock deletes by hash.
+	r.Lock(next.Value)
+	if len(r.grants) != 0 {
+		t.Fatalf("grants after Lock = %d, want 0", len(r.grants))
+	}
+}

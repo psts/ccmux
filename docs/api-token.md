@@ -49,5 +49,20 @@ host's network, so without it `PUT /v1/sandbox` switched the walls off and
   After a daemon restart a new link is needed.
 - `GET /v1/health` carries `localGate`: false means the API is open to every
   local process. A daemon that cannot make the token does not start.
+- **Cross-origin requests and WebSocket upgrades are gated** (`api/localgate.go`,
+  `crossOrigin` and `checkWSOrigin`):
+  - Every unsafe HTTP request (`POST`, `PUT`, `PATCH`, `DELETE`) passes through
+    Go's `http.NewCrossOriginProtection()`, rejecting cross-origin browser
+    requests (`Sec-Fetch-Site` other than `same-origin`/`none`, or a
+    cross-origin `Origin` header) with `403` (`code: "cross-origin"`). Safe
+    methods (`GET`, `HEAD`, `OPTIONS`), same-origin browser requests (the web
+    lens on the daemon's tailnet name, `ccmux.localhost:<port>`, or dev lens
+    alias), and non-browser clients sending neither header (`curl`,
+    `ccmux-peers`, federated daemons) pass.
+  - WebSocket upgrades (`upgrader.CheckOrigin`) allow requests with no `Origin`
+    header (non-browser clients) and browser requests whose `Origin` matches
+    the request's scheme, host, and effective port (or, on a member host, the
+    discovered federation hub's origin for direct attach sockets). Any other
+    `Origin` is rejected with `403`.
 - The LLM proxy (`/llm/pane/...`, its own port) is not gated: sessions need
   it, and it starts and configures nothing.

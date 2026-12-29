@@ -171,6 +171,74 @@ func (s *Server) gate(next http.Handler) http.Handler {
 	})
 }
 
+// crossOrigin rejects cross-origin unsafe browser requests (CSRF) using
+// Sec-Fetch-Site and Origin headers. Safe methods (GET, HEAD, OPTIONS),
+// same-origin browser requests, and non-browser clients without Origin or
+// Sec-Fetch-Site headers pass through.
+func crossOrigin(next http.Handler) http.Handler {
+	cop := http.NewCrossOriginProtection()
+	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error": "cross-origin request refused",
+			"code":  "cross-origin",
+		})
+	}))
+	return cop.Handler(next)
+}
+
+// checkWSOrigin guards WebSocket upgrades against cross-site WebSocket
+// hijacking. Non-browser clients (no Origin header) pass; browsers must match
+// the request's own origin (scheme, host, and effective port) or, on a member
+// host, the discovered federation hub's origin for direct attach sockets.
+func (s *Server) checkWSOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, ok := parseOrigin(origin)
+	if !ok {
+		return false
+	}
+	reqScheme := "http"
+	if r.TLS != nil {
+		reqScheme = "https"
+	}
+	if req, ok := parseOrigin(reqScheme + "://" + r.Host); ok && originMatches(u, req) {
+		return true
+	}
+	if s.hubURLFn != nil {
+		if hub, ok := parseOrigin(strings.TrimRight(s.hubURLFn(), "/")); ok && originMatches(u, hub) {
+			return true
+		}
+	}
+	return false
+}
+
+func parseOrigin(raw string) (*url.URL, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+		return nil, false
+	}
+	if u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+		return nil, false
+	}
+	return u, true
+}
+
+func originMatches(a, b *url.URL) bool {
+	return a.Scheme == b.Scheme && strings.EqualFold(a.Hostname(), b.Hostname()) && effectivePort(a) == effectivePort(b)
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	if u.Scheme == "https" {
+		return "443"
+	}
+	return "80"
+}
+
 // isPlainPage says whether a request may skip the API's gate as one of the
 // lens's own files: its path as it came holds no escape and no dot
 // segment, and is not under /v1. Anything else is judged as the API. The

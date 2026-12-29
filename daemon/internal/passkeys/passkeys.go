@@ -120,9 +120,11 @@ type Desk struct {
 	// mu is held over a whole step, the store's part included: "has this
 	// person a passkey yet" and the saving of one must not be split.
 	mu     sync.Mutex
-	asks   map[string]ask   // by challenge
-	grants map[string]Grant // by value
+	asks   map[string]ask     // by challenge
+	grants map[[32]byte]Grant // by SHA-256 of cookie value; stored Value is ""
 }
+
+func grantKey(value string) [32]byte { return sha256.Sum256([]byte(value)) }
 
 func (d *Desk) now() time.Time {
 	if d.Now != nil {
@@ -143,8 +145,11 @@ func (d *Desk) Unlocked(login, value string) (Grant, bool) {
 }
 
 func (d *Desk) unlocked(login, value string) (Grant, bool) {
-	g, ok := d.grants[value]
-	if !ok || value == "" || g.Login != login || !d.now().Before(g.Until) {
+	if value == "" {
+		return Grant{}, false
+	}
+	g, ok := d.grants[grantKey(value)]
+	if !ok || g.Login != login || !d.now().Before(g.Until) {
 		return Grant{}, false
 	}
 	return g, true
@@ -152,9 +157,12 @@ func (d *Desk) unlocked(login, value string) (Grant, bool) {
 
 // Lock ends one unlock now.
 func (d *Desk) Lock(value string) {
+	if value == "" {
+		return
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	delete(d.grants, value)
+	delete(d.grants, grantKey(value))
 }
 
 // mayChange refuses a change of a person's passkeys that wants a touch on
@@ -255,11 +263,15 @@ func (d *Desk) FinishUnlock(login, old string, response []byte) (Grant, error) {
 	}
 	g := Grant{Value: value, Login: login, Label: used.Label, Until: d.now().Add(UnlockedFor), id: used.ID}
 	if d.grants == nil {
-		d.grants = map[string]Grant{}
+		d.grants = map[[32]byte]Grant{}
 	}
-	delete(d.grants, old)
+	if old != "" {
+		delete(d.grants, grantKey(old))
+	}
 	d.dropGrants(func(g Grant) bool { return !d.now().Before(g.Until) })
-	d.grants[value] = g
+	stored := g
+	stored.Value = ""
+	d.grants[grantKey(value)] = stored
 	return g, nil
 }
 

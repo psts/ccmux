@@ -269,10 +269,8 @@ func NewServer(mgr *manager.Manager) *Server {
 		ka:           defaultKeepalive(),
 		identity:     tailnet.NewResolver(),
 		spawnUpgrade: realSpawnUpgrade,
-		// Same-origin default; the web lens is served from this daemon, and
-		// tailnet identity gates access. Loosened checks come with auth.
-		upgrader: websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }},
 	}
+	s.upgrader = websocket.Upgrader{CheckOrigin: s.checkWSOrigin}
 	s.offlineSessions = s.offlineSessionsFor
 	s.offlineTranscript = s.offlineTranscriptFor
 	s.ensureSidecar = s.ensureSidecarFor
@@ -654,7 +652,7 @@ func (s *Server) Handler() http.Handler {
 	// The web lens (served from the embedded bundle) catches everything not
 	// matched by a more specific /v1 pattern.
 	mux.Handle("GET /", web.Handler())
-	return s.gate(mux)
+	return s.gate(crossOrigin(mux))
 }
 
 // clipboard receives tmux copy-mode text — piped here by the daemon-written

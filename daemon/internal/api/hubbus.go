@@ -268,10 +268,13 @@ func (b *hubBus) proxyFor(raw string) (*httputil.ReverseProxy, error) {
 	upstream := b.upstream
 	rp.Director = func(out *http.Request) {
 		director(out)
-		// The inbound Host is 127.0.0.1:<port>. The hub reads Host for its
-		// dev-hostname dispatch, and a proxied request must look like it was
-		// addressed to the hub, not to the pane's loopback.
+		// The inbound Host is 127.0.0.1:<port> (or this member's tailnet name).
+		// The hub reads Host for dev-hostname and origin checks, so this
+		// server-to-server hop must carry the hub's Host and drop the caller's
+		// browser origin headers (already checked at the member's edge).
 		out.Host = u.Host
+		out.Header.Del("Origin")
+		out.Header.Del("Sec-Fetch-Site")
 		if upstream == nil {
 			return
 		}

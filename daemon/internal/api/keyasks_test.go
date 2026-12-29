@@ -109,7 +109,8 @@ func TestKeyAsks_WhoMayAnswer(t *testing.T) {
 		"the asking pane's token":                          {func(b *browser) { b.from, b.token = fromHere, k.peersSvc.MintPaneToken("p-main") }, "401 local-key"},
 		"a caller the tailnet does not vouch for":          {func(b *browser) { b.unverified = true }, "403 not-vouched"},
 		"the API token from elsewhere, not vouched":        {func(b *browser) { b.unverified, b.token = true, gateToken }, "403 not-vouched"},
-		"another page open in the person's browser":        {func(b *browser) { b.origin = "https://shop.tail0.ts.net" }, "403 wrong-address"},
+		"another page open in the person's browser":        {func(b *browser) { b.origin = "https://shop.tail0.ts.net" }, "403 cross-origin"},
+		"the lens under its dev name":                      {func(b *browser) { b.host, b.origin = "ccmux.dev.example.com", "https://ccmux.dev.example.com" }, "403 wrong-address"},
 		"no origin at all":                                 {func(b *browser) { b.origin = "" }, "403 wrong-address"},
 	} {
 		b := *pat
@@ -250,12 +251,13 @@ func TestKeyAsks_TheMarkCannotBeTakenOffFromHere(t *testing.T) {
 		}
 		return refusal(rec)
 	}
-	here, locked, elsewhere := *pat, *pat, *pat
+	here, locked, elsewhere, devLens := *pat, *pat, *pat, *pat
 	here.from, here.token = fromHere, gateToken
 	locked.cookie = ""
 	elsewhere.origin = "https://shop.tail0.ts.net"
+	devLens.host, devLens.origin = "ccmux.dev.example.com", "https://ccmux.dev.example.com"
 	for _, body := range []string{`{"ask":false}`, `{"value":"another-value"}`, `{"ask":false,"value":"another-value","note":"x"}`} {
-		for want, b := range map[string]browser{"403 this-machine": here, "401 locked": locked, "403 wrong-address": elsewhere} {
+		for want, b := range map[string]browser{"403 this-machine": here, "401 locked": locked, "403 cross-origin": elsewhere, "403 wrong-address": devLens} {
 			if got := patch(b, id, body); got != want {
 				t.Errorf("%s: %s, want %s", body, got, want)
 			}
