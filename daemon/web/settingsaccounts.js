@@ -263,6 +263,15 @@
     }
   }
 
+  function notifyAccountsChanged(list) {
+    if (typeof document === "undefined" || typeof document.dispatchEvent !== "function") return;
+    const detail = { accounts: (list || []).map((a) => ({ ...a })) };
+    const ev = typeof CustomEvent === "function"
+      ? new CustomEvent("ccmux-accounts-changed", { detail })
+      : { type: "ccmux-accounts-changed", detail };
+    document.dispatchEvent(ev);
+  }
+
   // saveAccounts takes the list to PUT rather than reading the module one,
   // and `accounts` only advances when the daemon accepted it. Mutating first
   // and saving second is what let a REFUSED edit sit in memory until the next
@@ -273,12 +282,6 @@
   // names what the user just tried ("Not removed:", "Not moved:", the sheet's
   // own line) and swallowing it here made all three dead code: queueSave
   // resolved normally, so a refused delete printed nothing at all.
-  function notifyAccountsChanged() {
-    if (typeof document === "undefined" || typeof document.dispatchEvent !== "function") return;
-    const ev = typeof Event === "function" ? new Event("ccmux-accounts-changed") : { type: "ccmux-accounts-changed" };
-    document.dispatchEvent(ev);
-  }
-
   async function saveAccounts(candidate) {
     const cfg = await S.put({ llmAccounts: candidate.map(({ apiKeySet, ...rest }) => rest) });
     // Re-seed from the daemon's echo: it normalizes URLs and reports which
@@ -288,7 +291,7 @@
     renderAccounts();
     renderRoute(accounts, cfg.llmRoute);
     say("Saved.");
-    notifyAccountsChanged();
+    notifyAccountsChanged(accounts);
   }
 
   routeSel.addEventListener("change", async () => {

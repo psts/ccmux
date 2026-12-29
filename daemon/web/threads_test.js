@@ -4704,8 +4704,10 @@ test("draft thread with custom account posts llmAccount with empty advisor and i
   assert.deepEqual(thPost.body, { workspaceId: "ws1", llmAccount: "openrouter", model: "deepseek/deepseek-r1", advisor: "" });
 });
 
-test("ccmux-accounts-changed reloads S.accounts and shows #account-box without a page reload", async () => {
-  let currentAccounts = [{ name: "sub", kind: "claude", manualOnly: false }];
+test("ccmux-accounts-changed updates #account-box live, guards stale model fetches, and handles removal", async () => {
+  const defaultOnly = [{ name: "sub", kind: "claude", manualOnly: false }];
+  let currentAccounts = defaultOnly;
+  let resolveStale = null;
   let modelFetches = 0;
   const p = await boot({
     sessions: [lead],
@@ -4713,25 +4715,42 @@ test("ccmux-accounts-changed reloads S.accounts and shows #account-box without a
     routes: [
       [/^GET \/v1\/sdks$/, () => ({ sdks: threeSDKCatalog })],
       [/^GET \/v1\/settings$/, () => ({ llmAccounts: currentAccounts })],
-      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => { modelFetches++; return { models: ["deepseek/deepseek-r1"] }; }],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => {
+        modelFetches++;
+        if (modelFetches === 1) return new Promise((r) => { resolveStale = r; });
+        return { models: ["fresh/model-2"] };
+      }],
       [new RegExp(`^POST /v1/sessions/${lead.id}/account$`), () => ({ account: "openrouter", model: "" })],
     ],
   });
   assert.equal(p.$("account-box").classList.contains("hidden"), true, "hidden when only default claude account exists");
 
-  // User adds openrouter in Settings > Accounts -> event fires -> #account-box appears live.
-  currentAccounts = customAccounts;
-  p.doc.dispatchEvent({ type: "ccmux-accounts-changed" });
+  // Event carrying detail.accounts shows #account-box immediately without extra GET /v1/settings.
+  p.doc.dispatchEvent({ type: "ccmux-accounts-changed", detail: { accounts: customAccounts } });
   await p.settle();
-  assert.equal(p.$("account-box").classList.contains("hidden"), false, "account picker appears immediately after saving account");
+  assert.equal(p.$("account-box").classList.contains("hidden"), false, "account picker appears immediately");
 
+  // Start a slow model fetch (#1), then fire ccmux-accounts-changed again -> starts fetch (#2) returning fresh/model-2.
   p.$("account").value = "openrouter";
   p.$("account").onchange({ target: { value: "openrouter" } });
   await p.settle();
   assert.equal(modelFetches, 1);
 
-  // Another save in Settings > Accounts clears cached account models so they re-fetch.
+  currentAccounts = customAccounts;
   p.doc.dispatchEvent({ type: "ccmux-accounts-changed" });
   await p.settle();
-  assert.equal(modelFetches, 2, "cached account models cleared and refreshed after account edit");
+  assert.equal(modelFetches, 2);
+  // Now resolve the stale #1 fetch -> must NOT overwrite fresh/model-2.
+  resolveStale({ models: ["stale/model-1"] });
+  await p.settle();
+  const modelVals = p.$("model").querySelectorAll("option").map((o) => o.value);
+  assert.ok(modelVals.includes("fresh/model-2"));
+  assert.ok(!modelVals.includes("stale/model-1"));
+
+  // Removing custom accounts hides #account-box again when session is back on default.
+  p.$("account").value = "";
+  p.$("account").onchange({ target: { value: "" } });
+  p.doc.dispatchEvent({ type: "ccmux-accounts-changed", detail: { accounts: defaultOnly } });
+  await p.settle();
+  assert.equal(p.$("account-box").classList.contains("hidden"), true, "hides again after last custom account removed");
 });

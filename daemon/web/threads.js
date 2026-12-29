@@ -859,10 +859,11 @@
     if (!name) return;
     const cached = S.accountModels.get(name);
     if (cached && (cached.status === "loading" || cached.status === "ok" || Date.now() - cached.at < ACCOUNT_MODELS_RETRY_MS)) return;
-    S.accountModels.set(name, { status: "loading", models: [], at: Date.now() });
+    const pending = { status: "loading", models: [], at: Date.now() };
+    S.accountModels.set(name, pending);
     call("GET", `/v1/llm/accounts/${encodeURIComponent(name)}/models`).then(
-      (r) => { S.accountModels.set(name, { status: "ok", models: (r && r.models) || [], at: Date.now() }); schedule(); },
-      (e) => { S.accountModels.set(name, { status: "err", error: (e && e.message) || "could not load models", models: [], at: Date.now() }); schedule(); },
+      (r) => { if (S.accountModels.get(name) !== pending) return; S.accountModels.set(name, { status: "ok", models: (r && r.models) || [], at: Date.now() }); schedule(); },
+      (e) => { if (S.accountModels.get(name) !== pending) return; S.accountModels.set(name, { status: "err", error: (e && e.message) || "could not load models", models: [], at: Date.now() }); schedule(); },
     );
   }
 
@@ -1845,11 +1846,31 @@
     }
   }
 
-  function loadAccounts() {
-    return call("GET", "/v1/settings").then((r) => {
-      S.accounts = Model.claudeAccounts(r && r.llmAccounts);
+  let accountsSeq = 0;
+
+  async function loadAccounts() {
+    const seq = ++accountsSeq;
+    let r;
+    try {
+      r = await call("GET", "/v1/settings");
+    } catch (e) {
+      console.error("LLM accounts load failed", e);
+      return;
+    }
+    if (seq !== accountsSeq) return;
+    if (r && Array.isArray(r.llmAccounts)) S.accounts = Model.claudeAccounts(r.llmAccounts);
+    drawAll();
+  }
+
+  function onAccountsChanged(ev) {
+    accountsSeq++;
+    S.accountModels.clear();
+    if (ev && ev.detail && Array.isArray(ev.detail.accounts)) {
+      S.accounts = Model.claudeAccounts(ev.detail.accounts);
       drawAll();
-    }).catch(() => {});
+      return;
+    }
+    loadAccounts();
   }
 
   async function boot() {
@@ -1858,7 +1879,7 @@
     wireHead();
     Follow.wire();
     document.addEventListener("keydown", onKey);
-    document.addEventListener("ccmux-accounts-changed", () => { S.accountModels.clear(); loadAccounts(); });
+    document.addEventListener("ccmux-accounts-changed", onAccountsChanged);
     document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); if (document.visibilityState === "hidden") Keys.hidden(); });
     window.addEventListener("popstate", () => {
       const sel = R.parseThread(location.search);

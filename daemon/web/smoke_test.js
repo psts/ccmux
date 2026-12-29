@@ -2278,7 +2278,7 @@ async function settingsAccountsManualCases() {
     "llm-route": { innerHTML: "", value: "", appendChild() {}, addEventListener() {} },
     "llm-route-state": { textContent: "" },
     "llm-state": { textContent: "" },
-    "llm-account-add": { addEventListener() {} },
+    "llm-account-add": { addEventListener(t, fn) { if (t === "click") this.click = fn; } },
     "llm-modal-title": { textContent: "" },
     "llm-modal-state": { textContent: "" },
     "llm-modal-close": { onclick: null },
@@ -2299,7 +2299,8 @@ async function settingsAccountsManualCases() {
     ".lm-status": { textContent: "" },
     ".llm-modal-body": { innerHTML: "" },
   };
-  let savedList = null;
+  let savedList = null, putShouldFail = false;
+  const dispatched = [];
   const modal = {
     dataset: {},
     classList: { add() {}, remove() {} },
@@ -2317,6 +2318,7 @@ async function settingsAccountsManualCases() {
       llmRoute: "",
     }),
     put: async (body) => {
+      if (putShouldFail) throw new Error("refused");
       savedList = body.llmAccounts;
       return { llmAccounts: body.llmAccounts, llmAccountStatus: [], llmRoute: "" };
     },
@@ -2324,6 +2326,7 @@ async function settingsAccountsManualCases() {
   r.ctx.ccmuxSettings = fakeSettings;
   r.ctx.document = new Proxy({}, {
     get: (_t, k) => (k === "getElementById" ? (id) => elems[id] || el()
+      : k === "dispatchEvent" ? (ev) => { dispatched.push(ev); }
       : k === "createElement" ? () => ({ className: "", innerHTML: "", querySelector: () => ({ onclick: null }) })
       : el()),
   });
@@ -2338,6 +2341,25 @@ async function settingsAccountsManualCases() {
   check("manualOnly account row renders a manual pill",
     rows.length === 2 && rows[0].innerHTML.includes("llm-manual-pill") && !rows[1].innerHTML.includes("llm-manual-pill"),
     rows.map((x) => x.innerHTML).join(" || "));
+  elems["llm-account-add"].click();
+  inputs[".lm-name"].value = "z.ai";
+  inputs[".lm-kind"].value = "anthropic";
+  inputs[".lm-url"].value = "https://api.z.ai/api/anthropic";
+  inputs[".lm-key"].value = "sk-test";
+  inputs[".lm-manual"].checked = true;
+  await elems["llm-modal-save"].onclick();
+  check("saveAccounts dispatches ccmux-accounts-changed with saved accounts",
+    dispatched.length === 1 && dispatched[0].type === "ccmux-accounts-changed"
+    && Array.isArray(dispatched[0].detail.accounts) && dispatched[0].detail.accounts.some((a) => a.name === "z.ai"),
+    JSON.stringify(dispatched));
+  putShouldFail = true;
+  elems["llm-account-add"].click();
+  inputs[".lm-name"].value = "bad";
+  inputs[".lm-url"].value = "https://bad.invalid";
+  inputs[".lm-key"].value = "sk-bad";
+  await elems["llm-modal-save"].onclick();
+  check("refused saveAccounts does not dispatch ccmux-accounts-changed", dispatched.length === 1, String(dispatched.length));
+  putShouldFail = false;
   r.ctx.ccmuxLLMEditor.open(
     { name: "openrouter", kind: "openai", baseURL: "https://openrouter.ai/api", apiKeySet: true, manualOnly: true },
     { health: "", CANCELLED: Symbol("c"), say() {}, queueSave: async (fn) => fakeSettings.put({ llmAccounts: fn((await fakeSettings.read()).llmAccounts) }) },
