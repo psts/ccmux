@@ -132,6 +132,9 @@ func (s *sandbox) cleanupPaneSandbox(paneID string, permanent bool) {
 }
 
 func (s *sandbox) ensurePaneDirs(pp paneSandboxPaths) error {
+	if err := s.ensureHiddenDirs(); err != nil {
+		return err
+	}
 	for _, dir := range []string{s.caches, pp.stateDir, pp.runDir, pp.ownDir} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return fmt.Errorf("pane sandbox folder %s: %w", dir, err)

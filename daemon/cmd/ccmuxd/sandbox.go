@@ -398,8 +398,8 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
-		// Schema 2: real-directory .git/worktrees & .git/modules seals + pre-created pane-sandbox denyRead.
-		in.Schema = 2
+		// Schema 3: sealed .git/commondir + pre-created runner/pane hidden dirs.
+		in.Schema = 3
 		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
 		tunnelPorts, err := s.sessionTunnelPorts(sess)
 		if err != nil {
@@ -537,13 +537,13 @@ func (s *sandbox) finishSrtSpec(spec *walls.SrtSpec, own ...string) (*walls.SrtS
 	return spec, nil
 }
 
-func (s *sandbox) ensurePaneSandboxDirs() error {
-	for _, dir := range []string{s.paneStateDir(), s.paneRunDir()} {
+func (s *sandbox) ensureHiddenDirs() error {
+	for _, dir := range []string{s.paneStateDir(), s.paneRunDir(), s.sessions, s.sockets} {
 		if dir == "" {
 			continue
 		}
 		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("pane sandbox folder %s: %w", dir, err)
+			return fmt.Errorf("sandbox hidden folder %s: %w", dir, err)
 		}
 	}
 	return nil
@@ -556,7 +556,7 @@ func (s *sandbox) prepareSrtStart() error {
 	if err := os.MkdirAll(s.caches, 0o700); err != nil {
 		return fmt.Errorf("walled caches folder: %w", err)
 	}
-	return s.ensurePaneSandboxDirs()
+	return s.ensureHiddenDirs()
 }
 
 func (s *sandbox) sshAgentSocketsForSpec(sshSock string) []string {
@@ -1071,7 +1071,7 @@ func (s *sandbox) jobWalls(n jobs.New) (*walls.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensurePaneSandboxDirs(); err != nil {
+	if err := s.ensureHiddenDirs(); err != nil {
 		return nil, err
 	}
 	hide(plan, s.sessions, s.sockets, s.paneStateDir(), s.paneRunDir())

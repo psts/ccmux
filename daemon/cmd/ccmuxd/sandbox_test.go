@@ -48,6 +48,8 @@ func testSandbox(t *testing.T, set *walls.Settings, hostWalls *bool) *sandbox {
 		settings:    func() (walls.Settings, error) { return *set, nil },
 		home:        home,
 		caches:      filepath.Join(tmp, "walled-caches"),
+		sessions:    filepath.Join(tmp, "sessions"),
+		sockets:     filepath.Join(tmp, "sockets"),
 		paneState:   filepath.Join(tmp, "pane-sandbox"),
 		paneRuntime: filepath.Join(tmp, "pane-run"),
 		host:        &walls.Prober{Self: "/bin/ccmuxd", Home: home, Run: run},
@@ -113,7 +115,7 @@ func on() walls.Settings {
 func TestTheDaemonsSecretsAreHiddenFromEveryWalledUnit(t *testing.T) {
 	set, host := on(), true
 	sb := testSandbox(t, &set, &host)
-	sb.sessions, sb.sockets, sb.jobs = "/state/sessions", "/run/ccmuxd/s", "/state/jobs"
+	sb.jobs = "/state/jobs"
 	repo, worktree := gitRepo(t, t.TempDir())
 	job, err := sb.jobWalls(jobs.New{Kind: taskq.MergeKind, Input: taskq.LandInput{Work: []taskq.Work{{RepoPath: repo, Worktree: worktree}}}})
 	if err != nil {
@@ -124,14 +126,12 @@ func TestTheDaemonsSecretsAreHiddenFromEveryWalledUnit(t *testing.T) {
 			t.Errorf("a job can read %s: %v", secret, job.Hidden)
 		}
 	}
-	for _, theirs := range []string{"/state/sessions", "/run/ccmuxd/s", sb.paneStateDir(), sb.paneRunDir()} {
+	for _, theirs := range []string{sb.sessions, sb.sockets, sb.paneStateDir(), sb.paneRunDir()} {
 		if !slices.Contains(job.Hidden, theirs) {
 			t.Errorf("a job sees %s: a session's spec carries its bus token, and its socket takes a prompt: %v", theirs, job.Hidden)
 		}
-	}
-	for _, paneDir := range []string{sb.paneStateDir(), sb.paneRunDir()} {
-		if fi, err := os.Stat(paneDir); err != nil || !fi.IsDir() {
-			t.Errorf("jobWalls must pre-create %s so InaccessiblePaths mounts it: fi=%v err=%v", paneDir, fi, err)
+		if fi, err := os.Stat(theirs); err != nil || !fi.IsDir() {
+			t.Errorf("jobWalls must pre-create %s so InaccessiblePaths mounts it: fi=%v err=%v", theirs, fi, err)
 		}
 	}
 	if slices.Contains(job.Hidden, "/state/jobs") {
@@ -1129,6 +1129,11 @@ func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T)
 	}
 	if !slices.Contains(specCodex.CheckHiddenPaths, hostCodex) {
 		t.Errorf("codex pane CheckHiddenPaths missing ~/.codex: %v", specCodex.CheckHiddenPaths)
+	}
+	for _, hiddenDir := range []string{sb.sessions, sb.sockets} {
+		if fi, err := os.Stat(hiddenDir); err != nil || !fi.IsDir() {
+			t.Errorf("paneSrtCommand must pre-create %s so denyRead mounts it: fi=%v err=%v", hiddenDir, fi, err)
+		}
 	}
 	// Symlinked ownDir/codex on a Codex pane must fail closed instead of launching.
 	pCodexBad := &model.Pane{ID: "pane-codex-bad", WorkspaceID: ws.ID, CWD: repo, Harness: "codex"}

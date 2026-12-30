@@ -425,8 +425,13 @@ func TestSrtRepoStandardDenyWriteLinkedWorktreeKeepsOwnGitDirWritable(t *testing
 	ownWTDir := filepath.Join(dotGit, "worktrees", "wt-own")
 	sibWTDir := filepath.Join(dotGit, "worktrees", "wt-sibling")
 	wtPath := filepath.Join(base, "wt-own")
-	for _, d := range []string{dotGit, ownWTDir, sibWTDir, wtPath} {
+	for _, d := range []string{dotGit, filepath.Join(dotGit, "objects"), ownWTDir, sibWTDir, wtPath} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, head := range []string{filepath.Join(dotGit, "HEAD"), filepath.Join(ownWTDir, "HEAD")} {
+		if err := os.WriteFile(head, []byte("ref: refs/heads/main\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -445,8 +450,8 @@ func TestSrtRepoStandardDenyWriteLinkedWorktreeKeepsOwnGitDirWritable(t *testing
 	if err != nil {
 		t.Fatalf("main SrtRepoStandardDenyWrite: %v", err)
 	}
-	if !slices.Contains(mainDeny, filepath.Join(dotGit, "worktrees")) {
-		t.Fatalf("main repo denyWrite missing .git/worktrees: %v", mainDeny)
+	if !slices.Contains(mainDeny, filepath.Join(dotGit, "worktrees")) || !slices.Contains(mainDeny, filepath.Join(dotGit, "commondir")) {
+		t.Fatalf("main repo denyWrite missing .git/worktrees or .git/commondir: %v", mainDeny)
 	}
 
 	// Linked worktree narrows allowWrite to git.Dir + objects/refs/logs (never

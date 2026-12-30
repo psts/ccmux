@@ -266,17 +266,21 @@ shows what this host allows with the command that fixes what it lacks.
     `srt`-ready or settings/policy are unreadable, and removes the spec,
     control socket, and violations files (`CleanupPaneSandbox`) when the pane
     closes or goes cold (also removing `ownDir` on permanent workspace/pane
-    deletions and failed initial starts). Walled runner sessions (`srtDenyRead`)
-    and jobs (`jobWalls`) hide `<state>/pane-sandbox` and `<runtime>/p` so they
-    cannot read pane harness credentials or reach pane `srt-ctl.sock` control
-    sockets. Role agents and plain shell panes stay unwrapped.
-  - **Git metadata folders under Standard mode (`walls.SrtRepoStandardDenyWrite`,
-    `taskq/git.go`):** Standard mode pre-creates `.git/hooks`, `.git/modules`,
-    and (on main repos) `.git/worktrees` as real directories before sealing them
-    in `denyWrite`, replacing any 0-byte `bwrap` placeholder file left by an
-    earlier run so `git worktree add` never hits `Not a directory`. `ExecGit.AddWorktree`
-    also clears any 0-byte regular placeholder file at `.git/worktrees` before
-    pruning or adding a worktree.
+    deletions and failed initial starts). Walled runner sessions (`srtDenyRead`),
+    panes (`paneDenyRead`), and jobs (`jobWalls`) pre-create (`0700`) and hide
+    `<state>/pane-sandbox`, `<runtime>/p`, `<state>/sessions`, and `<runtime>/s`
+    before starting so `denyRead` and `InaccessiblePaths` always have mount
+    targets across reboots. Role agents and plain shell panes stay unwrapped.
+  - **Git metadata folders under Standard mode (`walls.GitOf`,
+    `walls.SrtRepoStandardDenyWrite`, `taskq/git.go`):** `GitOf` rejects
+    symlinked `.git`, validates `gitdir:`/`commondir` targets are real git
+    directories (`HEAD`/`objects`), and rejects redirecting `.git/commondir` on
+    main repos. Standard mode and `Plan.RepoWalls` pre-create `.git/hooks`,
+    `.git/modules`, and (on main repos) `.git/worktrees` via `os.OpenRoot` +
+    `Mkdir` plus `.git/commondir` (`"."`), and seal `<repo>/.git` whenever it is
+    a `gitdir:` file (including submodules and `--separate-git-dir` repos).
+    `ExecGit.AddWorktree` also unlinks any 0-byte regular placeholder file at
+    `<repo>/.git/worktrees` when `<repo>/.git` is a real directory.
   - **OpenCode ACP co-workers under `srt` (tasks #384–#385):** OpenCode
     runner sessions (`sdk == "opencode"`) use the same `walls.SrtOpenCodeWrite`
     and `SrtOpenCodeEnv` redirection (`XDG_DATA_HOME`, `XDG_STATE_HOME`, and

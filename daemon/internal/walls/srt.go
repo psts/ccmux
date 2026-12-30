@@ -514,14 +514,34 @@ func unlinkEmptyPlaceholder(path string) error {
 	return err
 }
 
+func mkdirInRoot(root *os.Root, name string) error {
+	err := root.Mkdir(name, 0o755)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, os.ErrExist) {
+		if cur, lerr := root.Lstat(name); lerr == nil && cur.IsDir() {
+			return nil
+		}
+	}
+	return err
+}
+
 // ensureGitSealedDir makes sure dir exists as a real directory before srt
 // puts it in denyWrite. Without a directory on disk, bwrap creates a 0-byte
 // regular file as its mount point for --ro-bind /dev/null <dir>, which then
 // breaks git commands (like `git worktree add`) that expect a directory there.
-// A 0-byte regular file left behind by an earlier sandbox run is unlinked and
-// replaced with a directory; non-empty files or symlinks are never touched.
+// Uses os.OpenRoot + Mkdir (never MkdirAll) so a raced symlink is never
+// followed; a 0-byte regular file left by an earlier sandbox run is unlinked
+// and replaced with a directory, while non-empty files or symlinks fail closed.
 func ensureGitSealedDir(dir string) error {
-	fi, err := os.Lstat(dir)
+	parent, name := filepath.Dir(dir), filepath.Base(dir)
+	root, err := os.OpenRoot(parent)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	fi, err := root.Lstat(name)
 	if err == nil {
 		if fi.IsDir() {
 			return nil
@@ -535,15 +555,15 @@ func ensureGitSealedDir(dir string) error {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.MkdirAll(dir, 0o755)
+	return mkdirInRoot(root, name)
 }
 
 // SrtRepoStandardDenyWrite returns the paths sealed read-only inside a
 // Standard-mode repo: .git/hooks, .git/config, .git/config.worktree,
-// .git/modules, plus .git/worktrees on main repos (or the linked worktree's
-// own pointer/config files on linked worktrees, where git.Common/worktrees is
-// already outside allowWrite). Ensures .git/hooks, .git/modules, and (on main
-// repos) .git/worktrees exist as real directories before sealing so bwrap
+// .git/modules, plus .git/worktrees and .git/commondir on main repos (and
+// <repo>/.git whenever it is a gitdir pointer file rather than a directory).
+// Ensures .git/hooks, .git/modules, and (on main repos) .git/worktrees exist
+// as real directories and .git/commondir exists as "." before sealing so bwrap
 // never creates 0-byte file mount points over them.
 func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 	git, hasGit, err := repoGitIfPresent(repo)
@@ -555,6 +575,7 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 			filepath.Join(repo, ".git", "hooks"),
 			filepath.Join(repo, ".git", "config"),
 			filepath.Join(repo, ".git", "config.worktree"),
+			filepath.Join(repo, ".git", "commondir"),
 			filepath.Join(repo, ".git", "modules"),
 			filepath.Join(repo, ".git", "worktrees"),
 		}), nil
@@ -578,7 +599,14 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 		if err := ensureGitSealedDir(worktrees); err != nil {
 			return nil, fmt.Errorf("%s has no worktrees folder to seal, and none could be made: %w", repo, err)
 		}
-		deny = append(deny, worktrees)
+		commondir, err := ensureGitMainCommonDir(git.Common)
+		if err != nil {
+			return nil, fmt.Errorf("%s has no commondir file to seal, and none could be made: %w", repo, err)
+		}
+		deny = append(deny, worktrees, commondir)
+		if filepath.Clean(git.Dir) != filepath.Clean(filepath.Join(repo, ".git")) {
+			deny = append(deny, filepath.Join(repo, ".git"))
+		}
 	} else {
 		deny = append(deny,
 			filepath.Join(repo, ".git"),
@@ -591,7 +619,7 @@ func SrtRepoStandardDenyWrite(repo string) ([]string, error) {
 }
 
 func repoGitIfPresent(repo string) (Git, bool, error) {
-	if _, err := os.Stat(filepath.Join(repo, ".git")); err != nil {
+	if _, err := os.Lstat(filepath.Join(repo, ".git")); err != nil {
 		if os.IsNotExist(err) {
 			return Git{}, false, nil
 		}

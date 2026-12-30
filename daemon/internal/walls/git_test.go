@@ -106,11 +106,94 @@ func TestAJobsRepoIsOpenWithItsHooksAndConfigSealed(t *testing.T) {
 	if !slices.Contains(p.Write, repo) || !slices.Contains(p.Write, dot) {
 		t.Errorf("the repo and its .git (a mount of its own) are opened: %v", p.Write)
 	}
-	if !slices.Contains(p.Sealed, filepath.Join(dot, "hooks")) || !slices.Contains(p.Sealed, filepath.Join(dot, "config")) {
+	if !slices.Contains(p.Sealed, filepath.Join(dot, "hooks")) || !slices.Contains(p.Sealed, filepath.Join(dot, "config")) || !slices.Contains(p.Sealed, filepath.Join(dot, "commondir")) {
 		t.Errorf("sealed: %v", p.Sealed)
 	}
 	if _, err := os.Stat(filepath.Join(dot, "hooks")); err != nil {
 		t.Errorf("a missing hooks folder is made, so it can be sealed and not made by the job: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dot, "commondir")); err != nil || strings.TrimSpace(string(got)) != "." {
+		t.Errorf("commondir = %q %v, want '.'", got, err)
+	}
+}
+
+func TestGitOfRejectsSymlinksRedirectsAndArbitraryTargets(t *testing.T) {
+	realRepo, _ := repoWithWorktree(t)
+
+	// 1. Symlinked .git (valid or dangling) is rejected.
+	symRepo := filepath.Join(t.TempDir(), "sym-repo")
+	if err := os.MkdirAll(symRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(realRepo, ".git"), filepath.Join(symRepo, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GitOf(symRepo); err == nil {
+		t.Fatal("symlinked .git must be rejected")
+	}
+
+	// 2. Main repo with redirecting .git/commondir is rejected.
+	redirRepo := filepath.Join(t.TempDir(), "redir-repo")
+	if err := os.MkdirAll(filepath.Join(redirRepo, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(redirRepo, ".git", "commondir"), []byte("../evil\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GitOf(redirRepo); err == nil {
+		t.Fatal("redirecting .git/commondir on main repo must be rejected")
+	}
+
+	// 3. gitdir: pointing to an arbitrary non-git host directory is rejected.
+	fakeTarget := filepath.Join(t.TempDir(), "not-a-git-dir")
+	if err := os.MkdirAll(fakeTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	craftRepo := filepath.Join(t.TempDir(), "crafted")
+	if err := os.MkdirAll(craftRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(craftRepo, ".git"), []byte("gitdir: "+fakeTarget+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GitOf(craftRepo); err == nil {
+		t.Fatal("gitdir pointing to arbitrary non-git dir must be rejected")
+	}
+
+	// 4. Separate-git-dir (standalone git dir with HEAD + objects) succeeds and seals <repo>/.git.
+	sepGit := filepath.Join(t.TempDir(), "sep-git")
+	if err := os.MkdirAll(filepath.Join(sepGit, "objects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sepGit, "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	sepRepo := filepath.Join(t.TempDir(), "sep-repo")
+	if err := os.MkdirAll(sepRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sepRepo, ".git"), []byte("gitdir: "+sepGit+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	g, err := GitOf(sepRepo)
+	if err != nil || g.Dir != sepGit || g.Common != sepGit {
+		t.Fatalf("separate-git-dir GitOf = %+v %v", g, err)
+	}
+	deny, err := SrtRepoStandardDenyWrite(sepRepo)
+	if err != nil {
+		t.Fatalf("separate-git-dir SrtRepoStandardDenyWrite: %v", err)
+	}
+	for _, want := range []string{filepath.Join(sepRepo, ".git"), filepath.Join(sepGit, "commondir"), filepath.Join(sepGit, "worktrees")} {
+		if !slices.Contains(deny, want) {
+			t.Errorf("separate-git-dir denyWrite missing %s: %v", want, deny)
+		}
+	}
+	var p Plan
+	if err := p.RepoWalls(sepRepo); err != nil {
+		t.Fatalf("separate-git-dir RepoWalls: %v", err)
+	}
+	if !slices.Contains(p.Sealed, filepath.Join(sepRepo, ".git")) || !slices.Contains(p.Sealed, filepath.Join(sepGit, "commondir")) {
+		t.Errorf("separate-git-dir RepoWalls sealed missing .git or commondir: %v", p.Sealed)
 	}
 }
 

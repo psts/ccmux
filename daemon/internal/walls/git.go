@@ -1,6 +1,7 @@
 package walls
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,31 +14,144 @@ import (
 // worktree of the repo shares.
 type Git struct{ Dir, Common string }
 
+// validateMainCommonDir ensures a real git common directory does not carry a
+// symlinked, non-regular, or redirecting commondir file.
+func validateMainCommonDir(dot string) error {
+	cd := filepath.Join(dot, "commondir")
+	fi, err := os.Lstat(cd)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", cd)
+	}
+	target, err := pointer(cd, "", dot)
+	if err != nil {
+		return err
+	}
+	if filepath.Clean(target) != filepath.Clean(dot) {
+		return fmt.Errorf("%s redirects git common dir to %s", cd, target)
+	}
+	return nil
+}
+
+// validateGitDir verifies that a gitdir:/commondir target is a real directory
+// (never a symlink) containing a regular HEAD file (and objects/ when common).
+func validateGitDir(dir string, requireObjects bool) error {
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return fmt.Errorf("git folder %s: %w", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("git folder %s is not a real directory", dir)
+	}
+	hfi, err := os.Lstat(filepath.Join(dir, "HEAD"))
+	if err != nil || !hfi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a valid git folder (missing regular HEAD)", dir)
+	}
+	if requireObjects {
+		ofi, err := os.Lstat(filepath.Join(dir, "objects"))
+		if err != nil || !ofi.IsDir() {
+			return fmt.Errorf("%s is not a valid git common folder (missing objects dir)", dir)
+		}
+	}
+	return nil
+}
+
+func gitOfPointer(folder, dot string) (Git, error) {
+	dir, err := pointer(dot, "gitdir: ", folder)
+	if err != nil {
+		return Git{}, err
+	}
+	if err := validateGitDir(dir, false); err != nil {
+		return Git{}, err
+	}
+	cdPath := filepath.Join(dir, "commondir")
+	cfi, err := os.Lstat(cdPath)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := validateGitDir(dir, true); err != nil {
+			return Git{}, err
+		}
+		return Git{Dir: dir, Common: dir}, nil
+	}
+	if err != nil {
+		return Git{}, err
+	}
+	if !cfi.Mode().IsRegular() {
+		return Git{}, fmt.Errorf("%s is not a regular file", cdPath)
+	}
+	common, err := pointer(cdPath, "", dir)
+	if err != nil {
+		return Git{}, err
+	}
+	if err := validateGitDir(common, true); err != nil {
+		return Git{}, err
+	}
+	if err := validateMainCommonDir(common); err != nil {
+		return Git{}, err
+	}
+	return Git{Dir: dir, Common: common}, nil
+}
+
+// ensureGitMainCommonDir ensures <gitCommon>/commondir exists as a regular
+// file pointing to "." so sealing it read-only prevents a walled session from
+// redirecting host git commands via a crafted commondir file while keeping
+// every git command working cleanly (an empty 0-byte commondir breaks git).
+func ensureGitMainCommonDir(gitCommon string) (string, error) {
+	root, err := os.OpenRoot(gitCommon)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if _, err := root.Lstat("commondir"); errors.Is(err, os.ErrNotExist) {
+		f, cerr := root.OpenFile("commondir", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if cerr == nil {
+			_, werr := f.WriteString(".\n")
+			clerr := f.Close()
+			if werr != nil {
+				return "", werr
+			}
+			if clerr != nil {
+				return "", clerr
+			}
+		} else if !errors.Is(cerr, os.ErrExist) {
+			return "", cerr
+		}
+	} else if err != nil {
+		return "", err
+	}
+	if err := validateMainCommonDir(gitCommon); err != nil {
+		return "", err
+	}
+	return filepath.Join(gitCommon, "commondir"), nil
+}
+
 // GitOf reads where folder's git data lives from the files git itself
 // follows (the .git file of a worktree and its commondir), without running
 // git: the answer names what gets walled, so it must not depend on a
 // config the walled work could have changed.
 func GitOf(folder string) (Git, error) {
 	dot := filepath.Join(folder, ".git")
-	fi, err := os.Stat(dot)
+	fi, err := os.Lstat(dot)
 	if err != nil {
 		return Git{}, fmt.Errorf("%s is not a git folder: %w", folder, err)
 	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return Git{}, fmt.Errorf("%s is a symlink, which walls refuse to follow", dot)
+	}
 	if fi.IsDir() {
+		if err := validateMainCommonDir(dot); err != nil {
+			return Git{}, err
+		}
 		return Git{Dir: dot, Common: dot}, nil
 	}
-	dir, err := pointer(dot, "gitdir: ", folder)
-	if err != nil {
-		return Git{}, err
+	if !fi.Mode().IsRegular() {
+		return Git{}, fmt.Errorf("%s is neither a directory nor a regular file", dot)
 	}
-	common, err := pointer(filepath.Join(dir, "commondir"), "", dir)
-	if os.IsNotExist(err) {
-		return Git{Dir: dir, Common: dir}, nil
-	}
-	if err != nil {
-		return Git{}, err
-	}
-	return Git{Dir: dir, Common: common}, nil
+	return gitOfPointer(folder, dot)
 }
 
 // pointer reads a one-line file that names a folder, after prefix, and
@@ -96,12 +210,19 @@ func (p *Plan) RepoWalls(repo string) error {
 		return err
 	}
 	hooks := filepath.Join(git.Common, "hooks")
-	if err := os.MkdirAll(hooks, 0o755); err != nil {
+	if err := ensureGitSealedDir(hooks); err != nil {
 		return fmt.Errorf("%s has no hooks folder to seal, and none could be made: %w", repo, err)
 	}
+	commondir, err := ensureGitMainCommonDir(git.Common)
+	if err != nil {
+		return fmt.Errorf("%s has no commondir file to seal, and none could be made: %w", repo, err)
+	}
 	p.Write = append(p.Write, repo, git.Common)
-	p.Sealed = append(p.Sealed, hooks)
+	p.Sealed = append(p.Sealed, hooks, commondir)
 	p.Sealed = append(p.Sealed, existing(filepath.Join(git.Common, "config"))...)
+	if filepath.Clean(git.Dir) != filepath.Clean(filepath.Join(repo, ".git")) {
+		p.Sealed = append(p.Sealed, filepath.Join(repo, ".git"))
+	}
 	return nil
 }
 
