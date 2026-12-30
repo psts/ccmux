@@ -35,6 +35,18 @@ it, so restarting ccmuxd no longer cuts a reply a session is streaming.
   `CLAUDE_CODE_OAUTH_TOKEN` unset, and `llmproxy`'s handler (`guardPlaceholder`)
   drops keyless accounts or refuses with 502 if a live pane's route later
   switches to pass-through so the placeholder never leaves the host.
+- **Artifacts need the person's real login** (`cmd/ccmuxd/claudelogin.go`,
+  2026-12-30). Claude Code asks `api.anthropic.com` for the Artifact policy and
+  the artifacts themselves past the proxy, and the placeholder is refused
+  there; from v0.1.205 until this fix no proxied session had Artifacts. So a
+  person's open session on an Anthropic account starts on the host's login
+  while that works or can be renewed, and on the placeholder otherwise. A
+  walled Standard session keeps the placeholder and gets the login added
+  outside its walls (`docs/sandbox.md`). Builders, helpers, role agents and
+  sessions pinned to another provider keep the placeholder and have no
+  Artifacts. The price: an open session stops, as before v0.1.205, if the
+  host's login runs out for good while it works; restarting it puts it on the
+  placeholder.
 - Its log is its own: `journalctl --user -u ccmux-llm-proxy` (the `llm: pane …`
   lines and the `meridian[<account>]` ones used to be in ccmuxd's). `GET
   /v1/health` on the daemon carries `llmProxy` (mode, url, serving, what the

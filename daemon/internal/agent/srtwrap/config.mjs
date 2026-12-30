@@ -125,6 +125,7 @@ export function validateSpec(raw) {
     deniedDomains: assertStringList(raw.deniedDomains, "deniedDomains"),
     allowPublicInternet: raw.allowPublicInternet ?? true,
     githubPush: raw.githubPush === true,
+    claudeLoginFile: assertOptionalAbsPath(raw.claudeLoginFile, "claudeLoginFile"),
     allowSSHAgent: raw.allowSSHAgent === true,
     allowUnixSockets: assertStringList(raw.allowUnixSockets, "allowUnixSockets", { absolute: true }),
     allowAllUnixSockets: raw.allowAllUnixSockets === true,
@@ -225,7 +226,7 @@ function buildNetworkConfig(spec, opts = {}) {
   };
   if (spec.allowUnixSockets.length > 0) network.allowUnixSockets = [...spec.allowUnixSockets];
   if (spec.allowAllUnixSockets) network.allowAllUnixSockets = true;
-  if (maskGitHub) {
+  if (maskGitHub || spec.claudeLoginFile) {
     // Exclude loopback from TLS termination so socat bridges (plain HTTP and
     // server-speaks-first protocols like Postgres/Redis) pass straight through.
     network.tlsTerminate = { excludeDomains: ["127.0.0.1", "localhost"] };

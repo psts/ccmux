@@ -245,3 +245,16 @@ test("buildRuntimeConfig configures masked GITHUB_TOKEN + tlsTerminate only when
     { name: "GH_TOKEN", mode: "deny" },
   ]);
 });
+
+test("a Claude login file turns TLS termination and the filter on without GitHub, and is checked", () => {
+  const filterRequest = async () => ({ action: "allow" });
+  const spec = validateSpec({ claudeLoginFile: "/home/u/.claude/.credentials.json" });
+  const cfg = buildRuntimeConfig(spec, { filterRequest });
+  assert.deepEqual(cfg.network.tlsTerminate, { excludeDomains: ["127.0.0.1", "localhost"] });
+  assert.equal(cfg.network.filterRequest, filterRequest);
+  assert.ok(!JSON.stringify(cfg).includes(".credentials.json"), "the path stays with the wrapper");
+  const none = buildRuntimeConfig(validateSpec({}), { filterRequest });
+  assert.equal(none.network.tlsTerminate, undefined);
+  assert.equal(none.network.filterRequest, undefined);
+  assert.throws(() => validateSpec({ claudeLoginFile: "relative" }), /absolute path/);
+});

@@ -370,10 +370,10 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	return sp, nil
 }
 
-// isThirdPartyAccount reports whether a pinned LLM account points at a
+// IsThirdPartyAccount reports whether a pinned LLM account points at a
 // non-Anthropic-first-party upstream (openai-kind gateways like OpenRouter or
 // manual-only non-claude upstreams like Z.ai / DeepSeek).
-func (c Config) isThirdPartyAccount(name string) (bool, error) {
+func (c Config) IsThirdPartyAccount(name string) (bool, error) {
 	if name == "" || c.AccountInfo == nil {
 		return false, nil
 	}
@@ -392,7 +392,7 @@ func (c Config) isThirdPartyAccount(name string) (bool, error) {
 // disabled, and when an explicit model is set, every default/subagent model
 // slot is pinned to it so background calls never hit hardcoded claude-haiku-*.
 func (c Config) claudeCompatEnv(sess store.RunnerSession, env []string) ([]string, error) {
-	thirdParty, err := c.isThirdPartyAccount(sess.LLMAccount)
+	thirdParty, err := c.IsThirdPartyAccount(sess.LLMAccount)
 	if err != nil || !thirdParty {
 		return env, err
 	}

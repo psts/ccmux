@@ -24,12 +24,15 @@ type LoopbackPortMap struct {
 // SrtSpec is the JSON sandbox specification consumed by the bundled srtwrap
 // Node wrapper (daemon/internal/agent/srtwrap/config.mjs).
 type SrtSpec struct {
-	AllowWrite                []string            `json:"allowWrite,omitempty"`
-	DenyRead                  []string            `json:"denyRead,omitempty"`
-	DenyWrite                 []string            `json:"denyWrite,omitempty"`
-	AllowRead                 []string            `json:"allowRead,omitempty"`
-	AllowPublicInternet       bool                `json:"allowPublicInternet"`
-	GitHubPush                bool                `json:"githubPush,omitempty"`
+	AllowWrite          []string `json:"allowWrite,omitempty"`
+	DenyRead            []string `json:"denyRead,omitempty"`
+	DenyWrite           []string `json:"denyWrite,omitempty"`
+	AllowRead           []string `json:"allowRead,omitempty"`
+	AllowPublicInternet bool     `json:"allowPublicInternet"`
+	GitHubPush          bool     `json:"githubPush,omitempty"`
+	// ClaudeLoginFile is the person's Claude login, which srtwrap reads on
+	// the host and puts on the Artifact addresses only (srtwrap/claude.mjs).
+	ClaudeLoginFile           string              `json:"claudeLoginFile,omitempty"`
 	AllowSSHAgent             bool                `json:"allowSSHAgent,omitempty"`
 	SSHAgentSockets           []string            `json:"sshAgentSockets,omitempty"`
 	AllowedLoopbackPorts      []int               `json:"allowedLoopbackPorts,omitempty"`
@@ -143,6 +146,7 @@ func (s SrtSpec) Validate() error {
 		"violationLog":     s.ViolationLog,
 		"checkWriteDir":    s.CheckWriteDir,
 		"checkReadOnlyDir": s.CheckReadOnlyDir,
+		"claudeLoginFile":  s.ClaudeLoginFile,
 	}); err != nil {
 		return err
 	}

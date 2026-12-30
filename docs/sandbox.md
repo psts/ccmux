@@ -166,6 +166,18 @@ shows what this host allows with the command that fixes what it lacks.
     resolve links for a folder in a repo or one a person named: a session
     could swap a link there and widen its next start. Such a folder must be
     given by its real path.
+  - **The person's Claude login on the Artifact addresses
+    (`srtwrap/claude.mjs`, `SrtSpec.ClaudeLoginFile`):** a Standard session's
+    Claude holds only the LLM proxy's placeholder login and cannot read
+    `~/.claude/.credentials.json`. `srtwrap`, on the host side, swaps the
+    placeholder for the login on `https://api.anthropic.com`'s
+    `/api/claude_code/policy_limits`, `/api/claude_code/settings` and
+    `/api/frame/*`, and nowhere else. It reads the file at each request, since
+    open sessions renew the login every few hours; with an expired one the
+    request goes out as it was and Artifacts say why they are off. Every
+    program in the sandbox can use those addresses as the person, so it can
+    read and change their artifacts: do not add an address without weighing
+    that. Strict sessions, builders and helpers get none of it.
   - **Placeholders in the worktree:** where a protected name (`.bashrc`,
     `.mcp.json`, `.vscode` and others) does not exist at the top of the
     worktree, `srt` leaves an empty read-only file there until the session

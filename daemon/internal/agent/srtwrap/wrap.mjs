@@ -4,6 +4,7 @@ import { constants as osConstants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { SandboxManager } from "@anthropic-ai/sandbox-runtime";
 import { buildDevMuxCommand, buildSandboxPrelude, buildSelfCheckCommand } from "./bridge.mjs";
+import { chainFilters, createClaudeLoginFilter, readClaudeLogin } from "./claude.mjs";
 import { buildRuntimeConfig, createAskCallback, loadSpec } from "./config.mjs";
 import { startControlServer } from "./control.mjs";
 import {
@@ -93,25 +94,33 @@ function buildTargetPrelude(spec, targetArgv, gitAskPass = null) {
   });
 }
 
+// prepareLogins readies what the wrapper adds to requests on their way out:
+// the GitHub token behind its mask, and the person's Claude login on the
+// Artifact addresses. Both stay in this process, outside the sandbox.
+function prepareLogins(spec) {
+  const githubToken = spec.githubPush ? resolveHostGitHubToken() : null;
+  const claude = spec.claudeLoginFile
+    ? createClaudeLoginFilter({ readLogin: () => readClaudeLogin(spec.claudeLoginFile) })
+    : null;
+  if (!githubToken) return { githubToken, gitAskPass: null, filterRequest: chainFilters([claude]) };
+  process.env.GITHUB_TOKEN = githubToken;
+  const github = createGitHubBasicAuthFilter({
+    lookupReal: (s) => SandboxManager.getSentinelRegistry().lookupReal(s),
+    expectedReal: githubToken,
+  });
+  const gitAskPass = fileURLToPath(new URL("./git-askpass.sh", import.meta.url));
+  try {
+    chmodSync(gitAskPass, 0o755);
+  } catch {
+    // best effort if read-only; EnsureSrtWrap ships it 0755
+  }
+  return { githubToken, gitAskPass, filterRequest: chainFilters([claude, github]) };
+}
+
 async function main() {
   const { specPath, targetArgv } = parseCliArgs(process.argv.slice(2));
   const spec = loadSpec(specPath);
-  const githubToken = spec.githubPush ? resolveHostGitHubToken() : null;
-  let gitAskPass = null;
-  let filterRequest;
-  if (githubToken) {
-    process.env.GITHUB_TOKEN = githubToken;
-    filterRequest = createGitHubBasicAuthFilter({
-      lookupReal: (s) => SandboxManager.getSentinelRegistry().lookupReal(s),
-      expectedReal: githubToken,
-    });
-    gitAskPass = fileURLToPath(new URL("./git-askpass.sh", import.meta.url));
-    try {
-      chmodSync(gitAskPass, 0o755);
-    } catch {
-      // best effort if read-only; EnsureSrtWrap ships it 0755
-    }
-  }
+  const { githubToken, gitAskPass, filterRequest } = prepareLogins(spec);
   const runtimeConfig = buildRuntimeConfig(spec, {
     githubTokenAvailable: Boolean(githubToken),
     filterRequest,

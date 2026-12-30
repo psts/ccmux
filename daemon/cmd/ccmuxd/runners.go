@@ -132,6 +132,11 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	cfg.SandboxMeta = sb.sessionSandboxMeta
 	cfg.SrtCode = agent.SrtWrapCodeHash()
 	cfg.SrtEnv = sb.sessionSrtEnv
+	cfg.SessionEnv = ownLogin{
+		open:       sb.runsOpen,
+		usable:     func() (bool, error) { return claudeLoginUsable(claudeLoginFile(sb.home), time.Now()) },
+		thirdParty: cfg.IsThirdPartyAccount,
+	}.wrap(cfg.SessionEnv)
 	// A thread member starts with its thread's brief, and a task's builder
 	// with its part's. The threads service needs the supervisor, which needs
 	// this config: so the config asks it late, once both are there.

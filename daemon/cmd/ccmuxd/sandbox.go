@@ -395,8 +395,10 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 		SiblingPorts    []siblingSig     `json:"siblingPorts,omitempty"`
 		TunnelPorts     []int            `json:"tunnelPorts,omitempty"`
 		SSHAgentSockets []string         `json:"sshAgentSockets,omitempty"`
+		ClaudeLogin     string           `json:"claudeLogin,omitempty"`
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
+	in.ClaudeLogin = s.srtClaudeLogin(sess, res)
 	if res.globalOn && res.mode != walls.RepoModeOff {
 		// Schema 3: sealed .git/commondir + pre-created runner/pane hidden dirs.
 		in.Schema = 3
@@ -523,6 +525,7 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		CheckWriteDir:       checkWriteDir,
 		CheckReadOnlyDir:    s.home,
 		CheckHiddenPaths:    s.srtHiddenChecks(ctlSock, sshOptIn),
+		ClaudeLoginFile:     s.srtClaudeLogin(sess, res),
 	}
 	return s.finishSrtSpec(spec)
 }
