@@ -328,6 +328,51 @@ func TestAPortHeldByAnotherRepoIsRefused(t *testing.T) {
 	}
 }
 
+func TestAnAppThatGivesNothingIsInTheLogOnceAMinute(t *testing.T) {
+	r := newRig(t)
+	r.host.change(func(f *fakeHost) { f.names["ws/broken"] = model.Hostname{Name: "broken", Port: 3000} })
+	fail := true
+	r.app("ws", 3000, func(w http.ResponseWriter, q *http.Request) {
+		if !fail {
+			http.Error(w, "the app's own error", 500)
+			return
+		}
+		c, _, _ := w.(http.Hijacker).Hijack()
+		c.Close()
+	})
+	v, err := r.Start("ws", "broken", "pat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.until("live", func() bool { return r.state(v.ID) == Live })
+	sh := r.row(v.ID)
+	said := func() int {
+		return strings.Count(r.logs.String(), "broken: the app behind the public link did not answer: EOF")
+	}
+	visit := func(status int) {
+		t.Helper()
+		if res, body := r.visit(sh, "/private?q=mine", withCookie(sh, "")); res.StatusCode != status {
+			t.Fatal(res.StatusCode, body)
+		}
+	}
+	fail = false
+	visit(500)
+	if said() != 0 {
+		t.Fatal("an app's own error is not a missing answer")
+	}
+	fail = true
+	visit(502)
+	visit(502)
+	if said() != 1 {
+		t.Fatalf("logged %d times", said())
+	}
+	r.forward(time.Minute)
+	visit(502)
+	if said() != 2 || strings.Contains(r.logs.String(), "q=mine") || strings.Contains(r.logs.String(), string(sh.Secret)) {
+		t.Fatal(said(), r.logs)
+	}
+}
+
 func TestStartRefuses(t *testing.T) {
 	r := newRig(t)
 	if _, err := r.Start("ws", "nope", "pat"); !errors.Is(err, ErrNoHostname) {

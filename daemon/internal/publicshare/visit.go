@@ -3,10 +3,12 @@ package publicshare
 import (
 	"context"
 	"crypto/subtle"
+	"log"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"ccmux.dev/ccmuxd/internal/devhost"
@@ -31,6 +33,7 @@ type visitor struct {
 	host   Host
 	now    func() time.Time
 	proxy  *httputil.ReverseProxy
+	failed atomic.Int64 // when the app last gave no answer and the log said so
 }
 
 // trip is where one request goes, settled once before it leaves.
@@ -52,12 +55,23 @@ func newVisitor(open context.Context, sh store.PublicShare, public string, host 
 		Transport:      devhost.NewTargetTransport(),
 		Rewrite:        v.rewrite,
 		ModifyResponse: v.answered,
-		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) {
-			http.Error(w, "The app behind this link is not running right now.", http.StatusBadGateway)
-		},
-		ErrorLog: silent,
+		ErrorHandler:   v.noAnswer,
+		ErrorLog:       silent,
 	}
 	return v
+}
+
+// noAnswer tells a visitor that the app gave nothing, and the daemon's log
+// why: at most once a minute, for a page that keeps asking. A visitor who
+// left, or a share that ended, is no failure of the app.
+func (v *visitor) noAnswer(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() == nil {
+		now, last := v.now().UnixMilli(), v.failed.Load()
+		if now-last >= time.Minute.Milliseconds() && v.failed.CompareAndSwap(last, now) {
+			log.Printf("publicshare: %s: the app behind the public link did not answer: %v", v.share.Name, err)
+		}
+	}
+	http.Error(w, "The app behind this link did not answer.", http.StatusBadGateway)
 }
 
 // over reports whether the share has ended. It is asked at every visit, so

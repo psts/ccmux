@@ -78,8 +78,8 @@ command. It needs the client secret as the key `TS_PUBLIC_SHARE`.
 - The first visit may wait for public DNS: about two minutes when it was
   measured, up to ten by Tailscale's docs.
 - After a daemon restart a link takes about half a minute to answer again,
-  though the page says it is public: Tailscale's side first gives up on the
-  old connection.
+  though the page says it is public. Measured; that Tailscale's side holds on
+  to the old connection is a guess.
 - An app whose page calls a second dev hostname loads, but those calls fail
   for outsiders.
 - An app that sets a cookie for its dev domain, or checks `Origin` against its
