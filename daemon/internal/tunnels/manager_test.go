@@ -373,7 +373,12 @@ func TestManagerPortConflictPreservesBackoff(t *testing.T) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+	// The text is cleared for a moment as each attempt begins.
 	got := mgr.Status(tun.ID)
+	for got.LastError == "" && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+		got = mgr.Status(tun.ID)
+	}
 	mgr.StopAll()
 
 	if runner.CallCount() != 0 {
