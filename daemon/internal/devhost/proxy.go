@@ -87,6 +87,17 @@ func probeDevMux(socketPath string, port int) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
+// WithTarget names the Target a request made with ctx goes to, for a
+// NewTargetTransport to dial.
+func WithTarget(ctx context.Context, target Target) context.Context {
+	return context.WithValue(ctx, targetKey{}, target)
+}
+
+// TargetURL is the address a reverse proxy sends a request for target to.
+func TargetURL(target Target) *url.URL {
+	return &url.URL{Scheme: "http", Host: targetUpstreamHost(target)}
+}
+
 func targetUpstreamHost(t Target) string {
 	if t.UnixSocket == "" {
 		return "127.0.0.1:" + strconv.Itoa(t.Port)
@@ -95,7 +106,9 @@ func targetUpstreamHost(t Target) string {
 	return fmt.Sprintf("devmux-%s:%d", hex.EncodeToString(sum[:6]), t.TargetPort)
 }
 
-func newTargetTransport() *http.Transport {
+// NewTargetTransport dials the Target of a request's context (WithTarget),
+// whatever address the request names. Without one it dials that address.
+func NewTargetTransport() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if target, ok := ctx.Value(targetKey{}).(Target); ok {
@@ -114,10 +127,10 @@ func newTargetTransport() *http.Transport {
 // API + web lens).
 func (s *Server) Handler(next http.Handler) http.Handler {
 	proxy := &httputil.ReverseProxy{
-		Transport: newTargetTransport(),
+		Transport: NewTargetTransport(),
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			target := pr.In.Context().Value(targetKey{}).(Target)
-			pr.SetURL(&url.URL{Scheme: "http", Host: targetUpstreamHost(target)})
+			pr.SetURL(TargetURL(target))
 			pr.SetXForwarded()
 			pr.Out.Host = pr.In.Host // dev servers vhost on the public name
 		},
@@ -140,7 +153,7 @@ func (s *Server) Handler(next http.Handler) http.Handler {
 				http.Error(w, fmt.Sprintf("ccmux devhost: %s is mapped, but its port is held by another workspace's dev server — see the hostname's context menu", r.Host), http.StatusServiceUnavailable)
 				return
 			}
-			proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), targetKey{}, target)))
+			proxy.ServeHTTP(w, r.WithContext(WithTarget(r.Context(), target)))
 			return
 		}
 		if s.underDevDomain(r.Host) {

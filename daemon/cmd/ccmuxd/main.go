@@ -313,6 +313,7 @@ func runDaemon() {
 		defer ts.Close()
 	}
 	apiSrv.SetPasskeys(st, httpsSite(ts))
+	defer startPublicShares(ctx, st, mgr, apiSrv, ts)()
 
 	// Web push: generate + persist a VAPID keypair on first run, then wire the
 	// push endpoints + attention notifier. Non-fatal — the daemon still serves

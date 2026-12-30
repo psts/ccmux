@@ -30,6 +30,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/passkeys"
 	"ccmux.dev/ccmuxd/internal/peers"
+	"ccmux.dev/ccmuxd/internal/publicshare"
 	"ccmux.dev/ccmuxd/internal/repodocs"
 	"ccmux.dev/ccmuxd/internal/repoowns"
 	"ccmux.dev/ccmuxd/internal/store"
@@ -222,9 +223,10 @@ type Server struct {
 	diskHealth func() any
 	// sandbox is the caps and walls of the session and job services
 	// (sandbox.go); nil turns its routes off.
-	sandbox     sandboxService
-	repoSandbox repoSandboxStore
-	tunnels     tunnelService
+	sandbox      sandboxService
+	repoSandbox  repoSandboxStore
+	tunnels      tunnelService
+	publicShares *publicshare.Desk // nil until SetPublicShares (publicshares.go)
 
 	// focus answers "is anybody at a screen?" for the alert flag and for push.
 	// On a single host that is this daemon's own presence; on a hub it is the
@@ -455,6 +457,7 @@ func (s *Server) Handler() http.Handler {
 	s.memoryTidyRoutes(mux)
 	s.repoSandboxRoutes(mux)
 	s.tunnelRoutes(mux)
+	s.publicShareRoutes(mux)
 	// Base agents: folder-backed role definitions (internal/agent). Per-name
 	// upsert and explicit delete, not a list replace — see putAgent.
 	mux.HandleFunc("GET /v1/agents", s.listAgents)
@@ -819,6 +822,12 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["taskSlotsTotal"] = taskCap
+	shareSecret, err := s.mgr.PublicShareSecret()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	resp["publicShareClientSecretSet"] = shareSecret != ""
 	taskSDK, err := s.mgr.TaskBuilderSDK()
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -874,6 +883,8 @@ type settingsRequest struct {
 	LensHostname     *string `json:"lensHostname"`
 	CloudflareToken  *string `json:"cloudflareToken"`
 	TailscaleAuthKey *string `json:"tailscaleAuthKey"`
+	// The Tailscale OAuth client secret public shares join with; empty clears it.
+	PublicShareClientSecret *string `json:"publicShareClientSecret"`
 	// Replaces the whole alias map rather than merging: an alias you couldn't
 	// remove by sending the map without it would be a trap.
 	IdentityAliases *map[string]string `json:"identityAliases"`
@@ -905,6 +916,10 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if msg, ok := s.rejectSettings(req); !ok {
+		writeError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if msg := rejectShareSecret(req); msg != "" {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -1033,6 +1048,7 @@ func (s *Server) applySettings(req settingsRequest) error {
 		{req.LensHostname, s.mgr.SetLensHostname},
 		{req.CloudflareToken, s.mgr.SetCloudflareToken},
 		{req.TailscaleAuthKey, s.mgr.SetTailscaleAuthKey},
+		{req.PublicShareClientSecret, s.mgr.SetPublicShareSecret},
 		{req.Owner, s.mgr.SetOwner},
 	}
 	for _, f := range strs {
@@ -1096,6 +1112,7 @@ func (s *Server) putHostnames(w http.ResponseWriter, r *http.Request) {
 		writeWorkspaceError(w, err)
 		return
 	}
+	s.hostnamesSaved()
 	writeJSON(w, http.StatusOK, ws)
 }
 

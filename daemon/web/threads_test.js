@@ -1312,7 +1312,7 @@ test("Notifications on this page: Enable files the device under the page's own n
 test("the Settings window is the lens's, whole, with this page's tab in front", async () => {
   const p = await boot({ sessions: [lead], routes: capRoutes({}) });
   const tabs = p.$("settings-tabs").querySelectorAll(".settings-tab");
-  assert.deepEqual(tabs.map((t) => t.textContent), ["Skills and plugins", "Accounts", "Harnesses", "Agents", "Tasks", "Sandbox", "Tunnels", "Notifications", "Keys"]);
+  assert.deepEqual(tabs.map((t) => t.textContent), ["Skills and plugins", "Accounts", "Harnesses", "Agents", "Tasks", "Sandbox", "Tunnels", "Public links", "Notifications", "Keys"]);
   p.$("open-settings").click();
   await p.settle();
   const reads = p.book.calls.filter((c) => c.method === "GET").map((c) => c.url);
@@ -2824,6 +2824,73 @@ test("Hostnames says why a save was refused and stays open", async () => {
   await p.settle();
   assert.equal(sheet.querySelector(".hn-error").textContent, "Saving failed: app is held by blog");
   assert.ok(!p.$("hosts-overlay").classList.contains("hidden"));
+});
+
+test("Make public asks first, then shows the share with Copy link and Stop, and leaves what is typed alone", async () => {
+  const ws = { ...repo, hostnames: [{ name: "app", port: 3000, url: "https://app.example.invalid", listening: true }] };
+  let shares = [];
+  const share = { id: 4, workspaceId: "ws1", name: "app", port: 3000, state: "waiting for DNS", expiresAt: Date.now() + 86400000 };
+  const p = await boot({ workspaces: [ws], routes: [
+    [/^GET \/v1\/public-shares$/, () => ({ shares, origin: "" })],
+    [/^GET \/v1\/public-shares\/4\/link$/, () => ({ link: "https://p-x.example.invalid/?ccmux_key=k" })],
+    [/^POST \/v1\/workspaces\/ws1\/hostnames\/app\/public$/, () => { shares = [share]; return share; }],
+    [/^DELETE \/v1\/public-shares\/4$/, () => { shares = []; return { ok: true }; }],
+  ] });
+  itemNamed(menuOf(p, "app"), "Hostnames…").click();
+  await p.settle();
+  const sheet = p.$("hosts-sheet");
+  const press = async (label) => { sheet.querySelectorAll(".hn-share .hn-link").find((b) => b.textContent === label).click(); await p.settle(); };
+  const posted = () => p.posts().filter((c) => c.url.endsWith("/public")).length;
+  await press("Make public");
+  assert.equal(posted(), 0, "the first press only asks");
+  assert.equal(sheet.querySelector(".hn-pub-ask").textContent, "Anyone with the link can use this app for 24 hours.");
+  const typed = sheet.querySelector(".hn-name");
+  await press("Make public");
+  assert.equal(posted(), 1);
+  assert.match(sheet.querySelector(".hn-pub-state").textContent, /Waiting for DNS/);
+  assert.equal(sheet.querySelector(".hn-name"), typed, "the row being typed in was not drawn again");
+  assert.ok(itemNamed(menuOf(p, "app"), "● app : 3000 · public"), "the menu marks it");
+  await press("Copy link");
+  assert.equal(sheet.querySelector(".hn-pub-link").textContent, "https://p-x.example.invalid/?ccmux_key=k", "a browser that cannot copy shows the link");
+  await press("Stop");
+  assert.equal(sheet.querySelector(".hn-pub-state"), null);
+  typed.value = "other";
+  typed.oninput();
+  assert.equal(sheet.querySelectorAll(".hn-share .hn-link").length, 0, "a name that is not saved cannot be public");
+});
+
+test("public links that cannot be read are never shown as not public", async () => {
+  const ws = { ...repo, hostnames: [{ name: "app", port: 3000, url: "https://app.example.invalid" }] };
+  const share = { id: 4, workspaceId: "ws1", name: "app", port: 3000, state: "live", expiresAt: Date.now() + 86400000 };
+  let answer = { fail: 500, error: "disk" };
+  const p = await boot({ workspaces: [ws], routes: [[/^GET \/v1\/public-shares$/, () => answer]] });
+  itemNamed(menuOf(p, "app"), "Hostnames…").click();
+  await p.settle();
+  const sheet = p.$("hosts-sheet");
+  const links = () => sheet.querySelectorAll(".hn-share .hn-link").map((b) => b.textContent);
+  const again = async () => { p.book.timers.filter((t) => t.ms === 2000).pop().fn(); await p.settle(); };
+  assert.deepEqual(links(), [], "no offer on a guess");
+  assert.equal(sheet.querySelector(".hn-pub-bad").textContent, "Could not read the public links: disk");
+  answer = { shares: [share], origin: "" };
+  await again();
+  assert.deepEqual(links(), ["Copy link", "Stop"]);
+  assert.equal(sheet.querySelector(".hn-pub-bad"), null, "a read that works takes the complaint down");
+  answer = { fail: 500, error: "disk" };
+  await again();
+  assert.deepEqual(links(), ["Copy link", "Stop"], "a later failure keeps what was read");
+  assert.match(sheet.querySelector(".hn-pub-bad").textContent, /disk/);
+  answer = { shares: [], origin: "" };
+  await again();
+  assert.deepEqual(links(), ["Make public"], "an empty list that was read is an offer");
+});
+
+test("Make public leads to the main address from any other", async () => {
+  const ws = { ...repo, hostnames: [{ name: "app", port: 3000 }] };
+  const p = await boot({ workspaces: [ws], routes: [[/^GET \/v1\/public-shares$/, () => ({ shares: [], origin: "https://main.example.invalid" })]] });
+  itemNamed(menuOf(p, "app"), "Hostnames…").click();
+  await p.settle();
+  const a = p.$("hosts-sheet").querySelector(".hn-share .hn-link");
+  assert.deepEqual([a.tagName, a.href], ["A", "https://main.example.invalid/threads.html"]);
 });
 
 // --- Edit: going back to a sent message ---

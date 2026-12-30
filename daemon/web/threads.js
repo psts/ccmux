@@ -61,12 +61,14 @@
   });
   // A repo's "Hostnames…" (threadhostnamesctl.js): its dev host names, and
   // each saved one opens from the menu.
+  // A saved name can be public for a day (threadpublicctl.js).
+  const Shares = window.ccmuxThreadPublicCtl.create({ call, changed: () => Hosts.drawShares(), here: location.origin, now: () => Date.now() });
   const Hosts = window.ccmuxThreadHostnamesCtl.create({
-    call, workspace: (id) => S.workspaces.find((w) => w.id === id) || null, changed: () => loadLists(),
+    call, shares: Shares, workspace: (id) => S.workspaces.find((w) => w.id === id) || null, changed: () => loadLists(),
     overlay: () => $("hosts-overlay"), sheet: () => $("hosts-sheet"), later: (fn, ms) => setTimeout(fn, ms),
   });
   const hostItems = (r) => [["Hostnames…", () => Hosts.open(r)],
-    ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id)).map((l) => [l.label, () => window.open(l.url, "_blank")])];
+    ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id), (name) => Shares.isPublic(r.id, name)).map((l) => [l.label, () => window.open(l.url, "_blank")])];
   // The keys sessions may use (threadkeysctl.js): a repo's and a group's
   // "Keys…", and the Settings window's Keys tab for the ones everywhere.
   // Copy and Show there want a passkey (threadpasskeysctl.js).
@@ -282,6 +284,7 @@
     Sandbox.listsChanged();
     KeyAsks.load();
     LoginAsks.load();
+    Shares.load();
     Todo.sessionsChanged();
     maybeActed();
     loadTeam();
@@ -1710,11 +1713,12 @@
   }
 
   const feedHandlers = new Map([
-    ["hello", (m) => { Tasks.refresh(); Todo.refresh(); KeyAsks.load(); LoginAsks.load(); return (m.attention || []).map(noteAttention).some(Boolean); }], // and the queue and to-do changes missed while away
+    ["hello", (m) => { Tasks.refresh(); Todo.refresh(); KeyAsks.load(); LoginAsks.load(); Shares.load(); return (m.attention || []).map(noteAttention).some(Boolean); }], // and the queue and to-do changes missed while away
     ["tasks-changed", () => { Tasks.refresh(); }],
     ["todos-changed", () => { Todo.refresh(); }],
     ["key-asks-changed", () => { KeyAsks.load(); }],
     ["login-asks-changed", () => { LoginAsks.load(); }],
+    ["public-shares-changed", () => { Shares.load(); }],
     ["attention", noteAttention],
     ["sessions-changed", reloadSoon], ["workspace-added", reloadSoon], ["workspace-removed", reloadSoon],
     ["workspace-status", reloadSoon], ["workspace-git", reloadSoon],

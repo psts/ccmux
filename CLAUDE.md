@@ -17,6 +17,7 @@ a rule whose breaking does harm.
 | Any new or changed `/v1` route (`api/localgate.go`) | `docs/api-token.md` |
 | API keys, "Ask me first", passkeys (`keys`, `passkeys`) | `docs/keys.md` |
 | Site logins, chrome-pool (`logins`) | `docs/site-logins.md` |
+| Public links for dev hostnames (`publicshare`) | `docs/public-shares.md` |
 | Task builders, the watchdog, worktrees (`taskq`, `threads/builders.go`) | `docs/task-builders.md` |
 | Helpers in other repos, bus routing by name (`threads/side.go`, `peers`) | `docs/side-helpers.md` |
 | Make task, a repo's planner (`api/planner.go`) | `docs/planner.md` |
@@ -41,8 +42,10 @@ Secrets and access:
 - A new route is gated by the API token unless it is on the open list in
   `api/localgate.go`. Never open one that starts, prompts or configures anything
   on a pane token alone.
-- Only a person on another machine answers an "Ask me first" card or unlocks
-  Copy and Show. Add no other way in.
+- Only a person on another machine answers an "Ask me first" card, unlocks
+  Copy and Show, or makes a hostname public. Add no other way in.
+- A public share's handler serves one hostname. Never put
+  `devhost.Server.Handler` or the API behind a public listener.
 - Never open more of `.git` to a walled session, and never `~/go`, `~/.config`,
   `~/.claude` or `~/.claude.json`: what is written there runs later, outside the
   walls.

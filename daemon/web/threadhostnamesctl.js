@@ -22,13 +22,16 @@
 
   // create wires it to the page: d.call is its fetch, d.workspace(id) the
   // repo's workspace as last read, d.changed() reads the lists again,
-  // d.overlay() and d.sheet() are its elements, d.later(fn, ms) its timer.
+  // d.overlay() and d.sheet() are its elements, d.later(fn, ms) its timer,
+  // d.shares the public shares (threadpublicctl.js).
   function create(d) {
     const st = { ws: null, rows: [], live: [], error: "", busy: false, gen: 0 };
 
     async function open(r) {
       const ws = d.workspace(r.id) || { id: r.id, name: r.name };
       const gen = ++st.gen;
+      d.shares.forget();
+      d.shares.load();
       Object.assign(st, { ws, rows: H.startRows(ws, null), live: [], error: "", busy: false });
       d.overlay().classList.remove("hidden");
       draw();
@@ -51,6 +54,7 @@
         st.live = await d.call("GET", `/v1/workspaces/${enc(st.ws.id)}/listeners`).then((x) => x.listening || [], () => null);
         if (gen !== st.gen) return;
         drawLive();
+        d.shares.load();
         poll(gen);
       }, POLL_MS);
     }
@@ -81,6 +85,7 @@
         add(el("div", "hn-actions"), button("Save", "primary", save)));
       add(sheet, head, body);
       drawLive();
+      drawShares();
       drawError();
     }
 
@@ -89,14 +94,24 @@
       st.rows.forEach((r, i) => {
         const name = el("input", "nr-input hn-name");
         Object.assign(name, { placeholder: "name", spellcheck: false, value: r.name });
-        name.oninput = () => { r.name = name.value; };
+        name.oninput = () => { r.name = name.value; drawShares(); };
         const port = el("input", "nr-input hn-port");
         Object.assign(port, { placeholder: "port", inputMode: "numeric", value: r.port, title: "The port the app binds on its own" });
-        port.oninput = () => { r.port = port.value; drawLive(); };
+        port.oninput = () => { r.port = port.value; drawLive(); drawShares(); };
         const del = button("✕", "hn-del", () => { st.rows = st.rows.filter((_, j) => j !== i); draw(); }, "Remove this name");
-        add(list, add(el("li", "hn-row"), name, port, del));
+        add(list, add(el("li", "hn-row"), name, port, del), el("li", "hn-share"));
       });
       return list;
+    }
+
+    // drawShares fills the line under each name, and never touches the
+    // names and ports being typed.
+    function drawShares() {
+      if (!st.ws || !isOpen()) return;
+      d.sheet().querySelectorAll(".hn-share").forEach((li, i) => {
+        li.textContent = "";
+        if (st.rows[i]) add(li, d.shares.row(st.ws, st.rows[i]));
+      });
     }
 
     function drawLive() {
@@ -120,7 +135,7 @@
     }
 
     d.overlay().onclick = (e) => { if (e.target === d.overlay()) close(); };
-    return { open, close, isOpen, escape };
+    return { open, close, isOpen, escape, drawShares };
   }
 
   window.ccmuxThreadHostnamesCtl = { create };

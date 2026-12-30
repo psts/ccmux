@@ -24,6 +24,7 @@ const (
 	settingCloudflareToken  = "cloudflare_token"
 	settingTailscaleAuthKey = "tailscale_authkey"
 	settingLensHostname     = "lens_hostname"
+	settingPublicShare      = "public_share_client_secret"
 )
 
 // ErrUnknownWorkspace marks lookups of a workspace id the registry doesn't
@@ -88,6 +89,32 @@ func (m *Manager) TailscaleAuthKey() string { return m.getSetting(settingTailsca
 // SetTailscaleAuthKey persists the key ("" clears it).
 func (m *Manager) SetTailscaleAuthKey(v string) error {
 	return m.setDevSetting(settingTailscaleAuthKey, strings.TrimSpace(v))
+}
+
+// PublicShareSecret is the Tailscale OAuth client secret that public shares
+// join the tailnet with ("" is not set up). A failed read is an error, never
+// "not set up".
+func (m *Manager) PublicShareSecret() (string, error) {
+	return m.store.GetSetting(settingPublicShare)
+}
+
+// SetPublicShareSecret persists the secret ("" clears it).
+func (m *Manager) SetPublicShareSecret(v string) error {
+	return m.store.SetSetting(settingPublicShare, strings.TrimSpace(v))
+}
+
+// HostnameOf is a workspace's saved hostname as it is now.
+func (m *Manager) HostnameOf(wsID, name string) (model.Hostname, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if e := m.byID[wsID]; e != nil {
+		for _, h := range e.ws.Hostnames {
+			if h.Name == name {
+				return h, true
+			}
+		}
+	}
+	return model.Hostname{}, false
 }
 
 func (m *Manager) getSetting(key string) string {

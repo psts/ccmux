@@ -25,6 +25,10 @@ func (m *Manager) KeyAsksChanged() { m.events.publish(Event{Kind: "key-asks-chan
 // saved login, or that such a card was answered or ended (api/loginasks.go).
 func (m *Manager) LoginAsksChanged() { m.events.publish(Event{Kind: "login-asks-changed"}) }
 
+// PublicSharesChanged tells every lens that a dev hostname went public or
+// stopped being so (internal/publicshare).
+func (m *Manager) PublicSharesChanged() { m.events.publish(Event{Kind: "public-shares-changed"}) }
+
 // taskRunner is the createdBy stamp on a task worker's pane: the tmux pane
 // of a worker started before task #176, and the pane of a builder session
 // since (builders.go).

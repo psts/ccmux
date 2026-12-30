@@ -73,8 +73,9 @@
   }
 
   // links are the menu's entries that open a saved name in a new tab.
-  function links(ws) {
-    return ((ws && ws.hostnames) || []).filter((h) => h.url).map((h) => ({ label: `${h.listening ? "●" : "○"} ${h.name} : ${h.port}${where(h)}`, url: h.url }));
+  // isPublic(name) says whether a name is on the open internet right now.
+  function links(ws, isPublic = () => false) {
+    return ((ws && ws.hostnames) || []).filter((h) => h.url).map((h) => ({ label: `${h.listening ? "●" : "○"} ${h.name} : ${h.port}${where(h)}${isPublic(h.name) ? " · public" : ""}`, url: h.url }));
   }
 
   const api = { startRows, parseRows, liveRows, liveNote, mapRow, suggestLabel, where, links };
