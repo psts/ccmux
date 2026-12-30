@@ -110,6 +110,10 @@ func targetUpstreamHost(t Target) string {
 // whatever address the request names. Without one it dials that address.
 func NewTargetTransport() *http.Transport {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
+	// Every target is on this machine. Through a proxy from the environment,
+	// two targets would share its pooled connections and get each other's
+	// answers.
+	tr.Proxy = nil
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		if target, ok := ctx.Value(targetKey{}).(Target); ok {
 			return DialTarget(ctx, target)

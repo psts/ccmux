@@ -385,3 +385,9 @@ func TestALabelIsOneTheTailnetTakes(t *testing.T) {
 		t.Fatal(zoneOf("p-x.tail0.ts.net"))
 	}
 }
+
+func TestAProxyInTheEnvironmentIsNotUsed(t *testing.T) {
+	if devhost.NewTargetTransport().Proxy != nil {
+		t.Fatal("an app's requests would go through the environment's proxy, and share its connections with other apps'")
+	}
+}
