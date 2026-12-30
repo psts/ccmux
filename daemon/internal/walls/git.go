@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Git is where a folder's git data lives. For a repo's own folder both are
@@ -96,6 +97,25 @@ func gitOfPointer(folder, dot string) (Git, error) {
 	return Git{Dir: dir, Common: common}, nil
 }
 
+// placeWhole makes the file name in root with all of its content or not at
+// all: a full disk or a stop midway leaves nothing under that name. One that
+// is there already, or that another start places first, is left as it is.
+func placeWhole(root *os.Root, name string, write func(*os.File) error) error {
+	tmp := fmt.Sprintf("%s.ccmux-%d-%d", name, os.Getpid(), time.Now().UnixNano())
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(tmp)
+	if err := errors.Join(write(f), f.Sync(), f.Close()); err != nil {
+		return fmt.Errorf("%s was not written: %w", filepath.Join(root.Name(), name), err)
+	}
+	if err := root.Link(tmp, name); err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
+}
+
 // ensureGitMainCommonDir ensures <gitCommon>/commondir exists as a regular
 // file pointing to "." so sealing it read-only prevents a walled session from
 // redirecting host git commands via a crafted commondir file while keeping
@@ -106,21 +126,14 @@ func ensureGitMainCommonDir(gitCommon string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
-	if _, err := root.Lstat("commondir"); errors.Is(err, os.ErrNotExist) {
-		f, cerr := root.OpenFile("commondir", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-		if cerr == nil {
+	_, err = root.Lstat("commondir")
+	if errors.Is(err, os.ErrNotExist) {
+		err = placeWhole(root, "commondir", func(f *os.File) error {
 			_, werr := f.WriteString(".\n")
-			clerr := f.Close()
-			if werr != nil {
-				return "", werr
-			}
-			if clerr != nil {
-				return "", clerr
-			}
-		} else if !errors.Is(cerr, os.ErrExist) {
-			return "", cerr
-		}
-	} else if err != nil {
+			return werr
+		})
+	}
+	if err != nil {
 		return "", err
 	}
 	if err := validateMainCommonDir(gitCommon); err != nil {

@@ -1,6 +1,7 @@
 package walls
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -227,5 +228,48 @@ func TestTheCachesBehindWallsAreNotThePersonsOwn(t *testing.T) {
 	var again Plan
 	if err := again.ApartCaches(home, root); err != nil || len(again.Apart) != 2 || again.Apart[0] != p.Apart[0] {
 		t.Fatalf("a second unit gets the same folders: %+v %v", again.Apart, err)
+	}
+}
+
+// git reads .git/commondir at every command, so half a file there breaks the
+// person's repo: a write that fails must leave no trace.
+func TestAFileIsPlacedWholeOrNotAtAll(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	names := func() (out []string) {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	full := errors.New("no space left on device")
+	err = placeWhole(root, "commondir", func(f *os.File) error {
+		f.WriteString(".")
+		return full
+	})
+	if !errors.Is(err, full) || len(names()) != 0 {
+		t.Fatalf("a failed write: %v, left %v", err, names())
+	}
+	text := func(s string) func(*os.File) error {
+		return func(f *os.File) error { _, err := f.WriteString(s); return err }
+	}
+	if err := placeWhole(root, "commondir", text(".\n")); err != nil {
+		t.Fatal(err)
+	}
+	// One that is there is somebody's: it keeps its content.
+	if err := placeWhole(root, "commondir", text("other")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(filepath.Join(dir, "commondir"))
+	if string(got) != ".\n" || err != nil || !slices.Equal(names(), []string{"commondir"}) {
+		t.Fatalf("commondir = %q %v, folder holds %v", got, err, names())
 	}
 }

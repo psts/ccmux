@@ -2163,3 +2163,64 @@ test("AgyAgent with codex runtime spawns codex-acp with empty args, passes syste
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+// browserSession starts an ACP session of a runtime that was given a browser.
+async function browserSession(tmp, runtime, flags = []) {
+  const stub = makeStubACP();
+  const browser = { script: "/a/browser.mjs", install: "/a/inst", shell: "/a/shell", dir: join(tmp, "browser") };
+  const o = parseAgyArgs(["--runtime", runtime, "--socket", join(tmp, "s.sock"), "--state", join(tmp, "s.json"),
+    "--session-auto", "conv-browser", "--browser", JSON.stringify(browser), ...flags]);
+  const agent = new AgyAgent(o, {
+    cwd: tmp,
+    env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok", HTTPS_PROXY: "http://u:secret@127.0.0.1:3128" },
+    readFile: (p, enc) => readFileSync(p, enc), writeFile: writeFileSync, rename: renameSync, exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}) }),
+    out: () => {}, err: () => {}, createACPClient: stub.factory,
+  });
+  await agent.preload();
+  const servers = stub.acp.calls.find((c) => c[0] === "newSession")[1].mcpServers;
+  return { agent, servers, proxy: join(tmp, "browser", "proxy") };
+}
+
+test("an ACP session given a browser opens with it, and only Codex is left the proxy, until it ends", async () => {
+  for (const runtime of ["codex", "opencode", "antigravity"]) {
+    const tmp = mkdtempSync(join(tmpdir(), "ccmux-browser-test-"));
+    try {
+      const { agent, servers, proxy } = await browserSession(tmp, runtime);
+      const own = servers.filter((s) => s.name === "ccmux-browser");
+      assert.equal(own.length, 1, runtime);
+      assert.ok(own[0].args.includes("/a/browser.mjs"), runtime);
+      assert.ok(!JSON.stringify(servers).includes("secret"), `${runtime}: the proxy's password is on no command line`);
+      assert.equal(existsSync(proxy), runtime === "codex", runtime);
+      if (runtime === "codex") assert.equal(statSync(proxy).mode & 0o777, 0o600);
+      await agent.shutdown();
+      assert.equal(existsSync(proxy), false, `${runtime}: gone with the session`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+});
+
+test("the session's own browser asks nobody; another server's tool still does", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ccmux-browser-test-"));
+  try {
+    const { agent } = await browserSession(tmp, "opencode", ["--permission-mode", "default"]);
+    const ask = (title) => agent.handlePermissionRequest({
+      toolCall: { toolCallId: title, title, kind: "other", rawInput: {} },
+      options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+    });
+    const own = ask("ccmux-browser_browser_navigate");
+    await new Promise((r) => setTimeout(r, 5));
+    const cards = agent.permissions.size;
+    if (cards) await agent.shutdown(); // or the wait below never ends
+    assert.equal(cards, 0, "no card for its own browser");
+    assert.equal((await own).outcome.optionId, "yes");
+    const other = ask("stripe_create_refund");
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(agent.permissions.size, 1, "a card is up for the other one");
+    await agent.shutdown();
+    await other;
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

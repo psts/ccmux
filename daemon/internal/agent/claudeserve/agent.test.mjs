@@ -1355,3 +1355,17 @@ test("a runner whose logins could not be read asks again with its next query, an
   assert.equal(mine.length, 1, "the daemon told it meanwhile, so it does not ask");
   assert.match(out.join(""), /login-tree did not connect: connection refused/);
 });
+
+test("a session given a browser hands it to Claude with its tools allowed; one without has none", () => {
+  const browser = { script: "/a/browser.mjs", install: "/a/inst", shell: "/a/shell", dir: "/own/browser" };
+  const withIt = makeAgent({ ...parseArgs(["--browser", JSON.stringify(browser)]) });
+  withIt.agent.prompt("look at the page");
+  const { mcpServers, allowedTools } = withIt.sdk.queries[0].options;
+  assert.deepEqual(mcpServers["ccmux-browser"].args, ["/a/browser.mjs", "--install", "/a/inst", "--shell", "/a/shell", "--dir", "/own/browser"]);
+  assert.ok(allowedTools.includes("mcp__ccmux-browser"), "nobody is there to answer a card");
+
+  const without = makeAgent();
+  without.agent.prompt("hello");
+  assert.equal(without.sdk.queries[0].options.mcpServers?.["ccmux-browser"], undefined);
+  assert.ok(!(without.sdk.queries[0].options.allowedTools || []).includes("mcp__ccmux-browser"));
+});

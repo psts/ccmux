@@ -2,7 +2,10 @@ package runner
 
 import (
 	"encoding/json"
+	"maps"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -120,5 +123,32 @@ func TestANewBrowserVersionRestartsTheSessionsThatHaveOne(t *testing.T) {
 	*version = "1.0.1-bb"
 	if !w.sup.startedOnOther(b.ID, mark) {
 		t.Fatal("another version does")
+	}
+}
+
+// The two sides name the flag's fields apart (claudeserve/browsertools.mjs
+// FIELDS), and one that differs fails every start that has a browser.
+func TestTheBrowserFlagNamesTheFieldsTheRunnerReads(t *testing.T) {
+	src, err := os.ReadFile("../agent/claudeserve/browsertools.mjs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`const FIELDS = (\[[^\]]*\]);`).FindSubmatch(src)
+	if m == nil {
+		t.Fatal("browsertools.mjs has no FIELDS list")
+	}
+	var want []string
+	if err := json.Unmarshal(m[1], &want); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(Browser{Script: "s", Install: "i", Shell: "h", Dir: "d"})
+	var got map[string]string
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	keys := slices.Sorted(maps.Keys(got))
+	slices.Sort(want)
+	if !slices.Equal(keys, want) {
+		t.Fatalf("the daemon sends %v, the runner reads %v", keys, want)
 	}
 }
