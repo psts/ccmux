@@ -2065,7 +2065,7 @@ test("AgyAgent with codex runtime spawns codex-acp with empty args, passes syste
 
     await agent.shutdown();
 
-    // Auth error (-32000 "Authentication required") preserves cause & message on newSession and resume/load,
+    // Auth error (-32000 "Authentication required") preserves cause & message on resume/load,
     // while non-auth -32000 errors are NOT misclassified as login failures.
     authFail = true;
     const state2 = join(tmp, "s2.state.json");
@@ -2084,13 +2084,81 @@ test("AgyAgent with codex runtime spawns codex-acp with empty args, passes syste
     await assert.rejects(agent2.preload(), (e) => /codex login --device-auth/.test(e.message) && /Authentication required/.test(e.message) && e.cause === loadErr);
     assert.equal(agent2.acpSessionId, "old-cx-id", "auth error on resume/load preserves persisted acpSessionId");
 
-    // Non-auth -32000 during load falls back to newSession instead of wrapping as a login error.
-    authFail = false;
+    // Non-auth -32000 during load falls back to newSession; newSession auth error still wraps.
     loadErr = Object.assign(new Error("session store corrupt"), { code: -32000 });
+    await assert.rejects(agent2.preload(), (e) => /codex login --device-auth/.test(e.message) && /Authentication required/.test(e.message));
+    assert.equal(agent2.acpSessionId, "", "non-auth load error cleared stale id before newSession");
+
+    // Bare empty-message -32000 and non-code refresh_token_expired wrap on newSession,
+    // while a non-auth -32000 on newSession passes through unwrapped.
+    const origNew = acp.newSession;
+    const bareErr = Object.assign(new Error(""), { code: -32000 });
+    acp.newSession = async () => { throw bareErr; };
+    await assert.rejects(agent2.preload(), (e) => /codex login --device-auth/.test(e.message) && /code -32000/.test(e.message) && e.cause === bareErr);
+    const expiredErr = new Error("refresh_token_expired");
+    acp.newSession = async () => { throw expiredErr; };
+    await assert.rejects(agent2.preload(), (e) => /codex login --device-auth/.test(e.message) && /refresh_token_expired/.test(e.message) && e.cause === expiredErr);
+    const nonAuthNew = Object.assign(new Error("workspace quota reached"), { code: -32000 });
+    acp.newSession = async () => { throw nonAuthNew; };
+    await assert.rejects(agent2.preload(), (e) => e === nonAuthNew);
+
+    authFail = false;
+    acp.newSession = origNew;
     await agent2.preload();
     assert.equal(agent2.acpSessionId, "cx-sess-1", "non-auth -32000 falls back to fresh newSession");
     acp.loadSession = origLoad;
     await agent2.shutdown();
+
+    // Unfenced Codex session that opens in read-only (plan) and rejects mode switch keeps
+    // permissionMode="plan" and prompts instead of auto-approving.
+    const planAcp = {
+      async initialize() { return { protocolVersion: 1, agentInfo: { name: "codex-acp", version: "2.18.0" } }; },
+      async newSession() {
+        return {
+          sessionId: "cx-plan-1",
+          configOptions: [
+            { id: "mode", category: "mode", currentValue: "read-only", options: [{ value: "read-only" }, { value: "agent-full-access" }] },
+          ],
+        };
+      },
+      async setConfigOption() { throw new Error("mode locked"); },
+      async closeSession() {},
+      close() {},
+    };
+    let planOnReq = null;
+    const planAgent = new AgyAgent(parseAgyArgs([
+      "--runtime", "codex", "--socket", join(tmp, "s3.sock"), "--state", join(tmp, "s3.state.json"), "--session-auto", "conv-cx3",
+    ]), {
+      cwd: tmp, env: {},
+      readFile: (p, enc) => readFileSync(p, enc), writeFile: (p, t) => writeFileSync(p, t), rename: renameSync,
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: (opts) => { planOnReq = opts.onRequest; return planAcp; },
+    });
+    await planAgent.preload();
+    assert.equal(planAgent.info.permissionMode, "plan");
+    assert.equal(planAgent.chosenMode, "plan");
+    const pendingPerm = planOnReq("session/request_permission", {
+      toolCall: { toolCallId: "p1", name: "exec_command", rawInput: { cmd: "touch a" } },
+      options: permOpts,
+    });
+    await new Promise((r) => setImmediate(r));
+    assert.equal(planAgent.permissions.size, 1, "Codex stuck in plan mode must ask a person, not auto-approve");
+    const [permId] = planAgent.permissions.keys();
+    planAgent.replyPermission(permId, "reject");
+    assert.deepEqual(await pendingPerm, { outcome: { outcome: "selected", optionId: "deny1" } });
+    await planAgent.shutdown();
+
+    // Fenced Codex session (--keep-out) fails closed if initial setConfigOption("mode", ...) throws.
+    const fencedAgent = new AgyAgent(parseAgyArgs([
+      "--runtime", "codex", "--keep-out", "/repo", "--socket", join(tmp, "s4.sock"), "--state", join(tmp, "s4.state.json"), "--session-auto", "conv-cx4",
+    ]), {
+      cwd: tmp, env: {},
+      readFile: (p, enc) => readFileSync(p, enc), writeFile: (p, t) => writeFileSync(p, t), rename: renameSync,
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: () => planAcp,
+    });
+    await assert.rejects(fencedAgent.preload(), /Codex failed to apply fenced mode/);
+    await fencedAgent.shutdown();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

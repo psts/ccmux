@@ -914,8 +914,7 @@ func seedCodexFile(codexRoot *os.Root, src, name string) error {
 		return nil
 	}
 	if err != nil {
-		log.Printf("sandbox: stat %s for Codex seed: %v", name, err)
-		return nil
+		return fmt.Errorf("sandbox: stat %s for Codex seed: %w", name, err)
 	}
 	if sfi.IsDir() {
 		return nil
@@ -932,9 +931,11 @@ func seedCodexFile(codexRoot *os.Root, src, name string) error {
 		return fmt.Errorf("sandbox: checking Codex seed target %s: %w", name, err)
 	}
 	data, err := os.ReadFile(src)
-	if err != nil {
-		log.Printf("sandbox: reading %s for Codex seed: %v", name, err)
+	if errors.Is(err, os.ErrNotExist) {
 		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("sandbox: reading %s for Codex seed: %w", name, err)
 	}
 	return writeRootTempAndRename(codexRoot, name, data)
 }

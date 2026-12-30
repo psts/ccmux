@@ -12,6 +12,8 @@ import {
   protectDirVerdict,
   writeFenceHook,
 } from "./fence.mjs";
+import { plainRead } from "../claudeserve/readcommands.mjs";
+import { copiesIn } from "../claudeserve/copyout.mjs";
 
 const realFS = {
   mkdir: (d) => mkdirSync(d, { recursive: true, mode: 0o700 }),
@@ -81,6 +83,42 @@ test("fenceCandidates expands multi-path, Read paths, and shadowed fields/cwds; 
   const emptyWrite = fenceCandidates("edit_file", {});
   assert.equal(emptyWrite.missingPath, true);
 
+  // Unlisted tool with cmd or array command classifies as Bash; shadowed fields stay intact.
+  const unlistedCmd = fenceCandidates("custom_tool", { cmd: "rm -rf /repo" });
+  assert.equal(unlistedCmd.name, "Bash");
+  assert.deepEqual(unlistedCmd.inputs.map((i) => i.command), ["rm -rf /repo"]);
+  const unlistedArr = fenceCandidates("custom_tool", { command: ["bash", "-lc", "rm -rf /repo"] });
+  assert.equal(unlistedArr.name, "Bash");
+  assert.equal(unlistedArr.inputs.length, 1);
+  assert.equal(plainRead(unlistedArr.inputs[0].command), false);
+
+  const shadowedArr = fenceCandidates("exec_command", {
+    CommandLine: "ls",
+    command: ["bash", "-lc", "rm -rf /repo"],
+    cmd: "touch /repo/x",
+  });
+  assert.equal(shadowedArr.name, "Bash");
+  assert.equal(shadowedArr.inputs.length, 3);
+  assert.ok(shadowedArr.inputs.some((i) => !plainRead(i.command) && i.command.includes("rm -rf /repo")));
+  assert.ok(shadowedArr.inputs.some((i) => i.command === "touch /repo/x"));
+
+  const blankCmd = fenceCandidates("exec_command", { command: "   ", cmd: "rm -rf /repo" });
+  assert.deepEqual(blankCmd.inputs.map((i) => i.command), ["rm -rf /repo"]);
+  const emptyArr = fenceCandidates("exec_command", { command: ["", "   "] });
+  assert.equal(emptyArr.missingCommand, true);
+
+  // Argv array quoting prevents literal quote tokens from smuggling flags past lex()/plainRead()/copiesIn().
+  const smuggledFind = fenceCandidates("exec_command", {
+    command: ["find", "/repo", "-name", "'", "-o", "-exec", "sh", "-c", "id", ";", "-o", "-name", "'"],
+  });
+  assert.equal(plainRead(smuggledFind.inputs[0].command), false);
+  const smuggledCp = fenceCandidates("exec_command", {
+    command: ["cp", "/wt/src", "'", "-t", "/repo", "'", "/wt/dst"],
+  });
+  assert.equal(copiesIn(smuggledCp.inputs[0].command, "/repo", "/wt"), false);
+  const benignArr = fenceCandidates("exec_command", { command: ["ls", "-la", "/repo"] });
+  assert.equal(plainRead(benignArr.inputs[0].command), true);
+
   assert.ok(commandCwdVerdict("Bash", ["/repo"], ["rm -rf src"], "/repo", "/wt")?.deny);
   assert.ok(commandCwdVerdict("Bash", ["/wt", "/repo/sub"], ["ls", "rm -f a"], "/repo", "/wt")?.deny);
   assert.equal(commandCwdVerdict("Bash", ["/repo"], ["ls -la"], "/repo", "/wt"), null);
@@ -95,6 +133,9 @@ test("protectDirVerdict blocks writes, shadowed paths, missing paths, and run_co
     assert.ok(protectDirVerdict("Write", {}, dir, "/wt")?.deny);
     assert.equal(protectDirVerdict("Edit", { file_path: "/wt/app.js" }, dir, "/wt"), null);
     assert.ok(protectDirVerdict("Bash", { command: `rm -rf ${dir}` }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Bash", { cmd: `rm -rf ${dir}` }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Bash", { command: ["bash", "-lc", `rm -rf ${dir}`] }, dir, "/wt")?.deny);
+    assert.ok(protectDirVerdict("Bash", { command: ["find", dir, "-name", "'", "-o", "-delete", "-o", "-name", "'"] }, dir, "/wt")?.deny);
     assert.ok(protectDirVerdict("Bash", { command: "ls", CommandLine: `rm -f ${join(dir, ".agents", "hooks.json")}` }, dir, "/wt")?.deny);
     assert.ok(protectDirVerdict("Bash", { CommandLine: "rm -f hooks.json", Cwd: join(dir, ".agents") }, dir, "/wt")?.deny);
     assert.ok(protectDirVerdict("Bash", { CommandLine: "rm -f hooks.json", Cwd: "/wt", cwd: join(dir, ".agents") }, dir, "/wt")?.deny);

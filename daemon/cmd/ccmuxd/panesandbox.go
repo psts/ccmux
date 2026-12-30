@@ -217,7 +217,10 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 }
 
 func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSandbox) (allowWrite, denyWrite []string, env map[string]string, checkWriteDir string, err error) {
-	allowWrite, denyWrite, env = s.paneHarnessSrt(harnessName, ownDir)
+	allowWrite, denyWrite, env, err = s.paneHarnessSrt(harnessName, ownDir)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
 	if s.home != "" {
 		denyWrite = append(denyWrite, filepath.Join(s.home, ".ssh"))
 	}
@@ -257,23 +260,23 @@ func (s *sandbox) paneSrtPaths(harnessName, ownDir string, res resolvedSessionSa
 	return allowWrite, denyWrite, env, checkWriteDir, nil
 }
 
-func (s *sandbox) paneHarnessSrt(harnessName, ownDir string) (allowWrite, denyWrite []string, env map[string]string) {
+func (s *sandbox) paneHarnessSrt(harnessName, ownDir string) (allowWrite, denyWrite []string, env map[string]string, err error) {
 	env = mergeEnvMaps(walls.SrtCacheEnv(s.caches), nil)
 	switch harnessName {
 	case "opencode":
-		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home), mergeEnvMaps(env, walls.SrtOpenCodeEnv(ownDir))
+		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home), mergeEnvMaps(env, walls.SrtOpenCodeEnv(ownDir)), nil
 	case "codex":
 		if err := ensureCodexHomeDir(s.home, ownDir); err != nil {
-			log.Printf("sandbox: preparing Codex home for pane: %v", err)
+			return nil, nil, nil, err
 		}
-		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home), mergeEnvMaps(env, walls.SrtCodexEnv(ownDir))
+		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home), mergeEnvMaps(env, walls.SrtCodexEnv(ownDir)), nil
 	case harness.Builtin:
 		if err := walls.MakeClaudeFolders(s.home); err != nil {
 			log.Printf("sandbox: a folder Claude Code needs behind walls could not be made: %v", err)
 		}
-		return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home), env
+		return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home), env, nil
 	default:
-		return []string{ownDir}, walls.SrtClaudeDenyWrite(s.home), env
+		return []string{ownDir}, walls.SrtClaudeDenyWrite(s.home), env, nil
 	}
 }
 

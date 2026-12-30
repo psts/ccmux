@@ -209,6 +209,7 @@ func TestSrtStrictDenyReadIncludesAllSecretsAndSockets(t *testing.T) {
 		"/home/alice/.config/gh",
 		"/home/alice/.config/opencode",
 		"/home/alice/.local/share/opencode",
+		"/home/alice/.codex",
 		"/home/alice/.aws",
 		"/home/alice/.claude/.credentials.json",
 		"/tmp/tmux-1000",

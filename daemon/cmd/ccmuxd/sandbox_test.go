@@ -1070,7 +1070,21 @@ func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T)
 		t.Errorf("Standard opencode loopback ports = %v, want [7900 7901 9222]", specOC.AllowedLoopbackPorts)
 	}
 
-	// 2. Codex in Standard mode: redirects CODEX_HOME and preserves $ANTHROPIC_BASE_URL inside sh -c.
+	// 2. Codex in Standard mode: seeds ~/.codex into ownDir/codex (0600), hides host ~/.codex,
+	// redirects CODEX_HOME, preserves $ANTHROPIC_BASE_URL, and fails closed on symlinked codex dir.
+	hostCodex := filepath.Join(sb.home, ".codex")
+	if err := os.MkdirAll(hostCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range map[string]string{
+		"auth.json":         `{"token":"pane-t1"}`,
+		"config.toml":       `model = "gpt-6-astra"`,
+		"models_cache.json": `{"models":[]}`,
+	} {
+		if err := os.WriteFile(filepath.Join(hostCodex, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	pCodex := &model.Pane{ID: "pane-codex", WorkspaceID: ws.ID, CWD: repo, Harness: "codex"}
 	rawCodexCmd := `codex -c "model_providers.ccmux.base_url=$ANTHROPIC_BASE_URL"`
 	cmdCodex, err := sb.paneSrtCommand(ws, pCodex, rawCodexCmd)
@@ -1083,6 +1097,42 @@ func TestPaneSrtCommand_OpenCodeCodexStrictOffFailClosedAndCleanup(t *testing.T)
 	}
 	if !strings.Contains(cmdCodex, `-- sh -c '`+rawCodexCmd+`'`) {
 		t.Errorf("codex cmd did not preserve shell command: %s", cmdCodex)
+	}
+	for _, name := range []string{"auth.json", "config.toml", "models_cache.json"} {
+		fi, err := os.Stat(filepath.Join(ppCodex.ownDir, "codex", name))
+		if err != nil {
+			t.Errorf("codex pane seeded %s missing: %v", name, err)
+			continue
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Errorf("codex pane seeded %s mode = %o, want 0600", name, fi.Mode().Perm())
+		}
+	}
+	var specCodex walls.SrtSpec
+	specCodexRaw, err := os.ReadFile(ppCodex.specFile)
+	if err != nil {
+		t.Fatalf("read codex pane spec: %v", err)
+	}
+	if err := json.Unmarshal(specCodexRaw, &specCodex); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(specCodex.DenyRead, hostCodex) {
+		t.Errorf("codex pane DenyRead missing ~/.codex: %v", specCodex.DenyRead)
+	}
+	if !slices.Contains(specCodex.CheckHiddenPaths, hostCodex) {
+		t.Errorf("codex pane CheckHiddenPaths missing ~/.codex: %v", specCodex.CheckHiddenPaths)
+	}
+	// Symlinked ownDir/codex on a Codex pane must fail closed instead of launching.
+	pCodexBad := &model.Pane{ID: "pane-codex-bad", WorkspaceID: ws.ID, CWD: repo, Harness: "codex"}
+	ppCodexBad := sb.panePaths(pCodexBad.ID)
+	if err := os.MkdirAll(ppCodexBad.ownDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(ppCodexBad.ownDir, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sb.paneSrtCommand(ws, pCodexBad, rawCodexCmd); err == nil {
+		t.Fatal("codex pane with symlinked ownDir/codex must fail closed")
 	}
 
 	// 3. Cleanup removes spec, control socket, and violations files; non-permanent
@@ -1590,6 +1640,9 @@ func TestSessionSrtSpecCodex(t *testing.T) {
 	if !slices.Contains(spec.DenyRead, hostCodex) {
 		t.Errorf("codex DenyRead missing ~/.codex: %v", spec.DenyRead)
 	}
+	if !slices.Contains(spec.CheckHiddenPaths, hostCodex) {
+		t.Errorf("codex CheckHiddenPaths missing ~/.codex: %v", spec.CheckHiddenPaths)
+	}
 	if slices.Contains(spec.AllowWrite, hostCodex) || slices.Contains(spec.AllowWrite, filepath.Join(sb.home, ".claude", "projects")) {
 		t.Errorf("codex must not open ~/.codex or ~/.claude/projects: %v", spec.AllowWrite)
 	}
@@ -1600,6 +1653,15 @@ func TestSessionSrtSpecCodex(t *testing.T) {
 	}
 	if env[walls.EnvGoCache] == "" {
 		t.Errorf("Codex SrtEnv must preserve SrtCacheEnv entries: %+v", env)
+	}
+
+	// Tampered symlink inside ownDir/codex fails sessionSrtSpec closed.
+	_ = os.Remove(filepath.Join(codexDir, "auth.json"))
+	if err := os.Symlink(filepath.Join(hostCodex, "auth.json"), filepath.Join(codexDir, "auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	if badSpec, err := sb.sessionSrtSpec(sess, paths); err == nil || badSpec != nil {
+		t.Fatalf("sessionSrtSpec with symlinked codex auth.json = (%+v, %v), want (nil, err)", badSpec, err)
 	}
 }
 
@@ -1680,5 +1742,17 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(escapeDir, "auth.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("escaped write into symlink target dir: %v", err)
+	}
+
+	// Unreadable host seed file fails closed instead of silently skipping seeding.
+	if os.Geteuid() != 0 {
+		ownDir3 := filepath.Join(t.TempDir(), "s3.own")
+		if err := os.Chmod(authSrc, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(authSrc, 0o600) }()
+		if err := ensureCodexHomeDir(home, ownDir3); err == nil {
+			t.Fatal("unreadable host auth.json must fail closed")
+		}
 	}
 }

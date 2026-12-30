@@ -470,14 +470,16 @@ export class AgyAgent {
 
   isCodexAuthError(err) {
     if (!this.isCodex || !err) return false;
-    const msg = String(err.message || err);
+    const msg = typeof err.message === "string" ? err.message : (typeof err === "string" ? err : "");
     if (/authentication required|unauthenticated|invalid_api_key|refresh_token_expired|not signed in/i.test(msg)) return true;
     return err.code === -32000 && (!msg.trim() || /\bauth/i.test(msg));
   }
 
   wrapCodexAuthError(err) {
     if (!this.isCodexAuthError(err)) return err;
-    const raw = err && err.message ? err.message : String(err);
+    const raw = (err && typeof err.message === "string" && err.message)
+      ? err.message
+      : (err && err.code !== undefined ? `code ${err.code}` : String(err));
     const msg = `Codex is not signed in (or its login expired): run 'codex login --device-auth' on this host and restart the session (${raw}).`;
     this.log("! " + msg);
     return new Error(msg, { cause: err });
@@ -731,6 +733,9 @@ export class AgyAgent {
       this.learn({ permissionMode: inForce });
     } catch (err) {
       this.log(`! could not set mode ${targetMode}: ${err.message}`);
+      if (this.isCodex && this.hasFence) {
+        throw new Error(`Codex failed to apply fenced mode ${targetMode}: ${err.message}`, { cause: err });
+      }
       if (want !== "plan") {
         if (this.info.permissionMode === "plan") this.choose("plan");
         return;

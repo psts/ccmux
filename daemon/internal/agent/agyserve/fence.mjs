@@ -85,11 +85,17 @@ function extractPaths(raw, tc) {
   return [...seen];
 }
 
+function shellQuoteArg(s) {
+  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(s)) return s;
+  return "'" + s.replace(/'/g, "'\\''") + "'";
+}
+
 function normalizeCommandValue(v) {
   if (typeof v === "string") return v.trim();
   if (Array.isArray(v)) {
-    const parts = v.filter((x) => typeof x === "string" && x.length > 0);
-    return parts.join(" ").trim();
+    const parts = v.filter((x) => typeof x === "string");
+    if (!parts.some((x) => x.trim().length > 0)) return "";
+    return parts.map(shellQuoteArg).join(" ");
   }
   return "";
 }
@@ -139,9 +145,12 @@ export function mapToolForFence(name, input, tc) {
   }
   if (!raw.file_path) raw.file_path = pickFilePath(raw, tc);
   if (mappedName === "NotebookEdit" && !raw.notebook_path) raw.notebook_path = raw.file_path;
-  const firstCmd = extractCommands(raw)[0];
-  if (firstCmd && typeof raw.command !== "string") raw.command = firstCmd;
-  else if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
+  const normCmd = normalizeCommandValue(raw.command);
+  if (normCmd) raw.command = normCmd;
+  else {
+    const firstCmd = extractCommands(raw)[0];
+    if (firstCmd) raw.command = firstCmd;
+  }
   return { name: mappedName, input: raw };
 }
 
@@ -165,7 +174,7 @@ export function fenceCandidates(name, input, tc) {
     return { name: mapped.name, inputs, missingPath: paths.length === 0, missingCommand: false, cmdCwds: [] };
   }
   if (mapped.name === "Bash") {
-    const cmds = extractCommands(mapped.input);
+    const cmds = [...new Set([...extractCommands(raw), ...extractCommands(mapped.input)])];
     const inputs = cmds.length ? cmds.map((c) => ({ ...mapped.input, command: c })) : [mapped.input];
     return { name: mapped.name, inputs, missingPath: false, missingCommand: cmds.length === 0, cmdCwds: extractCommandCwds(raw) };
   }
