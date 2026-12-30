@@ -21,10 +21,13 @@ import (
 // takes every node with that one for a ccmux host.
 const Tag = "tag:ccmux-public"
 
-// noKey is handed to tsnet where a node must not join: with an empty key it
-// would take one from the daemon's environment (TS_AUTHKEY), which is the
-// daemon's own identity.
-const noKey = "none"
+// noKey is for a node that is in the tailnet already and must not join. It
+// has to be empty: tsnet sends the key it was started with along with every
+// request, a logout too, and Tailscale has refused a logout over it. With an
+// empty key tsnet looks in the daemon's environment (TS_AUTHKEY), so a node
+// the tailnet had dropped could come back as something else: listen checks
+// for that before it serves, and Remove logs it out like any other.
+const noKey = ""
 
 const upFor = 90 * time.Second
 

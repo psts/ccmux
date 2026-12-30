@@ -57,8 +57,11 @@ once. Rules: `internal/publicshare`; rows: `store/publicshares.go`; routes:
   removes one that was away for long.
 - **The secret goes in `AuthKey`.** tsnet reads `AuthKey`, then `TS_AUTHKEY`
   from the environment, and only then `ClientSecret`: a daemon started with
-  that variable would join a public node under its own identity. For the same
-  reason a node that must not join gets a key that is no key.
+  that variable would join a public node under its own identity.
+- **Never start a saved node with a made-up key.** tsnet sends its key with
+  every request, a logout too. Tailscale mostly ignores it for a node it
+  knows, but refused a logout over it once ("invalid key: unable to validate
+  API key"). A node that is in already gets no key.
 - **A node checks what it is before it serves:** its name and its one tag. A
   name with "-1" after it would not be the link's.
 - **Public DNS is asked at the domain's own servers first** (`dns.go`). A

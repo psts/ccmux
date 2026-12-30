@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"tailscale.com/ipn"
 )
 
 // The real thing: nodes in the tailnet, visited from the open internet.
@@ -157,7 +158,14 @@ func TestLiveAShareFromTheInternet(t *testing.T) {
 		t.Fatal(err)
 	}
 	cut(t, c)
-	r.until("the node has left", func() bool { return r.row(v.ID) == nil })
+	stopped := time.Now()
+	for r.row(v.ID) != nil {
+		if time.Since(stopped) > partFor {
+			t.Fatal("the node has not left: ", r.logs)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Logf("the node left in %s", time.Since(stopped).Round(100*time.Millisecond))
 	if res, _, err := fetch(t, link, nil); err == nil {
 		t.Fatal("the link still answers: ", res.StatusCode)
 	}
@@ -179,11 +187,24 @@ func free(t *testing.T, nodes *Tailnet, name, key string) {
 }
 
 func TestLiveANodeThatDoesNotRunIsRemoved(t *testing.T) {
+	for what, halfway := range map[string]bool{"stopped": false, "a logout that failed": true} {
+		t.Run(what, func(t *testing.T) { removed(t, halfway) })
+	}
+}
+
+func removed(t *testing.T, halfway bool) {
 	nodes, key := liveNet(t)
 	name := newLabel()
 	n, err := nodes.Open(t.Context(), name, key)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if halfway {
+		// As a logout leaves it that did not reach Tailscale.
+		out := &ipn.MaskedPrefs{WantRunningSet: true, LoggedOutSet: true, Prefs: ipn.Prefs{LoggedOut: true}}
+		if _, err := n.(*tsNode).lc.EditPrefs(t.Context(), out); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_ = n.Close()
 	for range 2 { // the second time there is nothing left to do
