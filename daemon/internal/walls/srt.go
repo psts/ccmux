@@ -760,6 +760,7 @@ func SrtStrictDenyRead(o StrictDenyReadOpts) []string {
 			filepath.Join(o.Home, ".config", "gh"),
 			filepath.Join(o.Home, ".config", "opencode"),
 			filepath.Join(o.Home, ".local", "share", "opencode"),
+			filepath.Join(o.Home, ".codex"),
 			filepath.Join(o.Home, ".aws"),
 			filepath.Join(o.Home, ".claude", ".credentials.json"),
 		)

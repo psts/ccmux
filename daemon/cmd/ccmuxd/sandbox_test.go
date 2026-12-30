@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/devhost"
@@ -1586,6 +1587,9 @@ func TestSessionSrtSpecCodex(t *testing.T) {
 	if !slices.Contains(spec.DenyWrite, hostCodex) {
 		t.Errorf("codex DenyWrite missing ~/.codex: %v", spec.DenyWrite)
 	}
+	if !slices.Contains(spec.DenyRead, hostCodex) {
+		t.Errorf("codex DenyRead missing ~/.codex: %v", spec.DenyRead)
+	}
 	if slices.Contains(spec.AllowWrite, hostCodex) || slices.Contains(spec.AllowWrite, filepath.Join(sb.home, ".claude", "projects")) {
 		t.Errorf("codex must not open ~/.codex or ~/.claude/projects: %v", spec.AllowWrite)
 	}
@@ -1596,5 +1600,85 @@ func TestSessionSrtSpecCodex(t *testing.T) {
 	}
 	if env[walls.EnvGoCache] == "" {
 		t.Errorf("Codex SrtEnv must preserve SrtCacheEnv entries: %+v", env)
+	}
+}
+
+func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
+	home := t.TempDir()
+	ownDir := filepath.Join(t.TempDir(), "s1.own")
+	hostCodex := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(hostCodex, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	authSrc := filepath.Join(hostCodex, "auth.json")
+	if err := os.WriteFile(authSrc, []byte(`{"token":"v1"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Missing config.toml and models_cache.json are optional; initial seed copies auth.json.
+	if err := ensureCodexHomeDir(home, ownDir); err != nil {
+		t.Fatalf("initial seed: %v", err)
+	}
+	authDst := filepath.Join(ownDir, "codex", "auth.json")
+	got, err := os.ReadFile(authDst)
+	if err != nil || string(got) != `{"token":"v1"}` {
+		t.Fatalf("initial auth.json = %q %v", got, err)
+	}
+
+	// Newer sandbox copy is preserved against older host copy.
+	if err := os.WriteFile(authDst, []byte(`{"token":"sandbox-newer"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	_ = os.Chtimes(authSrc, old, old)
+	if err := ensureCodexHomeDir(home, ownDir); err != nil {
+		t.Fatalf("preserve newer: %v", err)
+	}
+	if got, _ := os.ReadFile(authDst); string(got) != `{"token":"sandbox-newer"}` {
+		t.Fatalf("newer sandbox copy overwritten: %q", got)
+	}
+
+	// Newer host copy refreshes sandbox copy atomically.
+	if err := os.WriteFile(authSrc, []byte(`{"token":"v2"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(time.Minute)
+	_ = os.Chtimes(authSrc, future, future)
+	if err := ensureCodexHomeDir(home, ownDir); err != nil {
+		t.Fatalf("refresh from newer host: %v", err)
+	}
+	if got, _ := os.ReadFile(authDst); string(got) != `{"token":"v2"}` {
+		t.Fatalf("refreshed auth.json = %q, want v2", got)
+	}
+
+	// Symlinked seed file inside ownDir/codex fails closed without touching victim file.
+	victim := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(victim, []byte("untouched"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Remove(authDst)
+	if err := os.Symlink(victim, authDst); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureCodexHomeDir(home, ownDir); err == nil {
+		t.Fatal("symlinked auth.json must fail closed")
+	}
+	if got, _ := os.ReadFile(victim); string(got) != "untouched" {
+		t.Fatalf("victim file was modified through symlink: %q", got)
+	}
+
+	// Symlinked <ownDir>/codex directory fails closed without writing outside sandbox.
+	escapeDir := t.TempDir()
+	ownDir2 := filepath.Join(t.TempDir(), "s2.own")
+	if err := os.MkdirAll(ownDir2, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(escapeDir, filepath.Join(ownDir2, "codex")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ensureCodexHomeDir(home, ownDir2); err == nil {
+		t.Fatal("symlinked codex dir must fail closed")
+	}
+	if _, err := os.Stat(filepath.Join(escapeDir, "auth.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("escaped write into symlink target dir: %v", err)
 	}
 }

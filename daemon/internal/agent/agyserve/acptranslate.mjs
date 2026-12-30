@@ -26,14 +26,10 @@ export function ccmuxToAcpMode(mode, availableModes = []) {
 
 export function ccmuxToCodexMode(mode, { autoApprove = false, externalSandbox = false, hasFence = false, availableModes = [] } = {}) {
   if (mode === "plan") return "read-only";
-  if (hasFence) return "workspace-write";
-  if (mode === "auto") {
-    const wantFull = !!(autoApprove || externalSandbox);
-    if (wantFull && (!availableModes.length || availableModes.includes("agent-full-access"))) return "agent-full-access";
-    if (!availableModes.length || availableModes.includes("agent")) return "agent";
-    if (availableModes.includes("agent-full-access")) return "agent-full-access";
-  }
-  return "workspace-write";
+  if (hasFence || mode !== "auto") return "workspace-write";
+  const has = (m) => !availableModes.length || availableModes.includes(m);
+  const order = autoApprove || externalSandbox ? ["agent-full-access", "agent"] : ["agent", "agent-full-access"];
+  return order.find(has) || "workspace-write";
 }
 
 // modesFromSessionResult returns the ACP mode IDs advertised by session/new,
@@ -164,35 +160,38 @@ const CODEX_DEFAULT_MODELS = [
   "gpt-5.5",
 ];
 
+function parseCodexModelEntry(m, seen) {
+  if (!m || m.visibility === "hide") return null;
+  const slug = String(m.slug || "").trim();
+  if (!slug || seen.has(slug)) return null;
+  seen.add(slug);
+  const efforts = [];
+  const levels = Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : [];
+  for (const lvl of levels) {
+    const e = String(lvl?.effort || "").trim();
+    if (e && !efforts.includes(e)) efforts.push(e);
+  }
+  const entry = { value: slug, name: String(m.display_name || slug), model: slug };
+  if (efforts.length) entry.efforts = efforts;
+  return entry;
+}
+
 // parseCodexModelsCache parses ~/.codex/models_cache.json into ccmux model
 // descriptors, excluding models with visibility === "hide" and falling back
 // to CODEX_DEFAULT_MODELS when the cache is missing, invalid, or empty.
-export function parseCodexModelsCache(jsonText) {
+export function parseCodexModelsCache(jsonText, warn = () => {}) {
   const fallback = () => CODEX_DEFAULT_MODELS.map((slug) => ({ value: slug, name: slug, model: slug }));
   if (!jsonText || !String(jsonText).trim()) return fallback();
   let parsed;
   try {
     parsed = JSON.parse(String(jsonText));
-  } catch {
+  } catch (err) {
+    warn(`codex models_cache.json is not valid JSON (${err && err.message ? err.message : err}); using built-in defaults`);
     return fallback();
   }
   const raw = Array.isArray(parsed?.models) ? parsed.models : [];
   const seen = new Set();
-  const out = [];
-  for (const m of raw) {
-    if (!m || m.visibility === "hide") continue;
-    const slug = String(m.slug || "").trim();
-    if (!slug || seen.has(slug)) continue;
-    seen.add(slug);
-    const efforts = [];
-    for (const lvl of Array.isArray(m.supported_reasoning_levels) ? m.supported_reasoning_levels : []) {
-      const e = String(lvl?.effort || "").trim();
-      if (e && !efforts.includes(e)) efforts.push(e);
-    }
-    const entry = { value: slug, name: String(m.display_name || slug), model: slug };
-    if (efforts.length) entry.efforts = efforts;
-    out.push(entry);
-  }
+  const out = raw.map((m) => parseCodexModelEntry(m, seen)).filter(Boolean);
   return out.length ? out : fallback();
 }
 
@@ -290,8 +289,19 @@ export function toolNameOf(tc) {
   if (kindNames[tc.kind]) return kindNames[tc.kind];
   if (tc.title && plainName.test(tc.title)) return tc.title;
   const raw = tc.rawInput && typeof tc.rawInput === "object" ? tc.rawInput : {};
-  if (raw.CommandLine || raw.command) return "run_command";
+  if (raw.CommandLine || raw.command || raw.cmd) return "run_command";
   return tc.title || tc.kind || "tool";
+}
+
+function commandLineOf(input) {
+  for (const v of [input.CommandLine, input.command, input.cmd]) {
+    if (typeof v === "string" && v.trim()) return v;
+    if (Array.isArray(v)) {
+      const s = v.filter((x) => typeof x === "string" && x.length > 0).join(" ");
+      if (s.trim()) return s;
+    }
+  }
+  return "";
 }
 
 function firstLine(s) {
@@ -307,8 +317,8 @@ function capped(s) {
 // command, since a card that shows only its first line would get a yes for
 // the rest; an MCP tool's server, name and arguments; else agy's title.
 function askedAbout(tc, input, tool) {
-  const line = input.CommandLine || input.command;
-  if (line && typeof line === "string") return capped(line);
+  const line = commandLineOf(input);
+  if (line) return capped(line);
   if (tool === "call_mcp_tool") return capped(`${input.ServerName}: ${input.ToolName} ${JSON.stringify(input.Arguments ?? {})}`);
   if (tool.startsWith("mcp_")) return capped(`${tool} ${JSON.stringify(input)}`);
   return firstLine(tc.title || input.Path || input.TargetFile || tool);

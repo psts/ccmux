@@ -1,9 +1,11 @@
 package main
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -551,7 +553,10 @@ func (s *sandbox) sshAgentSocketsForSpec(sshSock string) []string {
 
 func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, res resolvedSessionSandbox) (allowWrite, denyWrite []string, checkWriteDir string, err error) {
 	ownDir := paths.OwnDir(sess.ID)
-	allowWrite, denyWrite = s.srtHarnessPaths(sess, ownDir)
+	allowWrite, denyWrite, err = s.srtHarnessPaths(sess, ownDir)
+	if err != nil {
+		return nil, nil, "", err
+	}
 	if s.home != "" {
 		denyWrite = append(denyWrite, filepath.Join(s.home, ".ssh"))
 	}
@@ -831,66 +836,129 @@ func ensureOpenCodeXDGDirs(ownDir string) {
 	}
 }
 
-func ensureCodexHomeDir(home, ownDir string) {
+func ensureRealSubdir(root *os.Root, name string) error {
+	fi, err := root.Lstat(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return root.Mkdir(name, 0o700)
+	}
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsDir() {
+		return fmt.Errorf("sandbox: %s is not a real directory", name)
+	}
+	return nil
+}
+
+func ensureCodexHomeDir(home, ownDir string) error {
 	if ownDir == "" {
-		return
+		return nil
 	}
-	dstDir := filepath.Join(ownDir, "codex")
-	if err := os.MkdirAll(dstDir, 0o700); err != nil {
-		log.Printf("sandbox: a folder Codex needs behind walls could not be made: %v", err)
-		return
+	if err := os.MkdirAll(ownDir, 0o700); err != nil {
+		return fmt.Errorf("sandbox: creating Codex ownDir: %w", err)
 	}
+	ownRoot, err := os.OpenRoot(ownDir)
+	if err != nil {
+		return fmt.Errorf("sandbox: opening Codex ownDir: %w", err)
+	}
+	defer ownRoot.Close()
+	if err := ensureRealSubdir(ownRoot, "codex"); err != nil {
+		return fmt.Errorf("sandbox: preparing Codex home dir: %w", err)
+	}
+	codexRoot, err := ownRoot.OpenRoot("codex")
+	if err != nil {
+		return fmt.Errorf("sandbox: opening Codex home dir: %w", err)
+	}
+	defer codexRoot.Close()
 	if home == "" {
-		return
+		return nil
 	}
 	srcDir := filepath.Join(home, ".codex")
 	for _, name := range []string{"auth.json", "config.toml", "models_cache.json"} {
-		seedCodexFile(filepath.Join(srcDir, name), filepath.Join(dstDir, name))
+		if err := seedCodexFile(codexRoot, filepath.Join(srcDir, name), name); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
-func seedCodexFile(src, dst string) {
-	sfi, err := os.Stat(src)
-	if err != nil || sfi.IsDir() {
-		return
+func writeRootTempAndRename(root *os.Root, name string, data []byte) error {
+	var rb [8]byte
+	if _, err := rand.Read(rb[:]); err != nil {
+		return fmt.Errorf("sandbox: random temp name for %s: %w", name, err)
 	}
-	if dfi, err := os.Stat(dst); err == nil && !dfi.ModTime().Before(sfi.ModTime()) {
-		return
+	tmp := fmt.Sprintf(".%s.%s.tmp", name, hex.EncodeToString(rb[:]))
+	f, err := root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("sandbox: creating temp %s for Codex: %w", name, err)
+	}
+	_, werr := f.Write(data)
+	cerr := f.Close()
+	if werr != nil || cerr != nil {
+		_ = root.Remove(tmp)
+		if werr != nil {
+			return fmt.Errorf("sandbox: writing %s for Codex: %w", name, werr)
+		}
+		return fmt.Errorf("sandbox: closing %s for Codex: %w", name, cerr)
+	}
+	if err := root.Rename(tmp, name); err != nil {
+		_ = root.Remove(tmp)
+		return fmt.Errorf("sandbox: installing %s for Codex: %w", name, err)
+	}
+	return nil
+}
+
+func seedCodexFile(codexRoot *os.Root, src, name string) error {
+	sfi, err := os.Stat(src)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		log.Printf("sandbox: stat %s for Codex seed: %v", name, err)
+		return nil
+	}
+	if sfi.IsDir() {
+		return nil
+	}
+	dfi, err := codexRoot.Lstat(name)
+	if err == nil {
+		if !dfi.Mode().IsRegular() {
+			return fmt.Errorf("sandbox: Codex seed target %s is not a regular file", name)
+		}
+		if !dfi.ModTime().Before(sfi.ModTime()) {
+			return nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("sandbox: checking Codex seed target %s: %w", name, err)
 	}
 	data, err := os.ReadFile(src)
 	if err != nil {
-		log.Printf("sandbox: reading %s for Codex seed: %v", filepath.Base(src), err)
-		return
+		log.Printf("sandbox: reading %s for Codex seed: %v", name, err)
+		return nil
 	}
-	tmp := dst + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		log.Printf("sandbox: seeding %s for Codex: %v", filepath.Base(src), err)
-		return
-	}
-	if err := os.Rename(tmp, dst); err != nil {
-		_ = os.Remove(tmp)
-		log.Printf("sandbox: seeding %s for Codex: %v", filepath.Base(src), err)
-	}
+	return writeRootTempAndRename(codexRoot, name, data)
 }
 
-func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allowWrite, denyWrite []string) {
+func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allowWrite, denyWrite []string, err error) {
 	switch sess.SDKName() {
 	case store.SDKAntigravity:
 		if err := walls.MakeAntigravityFolders(s.home); err != nil {
 			log.Printf("sandbox: a folder Antigravity needs behind walls could not be made: %v", err)
 		}
-		return walls.SrtAntigravityWrite(s.home, ownDir), walls.SrtAntigravityDenyWrite(s.home)
+		return walls.SrtAntigravityWrite(s.home, ownDir), walls.SrtAntigravityDenyWrite(s.home), nil
 	case store.SDKOpenCode:
 		ensureOpenCodeXDGDirs(ownDir)
-		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home)
+		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home), nil
 	case store.SDKCodex:
-		ensureCodexHomeDir(s.home, ownDir)
-		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home)
+		if err := ensureCodexHomeDir(s.home, ownDir); err != nil {
+			return nil, nil, err
+		}
+		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home), nil
 	default:
 		if err := walls.MakeClaudeFolders(s.home); err != nil {
 			log.Printf("sandbox: a folder Claude Code needs behind walls could not be made: %v", err)
 		}
-		return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home)
+		return walls.SrtClaudeWrite(s.home, ownDir), walls.SrtClaudeDenyWrite(s.home), nil
 	}
 }
 
@@ -924,6 +992,7 @@ func (s *sandbox) srtHiddenChecks(ctlSock, sshOptIn string) []string {
 		filepath.Join(s.home, ".claude", ".credentials.json"),
 		filepath.Join(s.home, ".config", "opencode"),
 		filepath.Join(s.home, ".local", "share", "opencode"),
+		filepath.Join(s.home, ".codex"),
 		ctlSock,
 		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", uid)),
 		fmt.Sprintf("/run/user/%d/bus", uid),

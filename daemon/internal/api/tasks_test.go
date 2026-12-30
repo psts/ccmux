@@ -930,6 +930,11 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "bad sdk", Plan: "p", SDK: strp("bogus")}); status != 400 {
 		t.Fatalf("filing with unknown sdk = %d, want 400", status)
 	}
+	for _, unsupported := range []string{store.SDKCodex, store.SDKOpenCode} {
+		if _, status, err := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "no " + unsupported, Plan: "p", SDK: strp(unsupported)}); status != 400 || err == nil || !strings.Contains(err.Error(), "not supported for task builders") {
+			t.Fatalf("filing with %s sdk = %d %v, want 400", unsupported, status, err)
+		}
+	}
 
 	s.SetSDKCatalog(stubSDKCatalog{agy: true})
 	call(t, s, agyFiler, paneTaskReq{Action: "file", Title: "from agy", Plan: "p"})

@@ -442,4 +442,24 @@ test("infoFromSessionResult and mode helpers support codex runtime", () => {
   assert.equal(ccmuxToCodexMode("auto", { externalSandbox: true }), "agent-full-access");
   assert.equal(ccmuxToCodexMode("auto", { autoApprove: true }), "agent-full-access");
   assert.equal(ccmuxToCodexMode("auto", { externalSandbox: true, hasFence: true }), "workspace-write");
+  assert.equal(ccmuxToCodexMode("plan", { hasFence: true }), "read-only");
+  assert.equal(ccmuxToCodexMode("auto", { externalSandbox: true, availableModes: ["read-only", "workspace-write", "agent"] }), "agent");
+  assert.equal(ccmuxToCodexMode("auto", { externalSandbox: false, availableModes: ["read-only", "agent-full-access"] }), "agent-full-access");
+  assert.equal(ccmuxToCodexMode("auto", { availableModes: ["read-only", "workspace-write"] }), "workspace-write");
+
+  const warnings = [];
+  const fb = parseCodexModelsCache("{bad json", (w) => warnings.push(w));
+  assert.ok(fb.length >= 5 && warnings.length === 1 && /not valid JSON/.test(warnings[0]));
+
+  const cardCmd = permissionFromACP("p1", "s1", {
+    toolCall: { toolCallId: "t1", name: "exec_command", rawInput: { cmd: "git status && echo line2" } },
+    options: [{ optionId: "a1", kind: "allow_once" }, { optionId: "a2", kind: "allow_always" }],
+  }, { noAlways: true });
+  assert.equal(cardCmd.request.patterns[0], "git status && echo line2");
+  assert.deepEqual(cardCmd.request.always, []);
+  const cardArr = permissionFromACP("p2", "s1", {
+    toolCall: { toolCallId: "t2", name: "shell_command", rawInput: { command: ["bash", "-lc", "ls -la"] } },
+    options: [{ optionId: "a1", kind: "allow_once" }],
+  });
+  assert.equal(cardArr.request.patterns[0], "bash -lc ls -la");
 });

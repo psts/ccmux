@@ -263,6 +263,9 @@ func (s *sandbox) paneHarnessSrt(harnessName, ownDir string) (allowWrite, denyWr
 	case "opencode":
 		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home), mergeEnvMaps(env, walls.SrtOpenCodeEnv(ownDir))
 	case "codex":
+		if err := ensureCodexHomeDir(s.home, ownDir); err != nil {
+			log.Printf("sandbox: preparing Codex home for pane: %v", err)
+		}
 		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home), mergeEnvMaps(env, walls.SrtCodexEnv(ownDir))
 	case harness.Builtin:
 		if err := walls.MakeClaudeFolders(s.home); err != nil {

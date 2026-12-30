@@ -160,8 +160,15 @@ function cmdModels(o) {
   if (o.runtime === "codex") {
     const cachePath = o.codexModelsCache || join(process.env.CODEX_HOME || join(homedir(), ".codex"), "models_cache.json");
     let raw = "";
-    try { raw = readFileSync(cachePath, "utf8"); } catch {}
-    process.stdout.write(JSON.stringify(parseCodexModelsCache(raw)) + "\n");
+    try {
+      raw = readFileSync(cachePath, "utf8");
+    } catch (err) {
+      if (o.codexModelsCache || err?.code !== "ENOENT") {
+        process.stderr.write(`codex models cache unreadable (${cachePath}): ${err?.message || err}\n`);
+      }
+    }
+    const models = parseCodexModelsCache(raw, (w) => process.stderr.write(w + "\n"));
+    process.stdout.write(JSON.stringify(models) + "\n");
     return;
   }
   const out = execFileSync(o.agy || "agy", ["models"], { encoding: "utf8", timeout: 15000 });

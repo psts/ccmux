@@ -13,8 +13,8 @@ import { plainRead } from "../claudeserve/readcommands.mjs";
 
 const FENCE_HOOK_TIMEOUT_SECONDS = 120;
 
-const fenceRun = new Set(["run_command", "bash", "shell"]);
-const fenceEdit = new Set(["edit", "edit_file", "replace_file_content", "multi_replace_file_content"]);
+const fenceRun = new Set(["run_command", "bash", "shell", "exec_command", "shell_command", "local_shell"]);
+const fenceEdit = new Set(["edit", "edit_file", "replace_file_content", "multi_replace_file_content", "apply_patch"]);
 const fenceWrite = new Set(["write", "write_file", "create_file", "write_to_file", "delete_file", "remove_file", "move_file", "rename_file", "generate_image"]);
 const fenceRead = new Set(["read", "read_file", "view_file"]);
 const isolatedWorkspaces = new Set(["branch", "share"]);
@@ -53,7 +53,7 @@ function fenceName(name, kind, raw) {
   if (kind === "edit") return "Edit";
   if (kind === "delete" || kind === "move") return "Write";
   if (kind === "read") return "Read";
-  if (raw.CommandLine) return "Bash";
+  if (raw.CommandLine || raw.cmd || Array.isArray(raw.command)) return "Bash";
   return name;
 }
 
@@ -85,14 +85,25 @@ function extractPaths(raw, tc) {
   return [...seen];
 }
 
+function normalizeCommandValue(v) {
+  if (typeof v === "string") return v.trim();
+  if (Array.isArray(v)) {
+    const parts = v.filter((x) => typeof x === "string" && x.length > 0);
+    return parts.join(" ").trim();
+  }
+  return "";
+}
+
 function extractCommands(raw) {
   const seen = new Set();
   const add = (v) => {
-    if (typeof v === "string" && v.trim()) seen.add(v);
+    const s = normalizeCommandValue(v);
+    if (s) seen.add(s);
   };
   if (raw && typeof raw === "object") {
     add(raw.CommandLine);
     add(raw.command);
+    add(raw.cmd);
   }
   return [...seen];
 }
@@ -128,14 +139,17 @@ export function mapToolForFence(name, input, tc) {
   }
   if (!raw.file_path) raw.file_path = pickFilePath(raw, tc);
   if (mappedName === "NotebookEdit" && !raw.notebook_path) raw.notebook_path = raw.file_path;
-  if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
+  const firstCmd = extractCommands(raw)[0];
+  if (firstCmd && typeof raw.command !== "string") raw.command = firstCmd;
+  else if (raw.CommandLine && !raw.command) raw.command = raw.CommandLine;
   return { name: mappedName, input: raw };
 }
 
 // fenceCandidates expands a mapped tool call into every (name, input) pair
 // that must pass the fence: every path field on write tools (including both
 // SourcePath and DestinationPath on move/rename and any shadowed keys) and
-// every command field on shell tools (both CommandLine and command).
+// every command field on shell tools (CommandLine, command, and cmd, string
+// or array).
 export function fenceCandidates(name, input, tc) {
   const mapped = mapToolForFence(name, input, tc);
   const raw = input && typeof input === "object" ? input : {};
@@ -143,19 +157,19 @@ export function fenceCandidates(name, input, tc) {
   if (field) {
     const paths = extractPaths(raw, tc);
     const inputs = paths.map((p) => ({ ...mapped.input, [field]: p, file_path: p }));
-    return { name: mapped.name, inputs, missingPath: paths.length === 0, cmdCwds: [] };
+    return { name: mapped.name, inputs, missingPath: paths.length === 0, missingCommand: false, cmdCwds: [] };
   }
   if (mapped.name === "Read") {
     const paths = extractPaths(raw, tc);
     const inputs = paths.map((p) => ({ ...mapped.input, file_path: p }));
-    return { name: mapped.name, inputs, missingPath: paths.length === 0, cmdCwds: [] };
+    return { name: mapped.name, inputs, missingPath: paths.length === 0, missingCommand: false, cmdCwds: [] };
   }
   if (mapped.name === "Bash") {
     const cmds = extractCommands(mapped.input);
     const inputs = cmds.length ? cmds.map((c) => ({ ...mapped.input, command: c })) : [mapped.input];
-    return { name: mapped.name, inputs, missingPath: false, cmdCwds: extractCommandCwds(raw) };
+    return { name: mapped.name, inputs, missingPath: false, missingCommand: cmds.length === 0, cmdCwds: extractCommandCwds(raw) };
   }
-  return { name: mapped.name, inputs: [mapped.input], missingPath: false, cmdCwds: [] };
+  return { name: mapped.name, inputs: [mapped.input], missingPath: false, missingCommand: false, cmdCwds: [] };
 }
 
 function inside(path, root) {

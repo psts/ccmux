@@ -470,14 +470,17 @@ export class AgyAgent {
 
   isCodexAuthError(err) {
     if (!this.isCodex || !err) return false;
-    return err.code === -32000 || /authentication required/i.test(String(err.message || err));
+    const msg = String(err.message || err);
+    if (/authentication required|unauthenticated|invalid_api_key|refresh_token_expired|not signed in/i.test(msg)) return true;
+    return err.code === -32000 && (!msg.trim() || /\bauth/i.test(msg));
   }
 
   wrapCodexAuthError(err) {
     if (!this.isCodexAuthError(err)) return err;
-    const msg = "Codex is not signed in (or its login expired): run 'codex login --device-auth' on this host and restart the session.";
+    const raw = err && err.message ? err.message : String(err);
+    const msg = `Codex is not signed in (or its login expired): run 'codex login --device-auth' on this host and restart the session (${raw}).`;
     this.log("! " + msg);
-    return new Error(msg);
+    return new Error(msg, { cause: err });
   }
 
   buildClient(appendText = "") {
@@ -717,7 +720,7 @@ export class AgyAgent {
   }
 
   async applyInitialMode() {
-    if (!this.o.permissionMode && !this.hasFence) return;
+    if (!this.o.permissionMode && !this.hasFence && !this.isCodex) return;
     const want = this.o.permissionMode || (this.isNonAgy ? "auto" : this.settingsDefaultMode || "default");
     const targetMode = this.acpTargetMode(want);
     try {
@@ -728,7 +731,10 @@ export class AgyAgent {
       this.learn({ permissionMode: inForce });
     } catch (err) {
       this.log(`! could not set mode ${targetMode}: ${err.message}`);
-      if (want !== "plan") return;
+      if (want !== "plan") {
+        if (this.info.permissionMode === "plan") this.choose("plan");
+        return;
+      }
       // agent is still in its default mode, so it is not planning: ask.
       this.choose(this.canAsk() ? (this.isNonAgy ? "auto" : "default") : "auto");
       this.learn({ permissionMode: this.chosenMode });
@@ -819,9 +825,15 @@ export class AgyAgent {
   // Fail-closed: any unexpected error or missing write path refuses the call.
   async checkFence(name, input, tc = {}) {
     try {
-      const { name: mappedName, inputs, missingPath, cmdCwds } = fenceCandidates(name, input, tc);
+      const { name: mappedName, inputs, missingPath, missingCommand, cmdCwds } = fenceCandidates(name, input, tc);
       if (missingPath && mappedName !== "Read" && this.hasFence) {
         const reason = "ccmux: write tool call is missing a target path, so it is refused.";
+        this.log(`read only: ${mappedName} refused: ${reason}`);
+        this.emit(this.transcript.note(reason, "warning"));
+        return { decision: "deny", reason };
+      }
+      if (missingCommand && this.hasFence) {
+        const reason = "ccmux: shell command tool call is missing a command line, so it is refused.";
         this.log(`read only: ${mappedName} refused: ${reason}`);
         this.emit(this.transcript.note(reason, "warning"));
         return { decision: "deny", reason };

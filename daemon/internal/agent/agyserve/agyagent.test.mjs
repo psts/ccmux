@@ -2010,6 +2010,7 @@ test("AgyAgent with codex runtime spawns codex-acp with empty args, passes syste
     assert.equal(agent.info.codexVersion, "2.18.0");
     assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "model" && c[3] === "gpt-5.6-sol-max"));
     assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "thought_level" && c[3] === "ultra"));
+    assert.ok(calls.some((c) => c[0] === "setConfigOption" && c[2] === "mode" && c[3] === "agent-full-access"), "Codex applies initial mode on startup even with default permissionMode");
 
     // Mode switching uses setConfigOption("mode", ...) with Codex mode names.
     await agent.setMode("plan");
@@ -2031,28 +2032,64 @@ test("AgyAgent with codex runtime spawns codex-acp with empty args, passes syste
     // Rewind refused cleanly.
     await assert.rejects(agent.rewind("msg-1", false), /rewind is not supported on Codex sessions yet/);
 
-    // Read-only fence denies writes even in auto mode.
+    // Fences cover Codex tool shapes (apply_patch without kind, exec_command with cmd, array command, missing command).
+    const permOpts = [
+      { optionId: "allow1", kind: "allow_once" },
+      { optionId: "always1", kind: "allow_always" },
+      { optionId: "deny1", kind: "reject_once" },
+    ];
     agent.o.readOnly = true;
-    const permOpts = [{ optionId: "allow1", kind: "allow_once" }, { optionId: "deny1", kind: "reject_once" }];
-    const roDeny = await spawnedOpts.onRequest("session/request_permission", {
-      toolCall: { toolCallId: "c1", kind: "edit", title: "Edit a.go", rawInput: { path: join(tmp, "a.go") } },
+    const patchDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "c1", name: "apply_patch", title: "Patch a.go", rawInput: { path: join(tmp, "a.go") } },
       options: permOpts,
     });
-    assert.deepEqual(roDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+    assert.deepEqual(patchDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+
+    agent.o.readOnly = false;
+    agent.o.keepOut = "/repo";
+    const cmdDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "c2", name: "exec_command", rawInput: { cmd: "rm -f /repo/secret.txt" } },
+      options: permOpts,
+    });
+    assert.deepEqual(cmdDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+    const arrDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "c3", name: "shell_command", rawInput: { command: ["bash", "-lc", "echo x > /repo/a"] } },
+      options: permOpts,
+    });
+    assert.deepEqual(arrDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
+    const emptyCmdDeny = await spawnedOpts.onRequest("session/request_permission", {
+      toolCall: { toolCallId: "c4", name: "local_shell", rawInput: {} },
+      options: permOpts,
+    });
+    assert.deepEqual(emptyCmdDeny, { outcome: { outcome: "selected", optionId: "deny1" } });
 
     await agent.shutdown();
 
-    // Auth error (-32000) wraps into actionable login message.
+    // Auth error (-32000 "Authentication required") preserves cause & message on newSession and resume/load,
+    // while non-auth -32000 errors are NOT misclassified as login failures.
     authFail = true;
+    const state2 = join(tmp, "s2.state.json");
+    writeFileSync(state2, JSON.stringify({ acpSessions: { "conv-cx2": "old-cx-id" } }));
+    let loadErr = Object.assign(new Error("Authentication required"), { code: -32000 });
+    const origLoad = acp.loadSession;
+    acp.loadSession = async () => { throw loadErr; };
     const agent2 = new AgyAgent(parseAgyArgs([
-      "--runtime", "codex", "--socket", join(tmp, "s2.sock"), "--state", join(tmp, "s2.state.json"), "--session-auto", "conv-cx2",
+      "--runtime", "codex", "--socket", join(tmp, "s2.sock"), "--state", state2, "--session-auto", "conv-cx2",
     ]), {
       cwd: tmp, env: {},
       readFile: (p, enc) => readFileSync(p, enc), writeFile: (p, t) => writeFileSync(p, t), rename: renameSync,
       exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
       createACPClient: () => acp,
     });
-    await assert.rejects(agent2.preload(), /codex login --device-auth/);
+    await assert.rejects(agent2.preload(), (e) => /codex login --device-auth/.test(e.message) && /Authentication required/.test(e.message) && e.cause === loadErr);
+    assert.equal(agent2.acpSessionId, "old-cx-id", "auth error on resume/load preserves persisted acpSessionId");
+
+    // Non-auth -32000 during load falls back to newSession instead of wrapping as a login error.
+    authFail = false;
+    loadErr = Object.assign(new Error("session store corrupt"), { code: -32000 });
+    await agent2.preload();
+    assert.equal(agent2.acpSessionId, "cx-sess-1", "non-auth -32000 falls back to fresh newSession");
+    acp.loadSession = origLoad;
     await agent2.shutdown();
   } finally {
     rmSync(tmp, { recursive: true, force: true });
