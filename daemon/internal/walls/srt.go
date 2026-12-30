@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // LoopbackPortMap forwards sandbox 127.0.0.1:LocalPort to host
@@ -502,24 +503,34 @@ func SrtRepoStandardWrite(repo, sharedRepoDir string) ([]string, error) {
 	return clean(out), nil
 }
 
+func unlinkEmptyPlaceholder(path string) error {
+	err := syscall.Unlink(path)
+	if err == nil || errors.Is(err, syscall.ENOENT) {
+		return nil
+	}
+	if fi, serr := os.Lstat(path); serr == nil && fi.IsDir() {
+		return nil
+	}
+	return err
+}
+
 // ensureGitSealedDir makes sure dir exists as a real directory before srt
 // puts it in denyWrite. Without a directory on disk, bwrap creates a 0-byte
 // regular file as its mount point for --ro-bind /dev/null <dir>, which then
 // breaks git commands (like `git worktree add`) that expect a directory there.
-// A 0-byte regular file left behind by an earlier sandbox run is replaced with
-// a directory; non-empty files or symlinks are never touched.
+// A 0-byte regular file left behind by an earlier sandbox run is unlinked and
+// replaced with a directory; non-empty files or symlinks are never touched.
 func ensureGitSealedDir(dir string) error {
 	fi, err := os.Lstat(dir)
 	if err == nil {
 		if fi.IsDir() {
 			return nil
 		}
-		if fi.Mode().IsRegular() && fi.Size() == 0 {
-			if err := os.Remove(dir); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
-			}
-		} else {
+		if !fi.Mode().IsRegular() || fi.Size() != 0 {
 			return fmt.Errorf("%s exists and is not a directory", dir)
+		}
+		if err := unlinkEmptyPlaceholder(dir); err != nil {
+			return err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err

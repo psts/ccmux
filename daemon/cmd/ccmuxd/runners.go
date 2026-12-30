@@ -113,6 +113,9 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	sb.host.SrtScript = w.agents.EnsureSrtWrap
 	sb.srtWrap = w.agents.EnsureSrtWrap
 	sb.sessions, sb.sockets = paths.State, paths.Runtime
+	if err := sb.ensurePaneSandboxDirs(); err != nil {
+		log.Printf("sandbox: pane sandbox folders: %v", err)
+	}
 	w.mgr.PaneSandbox = sb.paneSrtCommand
 	w.mgr.CleanupPaneSandbox = sb.cleanupPaneSandbox
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {

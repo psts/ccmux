@@ -547,15 +547,37 @@ func TestSrtRepoStandardDenyWriteEnsuresGitDirsAndReplacesPlaceholders(t *testin
 	}
 	dotGit := filepath.Join(repo, ".git")
 
-	// Pre-existing 0-byte placeholder files at .git/worktrees and .git/modules
-	// (left by earlier bwrap runs) are replaced with real directories.
-	for _, sub := range []string{"worktrees", "modules"} {
+	// 1. Fresh repo (missing .git/worktrees and .git/modules): creates all three as real directories.
+	if err := os.RemoveAll(filepath.Join(dotGit, "hooks")); err != nil {
+		t.Fatal(err)
+	}
+	deny, err := SrtRepoStandardDenyWrite(repo)
+	if err != nil {
+		t.Fatalf("fresh SrtRepoStandardDenyWrite: %v", err)
+	}
+	for _, sub := range []string{"hooks", "modules", "worktrees"} {
 		p := filepath.Join(dotGit, sub)
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.IsDir() {
+			t.Fatalf("fresh %s must be a real directory, got fi=%v err=%v", p, fi, err)
+		}
+		if !slices.Contains(deny, p) {
+			t.Errorf("fresh denyWrite missing %s: %v", p, deny)
+		}
+	}
+
+	// 2. Pre-existing 0-byte placeholder files at .git/hooks, .git/modules, and .git/worktrees
+	// (left by earlier bwrap runs) are replaced with real directories.
+	for _, sub := range []string{"hooks", "modules", "worktrees"} {
+		p := filepath.Join(dotGit, sub)
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(p, nil, 0o444); err != nil {
 			t.Fatal(err)
 		}
 	}
-	deny, err := SrtRepoStandardDenyWrite(repo)
+	deny, err = SrtRepoStandardDenyWrite(repo)
 	if err != nil {
 		t.Fatalf("SrtRepoStandardDenyWrite with placeholders: %v", err)
 	}
@@ -570,27 +592,35 @@ func TestSrtRepoStandardDenyWriteEnsuresGitDirsAndReplacesPlaceholders(t *testin
 		}
 	}
 
-	// Non-empty file or symlink at .git/worktrees is refused without touching it.
-	wt := filepath.Join(dotGit, "worktrees")
-	if err := os.Remove(wt); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(wt, []byte("keep"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := SrtRepoStandardDenyWrite(repo); err == nil {
-		t.Fatal("non-empty .git/worktrees file must fail closed")
-	}
-	if got, _ := os.ReadFile(wt); string(got) != "keep" {
-		t.Fatalf("non-empty file altered: %q", got)
-	}
-	if err := os.Remove(wt); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(t.TempDir(), wt); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := SrtRepoStandardDenyWrite(repo); err == nil {
-		t.Fatal("symlinked .git/worktrees must fail closed")
+	// 3. Non-empty file or symlink at hooks, modules, or worktrees fails closed without altering it.
+	for _, sub := range []string{"hooks", "modules", "worktrees"} {
+		p := filepath.Join(dotGit, sub)
+		if err := os.RemoveAll(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SrtRepoStandardDenyWrite(repo); err == nil {
+			t.Fatalf("non-empty .git/%s file must fail closed", sub)
+		}
+		if got, _ := os.ReadFile(p); string(got) != "keep" {
+			t.Fatalf("non-empty .git/%s altered: %q", sub, got)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(t.TempDir(), p); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SrtRepoStandardDenyWrite(repo); err == nil {
+			t.Fatalf("symlinked .git/%s must fail closed", sub)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

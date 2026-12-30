@@ -384,6 +384,7 @@ func (s *sandbox) effectiveSSHOptIn(sess store.RunnerSession, res resolvedSessio
 
 func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) (string, error) {
 	type sigInput struct {
+		Schema          int              `json:"schema,omitempty"`
 		GlobalOn        bool             `json:"globalOn"`
 		Mode            walls.RepoMode   `json:"mode"`
 		GlobalExtra     []string         `json:"globalExtra,omitempty"`
@@ -397,6 +398,8 @@ func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSession
 	}
 	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	if res.globalOn && res.mode != walls.RepoModeOff {
+		// Schema 2: real-directory .git/worktrees & .git/modules seals + pre-created pane-sandbox denyRead.
+		in.Schema = 2
 		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
 		tunnelPorts, err := s.sessionTunnelPorts(sess)
 		if err != nil {
@@ -534,6 +537,18 @@ func (s *sandbox) finishSrtSpec(spec *walls.SrtSpec, own ...string) (*walls.SrtS
 	return spec, nil
 }
 
+func (s *sandbox) ensurePaneSandboxDirs() error {
+	for _, dir := range []string{s.paneStateDir(), s.paneRunDir()} {
+		if dir == "" {
+			continue
+		}
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return fmt.Errorf("pane sandbox folder %s: %w", dir, err)
+		}
+	}
+	return nil
+}
+
 func (s *sandbox) prepareSrtStart() error {
 	if err := s.host.SrtReady(); err != nil {
 		return err
@@ -541,7 +556,7 @@ func (s *sandbox) prepareSrtStart() error {
 	if err := os.MkdirAll(s.caches, 0o700); err != nil {
 		return fmt.Errorf("walled caches folder: %w", err)
 	}
-	return nil
+	return s.ensurePaneSandboxDirs()
 }
 
 func (s *sandbox) sshAgentSocketsForSpec(sshSock string) []string {
@@ -1054,6 +1069,9 @@ func (s *sandbox) jobWalls(n jobs.New) (*walls.Plan, error) {
 	}
 	plan, err := s.base(set)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.ensurePaneSandboxDirs(); err != nil {
 		return nil, err
 	}
 	hide(plan, s.sessions, s.sockets, s.paneStateDir(), s.paneRunDir())

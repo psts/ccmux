@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -109,23 +110,34 @@ func (ExecGit) Unpushed(repo, trunk string) (int, string, error) {
 	return n, upstream, err
 }
 
-// clearWorktreePlaceholder removes a 0-byte regular file at <common-git>/worktrees
-// if an already-running srt/bwrap sandbox created one as a denyWrite mount point
-// before SrtRepoStandardDenyWrite began pre-creating the directory.
-func clearWorktreePlaceholder(repo string) error {
-	common, err := runGit(repo, "rev-parse", "--git-common-dir")
-	if err != nil {
+func unlinkPlaceholderFile(path string) error {
+	err := syscall.Unlink(path)
+	if err == nil || errors.Is(err, syscall.ENOENT) {
 		return nil
 	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(repo, common)
+	if fi, serr := os.Lstat(path); serr == nil && fi.IsDir() {
+		return nil
 	}
-	wt := filepath.Join(common, "worktrees")
+	return err
+}
+
+// clearWorktreePlaceholder removes a 0-byte regular file at <repo>/.git/worktrees
+// if a pre-v217 Standard-mode bwrap sandbox created one as a denyWrite mount point.
+// Only acts when <repo>/.git is a real directory (never follows a redirected
+// commondir or symlink) and uses syscall.Unlink so a directory is never removed.
+func clearWorktreePlaceholder(repo string) error {
+	dotGit := filepath.Join(repo, ".git")
+	gfi, err := os.Lstat(dotGit)
+	if err != nil || !gfi.IsDir() {
+		return nil
+	}
+	wt := filepath.Join(dotGit, "worktrees")
 	fi, err := os.Lstat(wt)
-	if err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
-		if err := os.Remove(wt); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("clearing sandbox placeholder %s: %w", wt, err)
-		}
+	if err != nil || !fi.Mode().IsRegular() || fi.Size() != 0 {
+		return nil
+	}
+	if err := unlinkPlaceholderFile(wt); err != nil {
+		return fmt.Errorf("clearing sandbox placeholder %s: %w", wt, err)
 	}
 	return nil
 }

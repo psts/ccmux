@@ -133,6 +133,25 @@ func TestExecGit_AddWorktreeClearsSandboxPlaceholder(t *testing.T) {
 	if got, _ := os.ReadFile(wtMeta); string(got) != "not-a-placeholder" {
 		t.Fatalf("non-empty .git/worktrees file was modified: %q", got)
 	}
+
+	// Symlink to a 0-byte regular file at .git/worktrees must NOT be removed.
+	emptyTarget := filepath.Join(t.TempDir(), "empty")
+	if err := os.WriteFile(emptyTarget, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(wtMeta); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(emptyTarget, wtMeta); err != nil {
+		t.Fatal(err)
+	}
+	wtLink := filepath.Join(t.TempDir(), "task-symlink")
+	if err := g.AddWorktree(repo, wtLink, "task/100-symlink", "main"); err == nil {
+		t.Fatal("AddWorktree must not succeed over a symlinked .git/worktrees")
+	}
+	if fi, err := os.Lstat(wtMeta); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("symlink at .git/worktrees was removed or altered: fi=%v err=%v", fi, err)
+	}
 }
 
 // The repo's untracked Claude settings follow it into the worktree, and a
