@@ -63,7 +63,16 @@ func (s *SQLite) AddPart(p Part) (int64, error) {
 
 // Parts lists every part, by task and then in the order they were added.
 func (s *SQLite) Parts() ([]Part, error) {
-	rows, err := s.db.Query(`SELECT ` + partCols + ` FROM task_parts ORDER BY task_id, id`)
+	return s.queryParts(`SELECT ` + partCols + ` FROM task_parts ORDER BY task_id, id`)
+}
+
+// TaskParts lists the parts of one task, in the order they were added.
+func (s *SQLite) TaskParts(taskID int64) ([]Part, error) {
+	return s.queryParts(`SELECT `+partCols+` FROM task_parts WHERE task_id=? ORDER BY id`, taskID)
+}
+
+func (s *SQLite) queryParts(query string, args ...any) ([]Part, error) {
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}

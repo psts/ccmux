@@ -183,10 +183,11 @@ func panePolicyWalled(res resolvedSessionSandbox) bool {
 }
 
 func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths, res resolvedSessionSandbox, allowWrite, denyWrite []string, checkWriteDir string) (*walls.SrtSpec, error) {
-	allowedPorts, portMaps, err := s.srtSessionLoopback(sess, res)
+	plan, err := s.loopbackPlan(sess, res)
 	if err != nil {
 		return nil, err
 	}
+	allowedPorts, portMaps := s.bridgeLoopback(plan)
 	sshOptIn := s.effectiveSSHOptIn(sess, res)
 	denyRead, sshAllowRead, sshSock, err := s.paneDenyRead(pp, res, sshOptIn)
 	if err != nil {
@@ -206,7 +207,7 @@ func (s *sandbox) buildPaneSrtSpec(sess store.RunnerSession, pp paneSandboxPaths
 		SSHAgentSockets:      sshAgentSocks,
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
-		AllowedHosts:         s.srtSessionAllowedHosts(res),
+		AllowedHosts:         s.srtSessionAllowedHosts(res, plan),
 		AllowUnixSockets:     unixSocks,
 		AllowAllUnixSockets:  runtime.GOOS == "linux",
 		IgnoreViolations:     walls.SrtIgnoreViolations(s.home),

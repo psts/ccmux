@@ -54,7 +54,9 @@ func TestRepoPolicyNormalizeAndValidate(t *testing.T) {
 
 func TestRepoPolicyValidateRejectsBadInputs(t *testing.T) {
 	home := "/home/alice"
-	for _, badMode := range []RepoMode{"", "open", "custom"} {
+	// "builder" is only ever an effective mode (a member's in a standard
+	// repo): no repo is saved with it.
+	for _, badMode := range []RepoMode{"", "open", "custom", RepoModeBuilder} {
 		p := DefaultRepoPolicy()
 		p.Mode = badMode
 		if err := p.ValidateForHome(home); !errors.Is(err, ErrBadSettings) {

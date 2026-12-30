@@ -54,6 +54,18 @@ func PartRoutes(taskID, partID int64, hostnames []model.Hostname) []Route {
 	return out
 }
 
+// PartPorts is every port of part partID's block, mapped to a name or not. A
+// walled builder's sandbox bridges none of them from the host: they are its
+// own servers' (cmd/ccmuxd/sandboxteam.go).
+func PartPorts(partID int64) []int {
+	block := portBase + int(partID%portSlots)*portStride
+	out := make([]int, portStride)
+	for i := range out {
+		out[i] = block + i
+	}
+	return out
+}
+
 // TaskHostname is the name task taskID's copy of a server goes by: the
 // person's name with "-t<id>" on the end, cut so the whole stays one DNS
 // label (63 characters) and never ends in a dash before the suffix.

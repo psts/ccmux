@@ -601,23 +601,24 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 		}
 	}
 
-	// Standard never widens a builder: it stays Strict.
+	// Standard gives a builder the middle level: the repo's ports and hosts,
+	// never its folders, its push or the shared browser (sandboxteam_test.go).
 	pol.Mode = walls.RepoModeStandard
 	if err := st.SetRepoSandbox(repo, pol); err != nil {
 		t.Fatal(err)
 	}
-	if mode, _, _, err := sb.SessionSandboxMeta(builder); mode != "strict" || err != nil {
+	if mode, _, _, err := sb.SessionSandboxMeta(builder); mode != "builder" || err != nil {
 		t.Fatalf("a builder's mode under standard = %q %v", mode, err)
 	}
 	builderSpec, err := sb.sessionSrtSpec(builder, paths)
 	if err != nil || builderSpec == nil {
-		t.Fatalf("builder must stay Strict when repo mode=standard: %+v %v", builderSpec, err)
+		t.Fatalf("builder must stay walled when repo mode=standard: %+v %v", builderSpec, err)
 	}
 	if slices.Contains(builderSpec.AllowWrite, "/opt/repo-extra") || slices.Contains(builderSpec.AllowWrite, repo) {
 		t.Errorf("builder must not get the repo's own folders: %v", builderSpec.AllowWrite)
 	}
-	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) {
-		t.Errorf("builder ports must stay Strict: %v", builderSpec.AllowedLoopbackPorts)
+	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{3000, 5432, 7900, 7901}) {
+		t.Errorf("builder ports = %v, want the repo's allowed ports and never chrome-pool's 9222", builderSpec.AllowedLoopbackPorts)
 	}
 	if builderSpec.GitHubPush || !slices.Contains(builderSpec.DenyRead, filepath.Join(sb.home, ".config", "gh")) {
 		t.Errorf("builder must never enable GitHubPush and must deny ~/.config/gh")
@@ -996,14 +997,31 @@ func TestSameWindowSiblingPortBridging(t *testing.T) {
 		t.Fatalf("adding sibling hostname port must change sandbox signature: %q", sig1)
 	}
 
-	// 3. Strict task builders/helpers MUST stay isolated from sibling ports (only 7900 + 7901).
-	builder := store.RunnerSession{ID: "b-strict", WorkspaceID: "ws-front", Role: store.RoleBuilder, Repo: frontRepo, Worktree: frontWT, Cwd: frontWT}
+	// 3. A builder in a Standard repo reaches its window's dev servers as the
+	// repo's own session does, and never chrome-pool (8930).
+	builder := store.RunnerSession{ID: "b-std", WorkspaceID: "ws-front", Role: store.RoleBuilder, Repo: frontRepo, Worktree: frontWT, Cwd: frontWT}
 	builderSpec, err := sb.sessionSrtSpec(builder, paths)
 	if err != nil || builderSpec == nil {
 		t.Fatalf("builder spec: %+v %v", builderSpec, err)
 	}
-	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) || len(builderSpec.LoopbackPortMaps) != 0 {
-		t.Fatalf("Strict builder must not bridge sibling ports: ports=%v maps=%v", builderSpec.AllowedLoopbackPorts, builderSpec.LoopbackPortMaps)
+	mapped := []int{}
+	for _, pm := range builderSpec.LoopbackPortMaps {
+		mapped = append(mapped, pm.LocalPort)
+	}
+	if !slices.Equal(builderSpec.AllowedLoopbackPorts, []int{7900, 7901}) || !slices.Equal(mapped, []int{8008, 8009}) {
+		t.Fatalf("builder in a Standard repo: ports=%v maps=%v, want [7900 7901] and the window's 8008, 8009", builderSpec.AllowedLoopbackPorts, builderSpec.LoopbackPortMaps)
+	}
+
+	// 4. In a Strict repo it stays isolated from sibling ports (only 7900 + 7901).
+	if err := st.SetRepoSandbox(frontRepo, walls.RepoPolicy{Mode: walls.RepoModeStrict}); err != nil {
+		t.Fatal(err)
+	}
+	strictSpec, err := sb.sessionSrtSpec(builder, paths)
+	if err != nil || strictSpec == nil {
+		t.Fatalf("strict builder spec: %+v %v", strictSpec, err)
+	}
+	if !slices.Equal(strictSpec.AllowedLoopbackPorts, []int{7900, 7901}) || len(strictSpec.LoopbackPortMaps) != 0 {
+		t.Fatalf("Strict builder must not bridge sibling ports: ports=%v maps=%v", strictSpec.AllowedLoopbackPorts, strictSpec.LoopbackPortMaps)
 	}
 }
 

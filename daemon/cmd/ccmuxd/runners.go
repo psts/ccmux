@@ -56,7 +56,7 @@ type runnerWiring struct {
 	// what was installed since (-session-refresh-hour; runner/refresh.go).
 	refreshHour int
 	// chromePoolURL is where chrome-pool listens on loopback, bridged into
-	// Standard-mode co-workers when configured (never Strict builders).
+	// Standard-mode co-workers when configured (never a builder or a helper).
 	chromePoolURL string
 	// tunnels supervises host-managed SSH port-forwarding tunnels whose local
 	// ports are bridged into authorized sandboxed sessions.
@@ -105,6 +105,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	sb.repoSandbox = w.st.RepoSandbox
 	sb.chromePoolURL = w.chromePoolURL
 	sb.tunnels = w.tunnels
+	sb.team = taskTeam(w.st, w.mgr.TaskHostnames)
 	sb.siblingBridge = devhost.NewForwarder(w.mgr.ResolveWorkspaceTarget)
 	go func() {
 		<-ctx.Done()

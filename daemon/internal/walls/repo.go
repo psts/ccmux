@@ -12,13 +12,19 @@ import (
 
 // RepoMode selects the sandbox posture for a repo's interactive sessions and
 // co-workers when global Sandbox is on. Task builders and thread helpers
-// run open in a repo that is off, and Strict in every other.
+// run open in a repo that is off, as RepoModeBuilder in one that is
+// standard, and Strict in every other.
 type RepoMode string
 
 const (
 	RepoModeStandard RepoMode = "standard"
 	RepoModeStrict   RepoMode = "strict"
 	RepoModeOff      RepoMode = "off"
+	// RepoModeBuilder is how a task builder or a thread helper runs in a repo
+	// that is standard: files and secrets as Strict, the network as the
+	// repo's Standard sessions minus the shared browser. It is only ever an
+	// effective mode: no repo is saved with it (validateRepoMode refuses it).
+	RepoModeBuilder RepoMode = "builder"
 )
 
 // SSHOptIn selects optional remote-SSH access for a repo's Standard-mode

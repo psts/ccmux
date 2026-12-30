@@ -82,6 +82,9 @@ type sandbox struct {
 	siblingBridge *devhost.Forwarder
 	// sshAuthSock returns the host's SSH_AUTH_SOCK path (defaults to os.Getenv).
 	sshAuthSock func() string
+	// team reads a task builder's own ports and its teammates' test servers
+	// from the registry (sandboxteam.go); nil for a daemon with no task queue.
+	team func(store.RunnerSession) (teamPorts, error)
 }
 
 func newSandbox(mgr *manager.Manager) *sandbox {
@@ -332,7 +335,7 @@ func (s *sandbox) resolveSessionPolicy(sess store.RunnerSession) (resolvedSessio
 		return resolvedSessionSandbox{}, err
 	}
 	if sess.Role != "" {
-		return resolvedSessionSandbox{mode: memberMode(policy.Mode), globalOn: true, set: set}, nil
+		return memberSandbox(set, policy, repo), nil
 	}
 	return resolvedSessionSandbox{
 		mode:       policy.Mode,
@@ -345,13 +348,30 @@ func (s *sandbox) resolveSessionPolicy(sess store.RunnerSession) (resolvedSessio
 }
 
 // memberMode is how a task builder or a thread helper runs in a repo of this
-// mode: open where the person switched the repo's sandbox off, and Strict
-// everywhere else, whatever the repo's own sessions are allowed.
+// mode: open where the person switched the repo's sandbox off, the middle
+// level (walls.RepoModeBuilder) where the repo is standard, and Strict
+// everywhere else, an unknown mode included.
 func memberMode(repo walls.RepoMode) walls.RepoMode {
-	if repo == walls.RepoModeOff {
+	switch repo {
+	case walls.RepoModeOff:
 		return walls.RepoModeOff
+	case walls.RepoModeStandard:
+		return walls.RepoModeBuilder
 	}
 	return walls.RepoModeStrict
+}
+
+// memberSandbox is a builder's or a helper's sandbox in a repo with this
+// policy. Only the middle level reads the policy (its allowed ports and
+// hosts, and whether the repo's .env files are hidden); a Strict member
+// carries none of it, so nothing of the repo's reaches it by accident. No
+// member gets the window's shared folder.
+func memberSandbox(set walls.Settings, policy walls.RepoPolicy, repo string) resolvedSessionSandbox {
+	res := resolvedSessionSandbox{mode: memberMode(policy.Mode), globalOn: true, set: set}
+	if res.mode == walls.RepoModeBuilder {
+		res.policy, res.repo = policy, repo
+	}
+	return res
 }
 
 type siblingPort struct {
@@ -382,62 +402,85 @@ func (s *sandbox) effectiveSSHOptIn(sess store.RunnerSession, res resolvedSessio
 	return res.policy.SSHOptIn
 }
 
+// sandboxSigInput is what a session's sandbox is made from, as its
+// signature hashes it: a change in any of it marks the running session
+// stale. The field names are the hash's, so renaming one marks every
+// session stale once.
+type sandboxSigInput struct {
+	Schema          int              `json:"schema,omitempty"`
+	GlobalOn        bool             `json:"globalOn"`
+	Mode            walls.RepoMode   `json:"mode"`
+	GlobalExtra     []string         `json:"globalExtra,omitempty"`
+	Role            string           `json:"role,omitempty"`
+	Policy          walls.RepoPolicy `json:"policy,omitempty"`
+	SharedRepo      string           `json:"sharedRepo,omitempty"`
+	ChromePoolPort  int              `json:"chromePoolPort,omitempty"`
+	SiblingPorts    []siblingSig     `json:"siblingPorts,omitempty"`
+	TunnelPorts     []int            `json:"tunnelPorts,omitempty"`
+	SSHAgentSockets []string         `json:"sshAgentSockets,omitempty"`
+	// ClaudeLogin is the login file a Standard Claude session with no role
+	// is given (claudelogin.go); "" for every other, a member included.
+	ClaudeLogin string `json:"claudeLogin,omitempty"`
+	// MatePorts and MemberHosts are a member's in the middle level.
+	MatePorts   []int    `json:"matePorts,omitempty"`
+	MemberHosts []string `json:"memberHosts,omitempty"`
+}
+
 func (s *sandbox) sandboxSignature(sess store.RunnerSession, res resolvedSessionSandbox) (string, error) {
-	type sigInput struct {
-		Schema          int              `json:"schema,omitempty"`
-		GlobalOn        bool             `json:"globalOn"`
-		Mode            walls.RepoMode   `json:"mode"`
-		GlobalExtra     []string         `json:"globalExtra,omitempty"`
-		Role            string           `json:"role,omitempty"`
-		Policy          walls.RepoPolicy `json:"policy,omitempty"`
-		SharedRepo      string           `json:"sharedRepo,omitempty"`
-		ChromePoolPort  int              `json:"chromePoolPort,omitempty"`
-		SiblingPorts    []siblingSig     `json:"siblingPorts,omitempty"`
-		TunnelPorts     []int            `json:"tunnelPorts,omitempty"`
-		SSHAgentSockets []string         `json:"sshAgentSockets,omitempty"`
-		ClaudeLogin     string           `json:"claudeLogin,omitempty"`
-	}
-	in := sigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
+	in := sandboxSigInput{GlobalOn: res.globalOn, Mode: res.mode, Role: sess.Role}
 	in.ClaudeLogin = s.srtClaudeLogin(sess, res)
 	if res.globalOn && res.mode != walls.RepoModeOff {
 		// Schema 3: sealed .git/commondir + pre-created runner/pane hidden dirs.
 		in.Schema = 3
 		in.GlobalExtra = append([]string(nil), res.set.ExtraWrite...)
-		tunnelPorts, err := s.sessionTunnelPorts(sess)
+		plan, err := s.loopbackPlan(sess, res)
 		if err != nil {
 			return "", err
 		}
-		in.TunnelPorts = tunnelPorts
-		if sess.Role == "" {
-			if res.mode == walls.RepoModeStandard {
-				in.Policy = res.policy
-				in.SharedRepo = res.sharedRepo
-				if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
-					in.ChromePoolPort = p
-				}
-				in.SiblingPorts = s.siblingSignature(sess, res, tunnelPorts)
-				if res.policy.SSHOptIn == walls.SSHOptInAgent {
-					in.SSHAgentSockets = walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())
-				}
-			} else {
-				// Strict mode ignores Standard-only allowlists; hash only Mode and DenyRepoEnv.
-				in.Policy = walls.RepoPolicy{Mode: res.policy.Mode, DenyRepoEnv: res.policy.DenyRepoEnv}
-			}
-		}
+		in.TunnelPorts = plan.tunnels
+		s.signPolicy(&in, sess, res, plan)
 	}
 	b, _ := json.Marshal(in)
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:8]), nil
 }
 
-func (s *sandbox) siblingSignature(sess store.RunnerSession, res resolvedSessionSandbox, tunnelPorts []int) []siblingSig {
-	basePorts := append(s.srtSessionBaseLoopbackPorts(res), tunnelPorts...)
-	siblings := s.siblingHostnamePorts(sess, basePorts)
-	if len(siblings) == 0 {
+// signPolicy adds what of the repo's policy the session's mode uses, and
+// nothing it ignores: a change the session would not feel must not mark it
+// stale.
+func (s *sandbox) signPolicy(in *sandboxSigInput, sess store.RunnerSession, res resolvedSessionSandbox, plan loopbackPlan) {
+	switch {
+	case res.mode == walls.RepoModeBuilder:
+		// A member in the middle level: the repo's ports and hosts as it gets
+		// them, its teammates' servers and the window's, and the .env switch.
+		in.Policy = walls.RepoPolicy{Mode: res.policy.Mode, AllowedPorts: plan.repo, DenyRepoEnv: res.policy.DenyRepoEnv}
+		in.MemberHosts = s.srtSessionAllowedHosts(res, plan)
+		in.MatePorts = plan.mates
+		in.SiblingPorts = s.siblingSignature(plan)
+	case sess.Role != "":
+		// A Strict member reads nothing of the repo's policy.
+	case res.mode == walls.RepoModeStandard:
+		in.Policy = res.policy
+		in.SharedRepo = res.sharedRepo
+		if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
+			in.ChromePoolPort = p
+		}
+		in.SiblingPorts = s.siblingSignature(plan)
+		if res.policy.SSHOptIn == walls.SSHOptInAgent {
+			in.SSHAgentSockets = walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())
+		}
+	default:
+		// Strict mode ignores Standard-only allowlists; hash only Mode and DenyRepoEnv.
+		in.Policy = walls.RepoPolicy{Mode: res.policy.Mode, DenyRepoEnv: res.policy.DenyRepoEnv}
+	}
+}
+
+func (s *sandbox) siblingSignature(plan loopbackPlan) []siblingSig {
+	if len(plan.siblings) == 0 {
 		return nil
 	}
-	out := make([]siblingSig, 0, len(siblings))
-	for _, sp := range siblings {
+	out := make([]siblingSig, 0, len(plan.siblings))
+	for _, sp := range plan.siblings {
 		sig := siblingSig{WsID: sp.wsID, Port: sp.port}
 		if s.siblingBridge != nil {
 			sig.HostPort, _ = s.siblingBridge.Lookup(sp.wsID, sp.port)
@@ -472,7 +515,8 @@ func (s *sandbox) sessionSandboxMeta(sess store.RunnerSession) (mode, sig string
 // sessionSrtSpec is runner.Config.SrtSpec:
 //   - Role agents still run open (nil, nil).
 //   - Task builders & thread helpers (sess.Role != "") run open in a repo
-//     whose mode is Off and Strict in every other: Standard never widens them.
+//     whose mode is Off, in the middle level (walls.RepoModeBuilder) in one
+//     that is Standard, and Strict in every other.
 //   - Regular repo sessions & co-workers (sess.Role == "", non-agent) follow
 //     the repo's RepoPolicy (Standard / Strict / Off) when global Sandbox is on.
 func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (*walls.SrtSpec, error) {
@@ -495,10 +539,11 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 	}
 	sshAgentSocks := s.sshAgentSocketsForSpec(sshSock)
 	unixSocks := append(s.srtUnixSockets(sess, paths), sshAgentSocks...)
-	allowedPorts, portMaps, err := s.srtSessionLoopback(sess, res)
+	plan, err := s.loopbackPlan(sess, res)
 	if err != nil {
 		return nil, err
 	}
+	allowedPorts, portMaps := s.bridgeLoopback(plan)
 	spec := &walls.SrtSpec{
 		AllowWrite:           allowWrite,
 		DenyWrite:            denyWrite,
@@ -510,7 +555,7 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		SSHAgentSockets:      sshAgentSocks,
 		AllowedLoopbackPorts: allowedPorts,
 		LoopbackPortMaps:     portMaps,
-		AllowedHosts:         s.srtSessionAllowedHosts(res),
+		AllowedHosts:         s.srtSessionAllowedHosts(res, plan),
 		AllowUnixSockets:     unixSocks,
 		// On Linux, srt's apply-seccomp blocks all socket(AF_UNIX, ...) calls
 		// unconditionally, which breaks serve.mjs listening on WalledSocket and
@@ -612,7 +657,9 @@ func (s *sandbox) srtSessionPaths(sess store.RunnerSession, paths runner.Paths, 
 
 func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Paths, ctlSock string, res resolvedSessionSandbox, sshOptIn string) ([]string, []string, string, error) {
 	deny := s.srtDenyRead(paths, ctlSock)
-	if sess.Role == "" && res.policy.DenyRepoEnv && res.repo != "" {
+	// A Strict member carries no policy (memberSandbox), so this is a repo's
+	// own session or a member in the middle level.
+	if res.policy.DenyRepoEnv && res.repo != "" {
 		envDeny, err := walls.SrtRepoEnvDenyRead(res.repo)
 		if err != nil {
 			return nil, nil, "", err
@@ -623,39 +670,95 @@ func (s *sandbox) srtSessionDenyRead(sess store.RunnerSession, paths runner.Path
 	return outDeny, allowRead, sock, nil
 }
 
-func (s *sandbox) srtSessionBaseLoopbackPorts(res resolvedSessionSandbox) []int {
-	ports := s.srtLoopbackPorts()
-	if res.mode != walls.RepoModeStandard {
-		return ports
-	}
-	if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
-		ports = append(ports, p)
-	}
-	return append(ports, res.policy.AllowedPorts...)
+// loopbackPlan is what of this host's loopback a session's sandbox reaches.
+// The spec and the signature are both made from it, so they cannot drift.
+type loopbackPlan struct {
+	// ports are bridged port for port: ccmuxd, the LLM proxy, then what the
+	// session's mode adds of repo, tunnels and mates below, and chrome-pool
+	// for a repo's own Standard session.
+	ports []int
+	// repo is the repo's allowed ports as this session gets them.
+	repo []int
+	// tunnels is the host-managed SSH tunnels it is authorized for.
+	tunnels []int
+	// mates is the test servers of a builder's teammates.
+	mates []int
+	// siblings is the dev servers of the other repos in its window, each
+	// through the daemon's forwarder (LoopbackPortMaps).
+	siblings []siblingPort
+	// never is what a member's sandbox must not reach here (sandboxteam.go);
+	// empty for a repo's own session.
+	never map[int]bool
 }
 
-func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessionSandbox) ([]int, []walls.LoopbackPortMap, error) {
-	ports := s.srtSessionBaseLoopbackPorts(res)
+// widened reports whether the session's mode opens the repo's allowed ports
+// and hosts and its window's dev servers: a repo's own Standard session, and
+// a member in the middle level.
+func widened(res resolvedSessionSandbox) bool {
+	return res.mode == walls.RepoModeStandard || res.mode == walls.RepoModeBuilder
+}
+
+// loopbackPlan builds a session's plan. Order matters: the window's dev
+// servers come last and leave out every port already bridged, since srtwrap
+// refuses a spec that bridges one port twice. For a member the never list is
+// taken out at each step, whoever named the port: the repo, a tunnel, a
+// teammate or a sibling.
+func (s *sandbox) loopbackPlan(sess store.RunnerSession, res resolvedSessionSandbox) (loopbackPlan, error) {
+	plan := loopbackPlan{ports: s.srtLoopbackPorts()}
 	tunnelPorts, err := s.sessionTunnelPorts(sess)
 	if err != nil {
-		return nil, nil, err
+		return plan, err
 	}
-	ports = append(ports, tunnelPorts...)
-	if res.mode != walls.RepoModeStandard || sess.Role != "" {
-		return ports, nil, nil
+	if res.mode == walls.RepoModeBuilder {
+		team, err := s.teamOf(sess)
+		if err != nil {
+			return plan, err
+		}
+		plan.never = s.memberNever(team)
+		plan.mates = withoutPorts(team.mates, plan.never)
 	}
-	siblings := s.siblingHostnamePorts(sess, ports)
-	if len(siblings) == 0 {
-		return ports, nil, nil
+	plan.tunnels = withoutPorts(tunnelPorts, plan.never)
+	if widened(res) {
+		plan.repo = withoutPorts(res.policy.AllowedPorts, plan.never)
 	}
+	if p, ok := walls.LoopbackPort(s.chromePoolURL); ok && res.mode == walls.RepoModeStandard {
+		plan.ports = append(plan.ports, p)
+	}
+	plan.ports = append(plan.ports, plan.repo...)
+	plan.ports = append(plan.ports, plan.tunnels...)
+	plan.ports = append(plan.ports, plan.mates...)
+	if widened(res) {
+		plan.siblings = withoutSiblings(s.siblingHostnamePorts(sess, plan.ports), plan.never)
+	}
+	return plan, nil
+}
+
+// teamOf is a builder's own ports and its teammates' servers; none on a
+// daemon with no task queue.
+func (s *sandbox) teamOf(sess store.RunnerSession) (teamPorts, error) {
+	if s.team == nil {
+		return teamPorts{}, nil
+	}
+	team, err := s.team(sess)
+	if err != nil {
+		return teamPorts{}, fmt.Errorf("its task's parts could not be read, so its teammates' servers are not guessed: %w", err)
+	}
+	return team, nil
+}
+
+// bridgeLoopback turns a plan into the spec's two lists: the ports bridged
+// port for port, and the window's dev servers, each through a listener of
+// the daemon's forwarder. With no forwarder they are bridged port for port.
+func (s *sandbox) bridgeLoopback(plan loopbackPlan) ([]int, []walls.LoopbackPortMap) {
+	ports := plan.ports
 	if s.siblingBridge == nil {
-		for _, sp := range siblings {
+		for _, sp := range plan.siblings {
 			ports = append(ports, sp.port)
 		}
-		return ports, nil, nil
+		return ports, nil
 	}
-	portMaps := make([]walls.LoopbackPortMap, 0, len(siblings))
-	for _, sp := range siblings {
+	var portMaps []walls.LoopbackPortMap
+	for _, sp := range plan.siblings {
 		hostPort, err := s.siblingBridge.Ensure(sp.wsID, sp.port)
 		if err != nil {
 			log.Printf("sandbox: sibling bridge for %s:%d failed: %v", sp.wsID, sp.port, err)
@@ -663,7 +766,7 @@ func (s *sandbox) srtSessionLoopback(sess store.RunnerSession, res resolvedSessi
 		}
 		portMaps = append(portMaps, walls.LoopbackPortMap{LocalPort: sp.port, HostPort: hostPort})
 	}
-	return ports, portMaps, nil
+	return ports, portMaps
 }
 
 func (s *sandbox) sessionTunnelPorts(sess store.RunnerSession) ([]int, error) {
@@ -806,9 +909,16 @@ func (s *sandbox) pruneSiblingBridges() {
 	s.siblingBridge.Prune(keep)
 }
 
-func (s *sandbox) srtSessionAllowedHosts(res resolvedSessionSandbox) []string {
-	if res.mode != walls.RepoModeStandard || len(res.policy.AllowedHosts) == 0 {
+// srtSessionAllowedHosts is the repo's allowed hosts as the session gets
+// them: all of them for its own Standard session, and for a member in the
+// middle level all but the rules that would reach what it must never reach
+// on this host (memberHosts).
+func (s *sandbox) srtSessionAllowedHosts(res resolvedSessionSandbox, plan loopbackPlan) []string {
+	if !widened(res) || len(res.policy.AllowedHosts) == 0 {
 		return nil
+	}
+	if res.mode == walls.RepoModeBuilder {
+		return memberHosts(res.policy.AllowedHosts, plan.never)
 	}
 	return append([]string(nil), res.policy.AllowedHosts...)
 }
@@ -988,10 +1098,11 @@ func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allo
 }
 
 func (s *sandbox) srtLoopbackPorts() []int {
-	// Strict builders/helpers only reach ccmuxd (peers bus, with-keys, mediated
-	// site logins) and ccmux-llm-proxy; direct unauthenticated chrome-pool
-	// access is withheld in Strict mode so a walled builder cannot run code
-	// outside its network namespace via browser_run_code.
+	// Every walled session reaches ccmuxd (peers bus, with-keys, mediated site
+	// logins) and ccmux-llm-proxy, and a Strict one nothing else. Direct
+	// unauthenticated chrome-pool access is a repo's own Standard session's
+	// only: a walled builder must not run code outside its network namespace
+	// via browser_run_code (loopbackPlan).
 	var ports []int
 	for _, u := range []string{s.localURL, s.llmProxyURL} {
 		if p, ok := walls.LoopbackPort(u); ok {
