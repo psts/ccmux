@@ -181,3 +181,15 @@ func TestPublishRoutesKeepsLastGoodRoutes(t *testing.T) {
 		t.Fatalf("a closed worker's server stayed, or none were sent: %v", g.host.servers)
 	}
 }
+
+func TestTheBrowserBriefSaysWhichToolsWorkInTheSandbox(t *testing.T) {
+	has, none := BrowserBrief(true), BrowserBrief(false)
+	for _, want := range []string{"ccmux-browser", "http://localhost:PORT", "http://127.0.0.1:PORT", "chrome-pool tools do not work here"} {
+		if !strings.Contains(has, want) {
+			t.Errorf("a session with a browser is not told %q", want)
+		}
+	}
+	if strings.Contains(none, "ccmux-browser") || !strings.Contains(none, "chrome-pool tools do not work here") {
+		t.Errorf("a session without one is told of tools it lacks: %s", none)
+	}
+}

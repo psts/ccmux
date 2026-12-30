@@ -20,7 +20,8 @@ import (
 // spec from an earlier start is removed.
 
 // applyWalls attaches srtwrap (when Config.SrtSpec returns a spec) and records
-// effective sandbox metadata on sp.
+// effective sandbox metadata on sp. With both known, a session of the middle
+// level is given its browser (browser.go).
 func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) error {
 	srtSpec, err := c.srtSpec(sess, paths, *sp)
 	if err != nil {
@@ -35,9 +36,11 @@ func (c Config) applyWalls(sp *Spec, sess store.RunnerSession, paths Paths) erro
 		sp.SandboxSig = sig
 	}
 	if srtSpec != nil {
-		return c.attachSrt(sp, sess, paths, srtSpec)
+		if err := c.attachSrt(sp, sess, paths, srtSpec); err != nil {
+			return err
+		}
 	}
-	return nil
+	return c.addBrowser(sp, sess, paths)
 }
 
 // SandboxApplied returns the sandbox mode and signature recorded in the

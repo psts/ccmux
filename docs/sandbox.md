@@ -385,7 +385,8 @@ shows what this host allows with the command that fixes what it lacks.
       alone opens every port here through `srt`'s proxy (seen live in
       `TestSrtEndToEndSandbox`). Not covered: a name that resolves to this
       machine through DNS, and a port of chrome-pool's other than the one
-      `-chrome-pool-url` names. The browser for builders is task 2/2.
+      `-chrome-pool-url` names. Their own browser is below, "A browser inside
+      the sandbox".
     - **A part added later (`add_part`) is not bridged into a builder that
       already runs:** its ports are in the spec of the sessions started after
       it. The running builders read stale (their signature holds the
@@ -535,3 +536,67 @@ shows what this host allows with the command that fixes what it lacks.
 - A walled path cannot be under `/tmp` (the unit's `/tmp` is its own), and a
   folder its walls name must exist, or systemd fails the unit with status
   226 and no path; `Plan.Validate` refuses both first, by name.
+
+## A browser inside the sandbox (task #396)
+
+A builder or a helper at the middle level (`builder`) checks its work in a
+browser that runs inside its own sandbox: `@playwright/mcp` on stdio with
+Playwright's headless shell, as the session's MCP server `ccmux-browser`.
+Strict sessions get none. A repo's own Standard sessions keep `chrome-pool`.
+
+- **Why not `chrome-pool`:** whoever reaches its `/blank/mcp` can run Node code
+  on the host, outside every wall. In here the same tool
+  (`browser_run_code_unsafe`) runs behind the session's own walls.
+- **Chrome's own sandbox is off** (`--no-sandbox`): it cannot start inside
+  bubblewrap ("No usable sandbox"). A page that breaks out of Chrome is where
+  the builder already is, and no further.
+- **One decision per start** (`runner/browser.go` `addBrowser`), made from the
+  spec's applied mode and what is installed at that moment. It gives the
+  `--browser` flag, the paragraph in the brief (`taskq.BrowserBrief`) and
+  ` browser=<version>` in the runs mark, so the three cannot disagree. A
+  builder's brief file is written once, so the paragraph is added at each start
+  and is not in that file.
+- **Not installed, or the install failed:** the session starts without it and
+  its brief says so. When the browser is there the runs mark differs, and the
+  session is restarted at its next quiet moment like after any update.
+- **Install** (`agent/browser.go`, `cmd/ccmuxd/browserinstall.go`): in the
+  background, about 300 MB on disk, in
+  `<agents>/.ccmux/browser/<version>-<hash of the pin>/`, package and browser
+  both. `npm ci --ignore-scripts` from the lock, then the package's own
+  `install-browser chromium-headless-shell`. Playwright fetches the browser over
+  https from its own CDN; the lock does not cover that file. At daemon start
+  when the sandbox is on, when it is switched on, and when a session asks; a
+  failed one is tried again after 30 minutes. A scratch daemon fetches nothing
+  until a session asks. Other versions are deleted at daemon start and after an
+  install, but for those a session's spec still names.
+  `~/.cache/ms-playwright` is not used: other tools prune it.
+- **The proxy:** Chrome ignores the login in `HTTP_PROXY`, so the launcher
+  (`srtwrap/browser.mjs`) reads the variable and gives Playwright the address
+  and login as options **inside its own process**. The password is on no command
+  line of the launcher or of Chrome and in no log. (srt itself puts it on
+  `bwrap`'s and `socat`'s command lines.) `localhost`, `127.0.0.1`, `[::1]` and
+  `*.localhost` go direct: that is the sandbox's own loopback, where only its
+  own servers and the bridged ports are.
+- **Codex** starts MCP servers with a bare environment, so its runner leaves the
+  address in `<own folder>/browser/proxy` (0600, removed when the runner ends)
+  and the launcher reads it there. Claude, Antigravity and OpenCode pass the
+  environment on (seen 2026-12-30).
+- **What a refusal looks like:** a LAN or tailnet address over plain http gives a
+  page with status 403, "Connection blocked by network allowlist": srt's proxy
+  answered. A loopback port that is not bridged gives "connection refused".
+- **`file://`:** `browser_navigate` refuses it. `page.goto` in
+  `browser_run_code_unsafe` opens it, for the files the session can read anyway;
+  what `denyRead` hides stays hidden.
+- **Its files** (profile, HOME, screenshots, snapshots) are in
+  `<state>/<id>.own/browser`. A screenshot given a file name lands in the
+  worktree instead, and a stray file stops the merge: the brief says so.
+- **Raising the version:** change it in `agent/browser/package.json`, run
+  `npm install --package-lock-only --ignore-scripts` there, and run the live
+  test below. The launcher uses two files inside `playwright-core`
+  (`lib/coreBundle`, `lib/utilsBundle`), as the package's own `cli.js` does: a
+  version that moves them fails that test.
+- **Live test:** `TestSrtEndToEndSandbox` covers it when
+  `CCMUX_BROWSER_INSTALL` names an installed folder (one of
+  `~/.ccmux/agents/.ccmux/browser/`), beside `CCMUX_SRT_NODE_MODULES`. `TMPDIR`
+  and `GOTMPDIR` must be outside `/tmp`. Without the variable the test says the
+  browser was not tested.

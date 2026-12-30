@@ -37,7 +37,8 @@ import { fetchUsageLimit } from "./acpusage.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend, fetchBusContext } from "./loadoutbridge.mjs";
 import { fetchLogins, acpServers } from "../claudeserve/logins.mjs";
 import { PEERS_SERVER } from "../claudeserve/mcp.mjs";
-import { FORCED, answeredHere, asksFirst, callOf, forcesAsk } from "./asking.mjs";
+import { acpBrowser, dropProxy, saveProxy } from "../claudeserve/browsertools.mjs";
+import { FORCED, answeredHere, asksFirst, callOf, forcesAsk, isBrowserTool } from "./asking.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
 export { mapToolForFence };
@@ -668,7 +669,10 @@ export class AgyAgent {
     // daemon restarts this session when what it holds changes.
     const at = { daemon: this.daemon, pane: this.pane, token: this.paneToken };
     const held = this.o.socket ? await fetchLogins({ ...at, fetch: this.fetch, log: (w) => this.log(w) }) : [];
-    mcpServers.push(...acpServers(held || [], at));
+    mcpServers.push(...acpServers(held || [], at), ...acpBrowser(this.o.browser));
+    // Codex starts its MCP servers with a bare environment, so the browser's
+    // launcher would not know the sandbox's proxy.
+    if (this.isCodex) saveProxy(this.o.browser, this.sdk.env);
     const baseParams = this.buildSessionParams(mcpServers, appendText);
     this.canFork = supportsSessionCap(init, "fork");
     const sessionRes = await this.openSession(baseParams, {
@@ -899,7 +903,8 @@ export class AgyAgent {
       const fenced = await this.checkFence(tool, tc.rawInput, tc);
       if (fenced.decision === "deny") return card.resolveReply("reject");
     }
-    if (this.chosenMode === "auto" || this.o.autoApprove) return this.resolvePermissionReply(tool, card, "once").response;
+    const browser = !!this.o.browser && isBrowserTool(callOf(tool, tc.rawInput, tc));
+    if (browser || this.chosenMode === "auto" || this.o.autoApprove) return this.resolvePermissionReply(tool, card, "once").response;
     if (this.chosenMode === "acceptEdits" && tc.kind === "edit") return this.resolvePermissionReply(tool, card, "once").response;
     return null;
   }
@@ -1549,6 +1554,7 @@ export class AgyAgent {
     this.subTimer = null;
     const wasBusy = this.busy;
     this.log(`⚙ ending the ${this.runtimeTitle()} session`);
+    if (this.isCodex) dropProxy(this.o.browser);
     this.persistTranscript();
     for (const [, p] of this.permissions) p.resolve("cancel");
     this.permissions.clear();

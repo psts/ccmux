@@ -782,7 +782,7 @@ import { execFileSync } from "node:child_process";
 import net from "node:net";
 import http from "node:http";
 
-const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL, ownDir, caches, dbPort, matePort, poolPort, ownPort] = process.argv.slice(3);
+const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL, ownDir, caches, dbPort, matePort, poolPort, ownPort, browser] = process.argv.slice(3);
 const fail = (m) => { console.error("FAIL:", m); process.exit(2); };
 
 // get fetches a loopback port's "/" from inside the sandbox: its body, or
@@ -886,6 +886,9 @@ for (const target of ["127.0.0.1:" + poolPort, "localhost:" + poolPort]) {
   if (status === 200) fail("the proxy opened chrome-pool at " + target);
 }
 
+// 10b. Its own browser (sandboxbrowser_test.go), when one was given.
+if (browser) await (await import(JSON.parse(browser).probe)).probe(JSON.parse(browser), fail);
+
 // 11. Its own server binds its own port inside (no bridge holds it) and
 // stays up until the host has reached it through the daemon's relay.
 await new Promise((resolve, reject) => {
@@ -913,6 +916,8 @@ console.log("E2E_ALL_OK");
 		SrtEnv:  func(store.RunnerSession, runner.Paths) map[string]string { return walls.SrtCacheEnv(sb.caches) },
 		Env:     os.Environ,
 	}
+	browser := newLiveBrowser(t, agentStore)
+	browser.wire(&cfg, sb)
 	sp, err := cfg.BuildSpec(sess, paths)
 	if err != nil {
 		t.Fatal(err)
@@ -946,6 +951,7 @@ console.log("E2E_ALL_OK");
 		paths.WalledSocket(sess.ID), busSrv.URL, blockedSrv.URL,
 		paths.OwnDir(sess.ID), sb.caches,
 		strconv.Itoa(dbPort), strconv.Itoa(matePort), strconv.Itoa(poolPort), strconv.Itoa(ownPort),
+		browser.probeArg(sp, dbPort, poolPort),
 	}
 	cmd := exec.Command(sp.Srt.Node, argv...)
 	cmd.Dir = worktree
@@ -1002,6 +1008,7 @@ console.log("E2E_ALL_OK");
 	if !strings.Contains(out.String(), "E2E_ALL_OK") {
 		t.Fatalf("missing E2E_ALL_OK:\n%s", out.String())
 	}
+	browser.check(out.String())
 	if dbHits.Load() == 0 || mateHits.Load() == 0 {
 		t.Fatalf("the allowed port got %d hits and the teammate's %d, want both reached", dbHits.Load(), mateHits.Load())
 	}

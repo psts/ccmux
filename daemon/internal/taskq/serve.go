@@ -190,6 +190,44 @@ func mateAddress(rt Route, domain string) string {
 	return fmt.Sprintf("%s from your servers and commands, %s in a person's browser", loopbackAddress(rt), routeAddress(rt, domain))
 }
 
+// BrowserBrief is what a builder or a helper reads about the browser in its
+// sandbox. Only a session of the middle level gets it, and which of the two
+// texts is settled at each of its starts (runner.Config.BrowserBrief), not
+// when its brief is written: the brief of a builder is written once, and the
+// browser may be installed, or its repo's sandbox changed, after that.
+func BrowserBrief(has bool) string {
+	if has {
+		return browserHere
+	}
+	return browserMissing
+}
+
+const browserHere = `## Your browser
+
+This session runs in a sandbox with a browser of its own inside: the tools of
+the MCP server ccmux-browser (browser_navigate, browser_snapshot,
+browser_take_screenshot and the rest). Use them for every browser check. The
+chrome-pool tools do not work here, whatever a skill or a CLAUDE.md says.
+
+- Your own server is at http://localhost:PORT, a teammate's at
+  http://127.0.0.1:PORT, with the ports your instructions name. Names under
+  the dev domain do not answer in here.
+- It reaches what this session reaches: its own servers, the ports bridged to
+  it and the public internet. A page that says "Connection blocked by network
+  allowlist" is the sandbox's answer, not the site's.
+- Name no file for a screenshot or a snapshot: it is then kept outside your
+  worktree. A named one lands in the worktree, where a file left behind stops
+  the merge.
+`
+
+const browserMissing = `## No browser in this session
+
+This session runs in a sandbox, and the browser ccmux gives such a session is
+not installed on this host yet. The chrome-pool tools do not work here either,
+whatever a skill or a CLAUDE.md says. Check your work with the repo's tests and
+with curl, and say in your report what you could not check in a browser.
+`
+
 // serverRules is the rest of the section; %s is the repo's main checkout.
 const serverRules = `
 - Start servers in the background and give the port on the command line

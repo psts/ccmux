@@ -218,6 +218,13 @@ type Config struct {
 	// SrtEnv returns extra environment variables (e.g. walled caches) merged
 	// into srt-wrapped sessions. Nil adds none.
 	SrtEnv func(sess store.RunnerSession, paths Paths) map[string]string
+	// Browser is the installed browser a session of the middle level is
+	// given (browser.go), its Dir left empty; false when there is none, and
+	// the session then starts without. Nil gives none to any session.
+	Browser func() (Browser, bool)
+	// BrowserBrief is what such a session's brief says of its browser, or of
+	// having none. Nil says nothing.
+	BrowserBrief func(has bool) string
 	// RefreshNightly starts every person's session that started before
 	// the latest RefreshHour (0-23, local time) again at its first idle
 	// moment after it, onto what is installed now (refresh.go). Off, only

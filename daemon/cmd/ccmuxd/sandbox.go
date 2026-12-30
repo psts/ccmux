@@ -82,6 +82,9 @@ type sandbox struct {
 	siblingBridge *devhost.Forwarder
 	// sshAuthSock returns the host's SSH_AUTH_SOCK path (defaults to os.Getenv).
 	sshAuthSock func() string
+	// wantBrowser installs the browser of the middle level in the background
+	// when it is missing (browserinstall.go); nil installs none.
+	wantBrowser func()
 	// team reads a task builder's own ports and its teammates' test servers
 	// from the registry (sandboxteam.go); nil for a daemon with no task queue.
 	team func(store.RunnerSession) (teamPorts, error)
@@ -159,6 +162,9 @@ func (s *sandbox) Host(fresh bool) walls.Host {
 // Apply makes the units' caps what the settings say now. systemd applies
 // them to the running units too.
 func (s *sandbox) Apply(set walls.Settings) error {
+	if set.On && s.wantBrowser != nil {
+		s.wantBrowser()
+	}
 	if s.templates == nil {
 		return nil
 	}

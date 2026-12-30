@@ -20,7 +20,7 @@ import (
 // sandbox. Embedded here, written under the agents root on demand, and its
 // pinned @anthropic-ai/sandbox-runtime dependency installed once per version.
 
-//go:embed srtwrap/wrap.mjs srtwrap/config.mjs srtwrap/bridge.mjs srtwrap/devmux.mjs srtwrap/github.mjs srtwrap/claude.mjs srtwrap/git-askpass.sh srtwrap/violations.mjs srtwrap/control.mjs srtwrap/selfcheck.mjs srtwrap/package.json srtwrap/package-lock.json
+//go:embed srtwrap/wrap.mjs srtwrap/config.mjs srtwrap/bridge.mjs srtwrap/devmux.mjs srtwrap/github.mjs srtwrap/claude.mjs srtwrap/git-askpass.sh srtwrap/violations.mjs srtwrap/control.mjs srtwrap/selfcheck.mjs srtwrap/browser.mjs srtwrap/browserconfig.mjs srtwrap/package.json srtwrap/package-lock.json
 var srtWrapFiles embed.FS
 
 // srtWrapShipped is every file EnsureSrtWrap writes: the wrapper modules, its
@@ -36,6 +36,8 @@ var srtWrapShipped = []string{
 	"violations.mjs",
 	"control.mjs",
 	"selfcheck.mjs",
+	browserLauncher,
+	"browserconfig.mjs",
 	"package.json",
 	"package-lock.json",
 }

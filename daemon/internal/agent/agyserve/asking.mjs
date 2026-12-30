@@ -28,6 +28,7 @@
 //   call_mcp_tool) is on the ACP request alone.
 // - Without always-proceed agy itself never asks about the tools in
 //   insideAgy.
+import { BROWSER_SERVER } from "../claudeserve/browsertools.mjs";
 import { inMedia } from "../claudeserve/media.mjs";
 import { plainRead } from "../claudeserve/readcommands.mjs";
 import { WRITE_TOOLS, wallVerdict } from "../claudeserve/walls.mjs";
@@ -53,6 +54,13 @@ export function isPeersTool({ tool, raw }) {
   return /^(mcp_claude-peers_|mcp__claude-peers__|claude-peers)/.test(tool);
 }
 
+// isBrowserTool is a tool of the session's own browser: agy's two names for
+// one, and OpenCode's (<server>_<tool>).
+export function isBrowserTool({ tool, raw }) {
+  if (tool === "call_mcp_tool") return String(raw.ServerName || "").toLowerCase() === BROWSER_SERVER;
+  return ["mcp_", "mcp__", ""].some((p) => tool.startsWith(p + BROWSER_SERVER + "_"));
+}
+
 const every = (call, test) => call.inputs.length > 0 && call.inputs.every(test);
 
 // freeEdit is an edit that Accept edits takes without asking: any but one
@@ -62,12 +70,13 @@ function freeEdit(call, s) {
 }
 
 // answeredHere is a call the runner says yes to itself, with no card: media
-// the person attached, a write the walls allow, an edit in Accept edits, and
-// the bus. s is the session: {mode, o (its flags), cwd, ownDir}.
+// the person attached, a write the walls allow, an edit in Accept edits, the
+// session's own browser, and the bus. s is the session: {mode, o (its flags), cwd, ownDir}.
 export function answeredHere(call, s) {
   if (call.name === "Read" && s.o.socket && every(call, (i) => inMedia(s.o.media, i.file_path, s.cwd))) return true;
   if (every(call, (i) => wallVerdict(call.name, i, s.o, s.cwd) === "allow")) return true;
   if (s.mode === "acceptEdits" && freeEdit(call, s)) return true;
+  if (s.o.browser && isBrowserTool(call)) return true;
   return !!s.o.peersCommand && isPeersTool(call);
 }
 

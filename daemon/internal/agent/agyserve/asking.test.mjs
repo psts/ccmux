@@ -94,3 +94,15 @@ test("the hook and the request judge one call alike, though only the request has
 test("asksFirst names the two modes that ask", () => {
   assert.deepEqual(["default", "acceptEdits", "plan", "auto", ""].map(asksFirst), [true, true, false, false, false]);
 });
+
+test("the session's own browser asks nobody, under every name a harness gives its tools", () => {
+  const s = (o) => ({ mode: "default", o, cwd: "/w", ownDir: "/own" });
+  const nav = [["call_mcp_tool", { ServerName: "ccmux-browser", ToolName: "browser_navigate" }], ["mcp_ccmux-browser_browser_navigate", {}], ["mcp__ccmux-browser__browser_navigate", {}], ["ccmux-browser_browser_navigate", {}]];
+  for (const [tool, input] of nav) {
+    assert.equal(answeredHere(callOf(tool, input), s({ browser: {} })), true, tool);
+    assert.equal(answeredHere(callOf(tool, input), s({})), false, "a server of that name ccmux did not add");
+  }
+  for (const [tool, input] of [["call_mcp_tool", { ServerName: "chrome-pool" }], ["mcp_ccmux-browser2_x", {}], ["run_command", { CommandLine: "ccmux-browser_x" }]]) {
+    assert.equal(answeredHere(callOf(tool, input), s({ browser: {} })), false, tool);
+  }
+});

@@ -216,7 +216,7 @@ func (s *Supervisor) updatedReason(sess store.RunnerSession, claudeRuns, agyRuns
 }
 
 // startedOnOther says whether the session's spec marks another Claude
-// Code, SDK, runner code, or srt wrapper code than runs. A spec that cannot
+// Code, SDK, runner code, srt wrapper code or browser than runs. A spec that cannot
 // be read, or marks nothing (an older daemon wrote it), says no: the nightly
 // restart refreshes it.
 func (s *Supervisor) startedOnOther(id, runs string) bool {
@@ -227,6 +227,7 @@ func (s *Supervisor) startedOnOther(id, runs string) bool {
 	if sp.Srt != nil && s.cfg.SrtCode != "" {
 		runs = WithSrtMark(runs, s.cfg.SrtCode)
 	}
+	runs = s.cfg.browserMarkNow(runs, sp)
 	return sp.Runs != runs
 }
 

@@ -1,6 +1,7 @@
 // Command-line flag parser for agyserve: mirrors claudeserve/args.mjs so
 // runner.Config.BuildSpec and offline reads speak one consistent flag shape.
 // Pure: no I/O.
+import { parseBrowser } from "../claudeserve/browsertools.mjs";
 
 const list = (s) => s.split(",").filter(Boolean);
 const VALID_RUNTIMES = new Set(["antigravity", "opencode", "codex"]);
@@ -36,6 +37,7 @@ const flags = {
   "--effort": (o, v) => { o.effort = v; },
   "--permission-mode": (o, v) => { o.permissionMode = v; },
   "--loadout": (o, v) => { o.loadout = v; },
+  "--browser": (o, v) => { o.browser = parseBrowser(v); },
   "--sandbox": (o, v) => { o.sandbox = v === "1"; },
   "--auto-approve": (o, v) => { o.autoApprove = v === "1"; },
   "--allowed-tools": (o, v) => { o.allowed = list(v); },

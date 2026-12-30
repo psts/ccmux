@@ -144,6 +144,10 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	cfg.SandboxMeta = sb.sessionSandboxMeta
 	cfg.SrtCode = agent.SrtWrapCodeHash()
 	cfg.SrtEnv = sb.sessionSrtEnv
+	browser := newBrowserInstaller(ctx, w.agents)
+	cfg.Browser, cfg.BrowserBrief = browser.get, taskq.BrowserBrief
+	sb.wantBrowser = browser.want
+	go browser.start(sb.settings)
 	cfg.SessionEnv = ownLogin{
 		open:       sb.runsOpen,
 		usable:     func() (bool, error) { return claudeLoginUsable(claudeLoginFile(sb.home), time.Now()) },

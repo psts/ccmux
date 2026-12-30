@@ -21,6 +21,8 @@
 //           [--loadout FILE] (what its group and repo chose, loadout.mjs)
 //           [--shell-box-write DIR]... (a session the daemon walled: Claude
 //           Code's own sandbox for its shell commands, shellbox.mjs)
+//           [--browser JSON] (a walled builder's or helper's own browser,
+//           browsertools.mjs)
 //           and the flags above. A role agent that runs as a session gets
 //           its base's flags this way, after the runner's own: a flag that
 //           holds one value keeps the last one given, so an isolated base's
@@ -28,6 +30,8 @@
 //   sessions --dir DIR
 //   export   --dir DIR --session ID [--media DIR]   (with --media: the fuller
 //           transcript a runner keeps, its images stored in DIR)
+
+import { parseBrowser } from "./browsertools.mjs";
 
 const list = (s) => s.split(",").filter(Boolean);
 
@@ -62,6 +66,7 @@ const flags = {
   "--permission-mode": (o, v) => { o.permissionMode = v; },
   "--advisor": (o, v) => { o.advisor = v; },
   "--loadout": (o, v) => { o.loadout = v; },
+  "--browser": (o, v) => { o.browser = parseBrowser(v); },
   "--shell-box-write": (o, v) => { o.shellBoxWrite.push(v); },
 };
 

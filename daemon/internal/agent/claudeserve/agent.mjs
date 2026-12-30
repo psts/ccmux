@@ -17,6 +17,7 @@ import { fromInit, fromInitialization, commandList, resultOf, contextOf, backgro
 import { shellBox } from "./shellbox.mjs";
 import { rewind, refusal } from "./rewind.mjs";
 import { shellRun, showHeld, withHeld } from "./shellmode.mjs";
+import { addBrowser } from "./browsertools.mjs";
 import { cleanLogins, sdkServers, isLoginTool, fetchLogins } from "./logins.mjs";
 
 // WRITE_MATCHER is the PreToolUse matcher for the file-writing tools.
@@ -95,6 +96,7 @@ export class Agent {
     const mcpTexts = o.mcpFiles.map((f) => readIfPresent(deps.readFile, f));
     if (this.loadout) mcpTexts.push(JSON.stringify(this.loadout.mcp));
     this.mcp = mcpFromFiles(mcpTexts, deps.env, o.peersCommand, !!o.socket && !!deps.env.CCMUX_PANE_ID);
+    addBrowser(this.mcp, o.browser);
     if (this.loadout) this.log("⚙ " + describeLoadout(this.loadout));
     // Said at start: the SDK's init line reports only "failed" for a server
     // whose url or token came out of an unset variable.
