@@ -559,6 +559,8 @@ Strict sessions get none. A repo's own Standard sessions keep `chrome-pool`.
 - **Not installed, or the install failed:** the session starts without it and
   its brief says so. When the browser is there the runs mark differs, and the
   session is restarted at its next quiet moment like after any update.
+  While a new build's version is still being fetched, a session keeps the one
+  it runs from: a restart then would only take it away.
 - **Install** (`agent/browser.go`, `cmd/ccmuxd/browserinstall.go`): in the
   background, about 300 MB on disk, in
   `<agents>/.ccmux/browser/<version>-<hash of the pin>/`, package and browser
@@ -568,7 +570,8 @@ Strict sessions get none. A repo's own Standard sessions keep `chrome-pool`.
   when the sandbox is on, when it is switched on, and when a session asks; a
   failed one is tried again after 30 minutes. A scratch daemon fetches nothing
   until a session asks. Other versions are deleted at daemon start and after an
-  install, but for those a session's spec still names.
+  install, but for those a session's spec still names; with a spec that cannot
+  be read, none are.
   `~/.cache/ms-playwright` is not used: other tools prune it.
 - **The proxy:** Chrome ignores the login in `HTTP_PROXY`, so the launcher
   (`srtwrap/browser.mjs`) reads the variable and gives Playwright the address
