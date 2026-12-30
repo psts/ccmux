@@ -2,6 +2,7 @@ package taskq
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -89,6 +90,48 @@ func TestExecGit_AddWorktree(t *testing.T) {
 	}
 	if got, _ := runGit(wt, "branch", "--show-current"); got != "task/1-x" {
 		t.Fatalf("re-added worktree on %q", got)
+	}
+}
+
+// A 0-byte regular file at .git/worktrees (an srt/bwrap denyWrite mount point
+// left by an already-running Standard session) is cleared before git worktree
+// add; a non-empty file is never deleted.
+func TestExecGit_AddWorktreeClearsSandboxPlaceholder(t *testing.T) {
+	repo := gitRepo(t)
+	g := ExecGit{}
+	wtMeta := filepath.Join(repo, ".git", "worktrees")
+
+	for i, mode := range []os.FileMode{0o444, 0o644} {
+		if err := os.RemoveAll(wtMeta); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(wtMeta, nil, mode); err != nil {
+			t.Fatal(err)
+		}
+		wt := filepath.Join(t.TempDir(), fmt.Sprintf("task-%d", i+1))
+		branch := fmt.Sprintf("task/%d-placeholder", i+1)
+		if err := g.AddWorktree(repo, wt, branch, "main"); err != nil {
+			t.Fatalf("mode %o: AddWorktree with 0-byte .git/worktrees placeholder failed: %v", mode, err)
+		}
+		if got, _ := runGit(wt, "branch", "--show-current"); got != branch {
+			t.Fatalf("mode %o: branch = %q, want %q", mode, got, branch)
+		}
+		if err := g.RemoveWorktree(repo, wt, branch, "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Non-empty file at .git/worktrees must not be removed.
+	_ = os.RemoveAll(wtMeta)
+	if err := os.WriteFile(wtMeta, []byte("not-a-placeholder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "task-nonempty")
+	if err := g.AddWorktree(repo, wt, "task/99-nonempty", "main"); err == nil {
+		t.Fatal("AddWorktree must not succeed over a non-empty .git/worktrees file")
+	}
+	if got, _ := os.ReadFile(wtMeta); string(got) != "not-a-placeholder" {
+		t.Fatalf("non-empty .git/worktrees file was modified: %q", got)
 	}
 }
 

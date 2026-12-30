@@ -111,6 +111,7 @@ func TestTheDaemonsSecretsAreHiddenFromEveryWalledUnit(t *testing.T) {
 	set, host := on(), true
 	sb := testSandbox(t, &set, &host)
 	sb.sessions, sb.sockets, sb.jobs = "/state/sessions", "/run/ccmuxd/s", "/state/jobs"
+	sb.paneState, sb.paneRuntime = "/state/pane-sandbox", "/run/ccmuxd/p"
 	repo, worktree := gitRepo(t, t.TempDir())
 	job, err := sb.jobWalls(jobs.New{Kind: taskq.MergeKind, Input: taskq.LandInput{Work: []taskq.Work{{RepoPath: repo, Worktree: worktree}}}})
 	if err != nil {
@@ -121,7 +122,7 @@ func TestTheDaemonsSecretsAreHiddenFromEveryWalledUnit(t *testing.T) {
 			t.Errorf("a job can read %s: %v", secret, job.Hidden)
 		}
 	}
-	for _, theirs := range []string{"/state/sessions", "/run/ccmuxd/s"} {
+	for _, theirs := range []string{"/state/sessions", "/run/ccmuxd/s", "/state/pane-sandbox", "/run/ccmuxd/p"} {
 		if !slices.Contains(job.Hidden, theirs) {
 			t.Errorf("a job sees %s: a session's spec carries its bus token, and its socket takes a prompt: %v", theirs, job.Hidden)
 		}
@@ -1639,6 +1640,11 @@ func TestSessionSrtSpecCodex(t *testing.T) {
 	}
 	if !slices.Contains(spec.DenyRead, hostCodex) {
 		t.Errorf("codex DenyRead missing ~/.codex: %v", spec.DenyRead)
+	}
+	for _, paneDir := range []string{sb.paneStateDir(), sb.paneRunDir()} {
+		if !slices.Contains(spec.DenyRead, paneDir) {
+			t.Errorf("runner DenyRead missing pane sandbox dir %s: %v", paneDir, spec.DenyRead)
+		}
 	}
 	if !slices.Contains(spec.CheckHiddenPaths, hostCodex) {
 		t.Errorf("codex CheckHiddenPaths missing ~/.codex: %v", spec.CheckHiddenPaths)

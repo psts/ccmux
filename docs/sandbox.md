@@ -266,7 +266,17 @@ shows what this host allows with the command that fixes what it lacks.
     `srt`-ready or settings/policy are unreadable, and removes the spec,
     control socket, and violations files (`CleanupPaneSandbox`) when the pane
     closes or goes cold (also removing `ownDir` on permanent workspace/pane
-    deletions and failed initial starts). Role agents and plain shell panes stay unwrapped.
+    deletions and failed initial starts). Walled runner sessions (`srtDenyRead`)
+    and jobs (`jobWalls`) hide `<state>/pane-sandbox` and `<runtime>/p` so they
+    cannot read pane harness credentials or reach pane `srt-ctl.sock` control
+    sockets. Role agents and plain shell panes stay unwrapped.
+  - **Git metadata folders under Standard mode (`walls.SrtRepoStandardDenyWrite`,
+    `taskq/git.go`):** Standard mode pre-creates `.git/hooks`, `.git/modules`,
+    and (on main repos) `.git/worktrees` as real directories before sealing them
+    in `denyWrite`, replacing any 0-byte `bwrap` placeholder file left by an
+    earlier run so `git worktree add` never hits `Not a directory`. `ExecGit.AddWorktree`
+    also clears any 0-byte regular placeholder file at `.git/worktrees` before
+    pruning or adding a worktree.
   - **OpenCode ACP co-workers under `srt` (tasks #384–#385):** OpenCode
     runner sessions (`sdk == "opencode"`) use the same `walls.SrtOpenCodeWrite`
     and `SrtOpenCodeEnv` redirection (`XDG_DATA_HOME`, `XDG_STATE_HOME`, and

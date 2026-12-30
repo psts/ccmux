@@ -531,3 +531,66 @@ func TestOpenDaemonDirsResolvesOnlyWhatIsAboveTheFolder(t *testing.T) {
 		t.Error("a folder whose parent is missing was opened")
 	}
 }
+
+func TestSrtRepoStandardDenyWriteEnsuresGitDirsAndReplacesPlaceholders(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("no git")
+	}
+	repo := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", "-q", "-b", "main")
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	dotGit := filepath.Join(repo, ".git")
+
+	// Pre-existing 0-byte placeholder files at .git/worktrees and .git/modules
+	// (left by earlier bwrap runs) are replaced with real directories.
+	for _, sub := range []string{"worktrees", "modules"} {
+		p := filepath.Join(dotGit, sub)
+		if err := os.WriteFile(p, nil, 0o444); err != nil {
+			t.Fatal(err)
+		}
+	}
+	deny, err := SrtRepoStandardDenyWrite(repo)
+	if err != nil {
+		t.Fatalf("SrtRepoStandardDenyWrite with placeholders: %v", err)
+	}
+	for _, sub := range []string{"hooks", "modules", "worktrees"} {
+		p := filepath.Join(dotGit, sub)
+		fi, err := os.Lstat(p)
+		if err != nil || !fi.IsDir() {
+			t.Fatalf("%s must be a real directory, got fi=%v err=%v", p, fi, err)
+		}
+		if !slices.Contains(deny, p) {
+			t.Errorf("denyWrite missing %s: %v", p, deny)
+		}
+	}
+
+	// Non-empty file or symlink at .git/worktrees is refused without touching it.
+	wt := filepath.Join(dotGit, "worktrees")
+	if err := os.Remove(wt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wt, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SrtRepoStandardDenyWrite(repo); err == nil {
+		t.Fatal("non-empty .git/worktrees file must fail closed")
+	}
+	if got, _ := os.ReadFile(wt); string(got) != "keep" {
+		t.Fatalf("non-empty file altered: %q", got)
+	}
+	if err := os.Remove(wt); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), wt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SrtRepoStandardDenyWrite(repo); err == nil {
+		t.Fatal("symlinked .git/worktrees must fail closed")
+	}
+}

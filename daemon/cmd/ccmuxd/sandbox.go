@@ -796,7 +796,7 @@ func (s *sandbox) srtSessionAllowedHosts(res resolvedSessionSandbox) []string {
 }
 
 func (s *sandbox) srtDenyRead(paths runner.Paths, ctlSock string) []string {
-	return walls.SrtStrictDenyRead(walls.StrictDenyReadOpts{
+	deny := walls.SrtStrictDenyRead(walls.StrictDenyReadOpts{
 		Home:          s.home,
 		UID:           os.Getuid(),
 		PrivateDir:    privateDir(),
@@ -807,6 +807,12 @@ func (s *sandbox) srtDenyRead(paths runner.Paths, ctlSock string) []string {
 		JobsDir:       s.jobs,
 		ControlSocket: ctlSock,
 	})
+	for _, p := range []string{s.paneStateDir(), s.paneRunDir()} {
+		if p != "" {
+			deny = append(deny, p)
+		}
+	}
+	return deny
 }
 
 func (s *sandbox) sessionSrtEnv(sess store.RunnerSession, paths runner.Paths) map[string]string {
@@ -1050,7 +1056,7 @@ func (s *sandbox) jobWalls(n jobs.New) (*walls.Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	hide(plan, s.sessions, s.sockets)
+	hide(plan, s.sessions, s.sockets, s.paneStateDir(), s.paneRunDir())
 	// A tidy-up and the weekly sweep remove folders and branches and fetch
 	// nothing. A merge runs the repo's checks, which may well fetch (a
 	// module, a package).

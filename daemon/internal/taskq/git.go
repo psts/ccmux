@@ -109,11 +109,35 @@ func (ExecGit) Unpushed(repo, trunk string) (int, string, error) {
 	return n, upstream, err
 }
 
+// clearWorktreePlaceholder removes a 0-byte regular file at <common-git>/worktrees
+// if an already-running srt/bwrap sandbox created one as a denyWrite mount point
+// before SrtRepoStandardDenyWrite began pre-creating the directory.
+func clearWorktreePlaceholder(repo string) error {
+	common, err := runGit(repo, "rev-parse", "--git-common-dir")
+	if err != nil {
+		return nil
+	}
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(repo, common)
+	}
+	wt := filepath.Join(common, "worktrees")
+	fi, err := os.Lstat(wt)
+	if err == nil && fi.Mode().IsRegular() && fi.Size() == 0 {
+		if err := os.Remove(wt); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("clearing sandbox placeholder %s: %w", wt, err)
+		}
+	}
+	return nil
+}
+
 func (ExecGit) AddWorktree(repo, path, branch, base string) error {
 	if _, err := os.Stat(filepath.Join(path, ".git")); err == nil {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	if err := clearWorktreePlaceholder(repo); err != nil {
 		return err
 	}
 	// A worktree folder deleted by hand is still registered with git, and
