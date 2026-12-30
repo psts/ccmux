@@ -2,11 +2,7 @@ package main
 
 import (
 	"log"
-	"net"
-	"os"
 	"slices"
-	"strconv"
-	"strings"
 
 	"ccmux.dev/ccmuxd/internal/model"
 	"ccmux.dev/ccmuxd/internal/store"
@@ -125,58 +121,11 @@ func withoutSiblings(siblings []siblingPort, never map[int]bool) []siblingPort {
 func memberHosts(hosts []string, never map[int]bool) []string {
 	var out []string
 	for _, rule := range hosts {
-		host, port := splitHostRule(rule)
-		if isThisHost(host) && (port == 0 || never[port]) {
+		host, port := walls.SplitHostRule(rule)
+		if walls.IsThisHost(host) && (port == 0 || never[port]) {
 			continue
 		}
 		out = append(out, rule)
 	}
 	return out
-}
-
-// splitHostRule reads an allowed-hosts rule as srtwrap's config.mjs does
-// (splitRuleHostPort): a host, and a port or 0 for every port.
-func splitHostRule(rule string) (host string, port int) {
-	rule = strings.ToLower(strings.TrimSpace(rule))
-	if h, p, err := net.SplitHostPort(rule); err == nil {
-		n, _ := strconv.Atoi(p)
-		return h, n
-	}
-	return strings.TrimSuffix(strings.TrimPrefix(rule, "["), "]"), 0
-}
-
-// isThisHost reports whether host names this machine from inside it: its
-// loopback, by name or address, the address that means every interface, its
-// own name, or an address of one of its interfaces (chrome-pool may listen
-// on more than loopback, and the daemon's tailnet listener serves the lens
-// and the API). Any other name is taken as another machine's.
-func isThisHost(host string) bool {
-	host = strings.TrimSuffix(host, ".")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
-		return true
-	}
-	if name, err := os.Hostname(); err == nil && host == strings.ToLower(name) {
-		return true
-	}
-	ip := net.ParseIP(host)
-	if ip == nil {
-		return false
-	}
-	return ip.IsLoopback() || ip.IsUnspecified() || isOwnAddress(ip)
-}
-
-// isOwnAddress reports whether ip is on one of this machine's interfaces.
-// Interfaces that cannot be listed count as a yes: a rule is dropped rather
-// than kept on a guess.
-func isOwnAddress(ip net.IP) bool {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return true
-	}
-	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok && n.IP.Equal(ip) {
-			return true
-		}
-	}
-	return false
 }

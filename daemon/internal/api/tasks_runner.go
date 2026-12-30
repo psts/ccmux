@@ -25,6 +25,9 @@ type taskHost struct {
 	// build starts a part's builder as a session in the task's thread
 	// (threads.Service.StartBuilder); nil on a daemon that runs no sessions.
 	build func(taskq.Builder) (string, error)
+	// servers takes whose server each task port is (Server.SetTaskServers);
+	// nil on a daemon that runs no sessions: nothing there is walled.
+	servers func(map[int]string)
 }
 
 // TellWorker sends a worker's Claude text over the bus, then counts the
@@ -120,7 +123,12 @@ func (h taskHost) TaskHostnames(repo, windowID string) ([]model.Hostname, error)
 	return h.mgr.TaskHostnames(repo, windowID)
 }
 func (h taskHost) SetTaskRoutes(routes map[string]int) { h.mgr.SetTaskRoutes(routes) }
-func (h taskHost) DevDomain() string                   { return h.mgr.DevDomain() }
+func (h taskHost) SetTaskServers(servers map[int]string) {
+	if h.servers != nil {
+		h.servers(servers)
+	}
+}
+func (h taskHost) DevDomain() string { return h.mgr.DevDomain() }
 func (h taskHost) TaskPane(paneID string) (taskq.PaneState, bool) {
 	if paneID == "" {
 		return taskq.PaneState{}, false
@@ -148,7 +156,7 @@ func (s *Server) StartTaskRunner(ctx context.Context, every time.Duration, slots
 	if s.tasks == nil {
 		return
 	}
-	host := taskHost{mgr: s.mgr, peers: s.peersSvc, settle: s.settleTodos}
+	host := taskHost{mgr: s.mgr, peers: s.peersSvc, settle: s.settleTodos, servers: s.taskServers}
 	buildersOff := noBuilders
 	if s.threads != nil {
 		host.build, buildersOff = s.threads.StartBuilder, ""
@@ -166,6 +174,10 @@ func (s *Server) StartTaskRunner(ctx context.Context, every time.Duration, slots
 	s.taskRunner = r
 	r.Start(ctx, every)
 }
+
+// SetTaskServers gives the task runner where to say whose server each task
+// port is (taskq.Host.SetTaskServers). Call it before StartTaskRunner.
+func (s *Server) SetTaskServers(fn func(map[int]string)) { s.taskServers = fn }
 
 // builderWorking is taskq.Runner.Working: whether the builder session on
 // paneID has background work running. A session that cannot be asked counts

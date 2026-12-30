@@ -148,9 +148,29 @@ test("classifyViolation, mergeViolations, and allowPayload handle host, port, an
   assert.equal(SB.shouldPollViolations({ state: "running", sandboxMode: "strict" }), true);
   assert.equal(SB.shouldPollViolations({ state: "running", sandboxMode: "off" }), false);
   assert.equal(SB.shouldPollViolations({ state: "done", sandboxMode: "standard" }), false);
+  // A builder or helper in a Standard repo runs as "builder": still walled,
+  // so its blocks are still shown. A word this page does not know is not
+  // taken as walled, and neither is no word at all.
+  assert.equal(SB.shouldPollViolations({ state: "running", role: "builder", sandboxMode: "builder" }), true);
+  assert.equal(SB.shouldPollViolations({ state: "done", role: "builder", sandboxMode: "builder" }), false);
+  assert.equal(SB.shouldPollViolations({ state: "running", sandboxMode: "something-new" }), false);
+  assert.equal(SB.shouldPollViolations({ state: "running" }), false);
 
   assert.equal(SB.canPersistForSession({ kind: "lead", workspaceId: "ws1" }), true);
   assert.equal(SB.canPersistForSession({ kind: "agent", workspaceId: "ws-ag" }), false);
   assert.equal(SB.canPersistForSession({ kind: "", role: "builder", workspaceId: "ws1" }), false);
+  // A member never saves to the repo, whatever its mode: its card offers
+  // only Allow once and Ignore.
+  assert.equal(SB.canPersistForSession({ kind: "", role: "builder", workspaceId: "ws1", sandboxMode: "builder" }), false);
+  assert.equal(SB.canPersistForSession({ kind: "", role: "helper", workspaceId: "ws1", sandboxMode: "builder" }), false);
+  assert.equal(SB.canPersistForSession({ kind: "lead", workspaceId: "ws1", sandboxMode: "builder" }), false);
+  assert.equal(SB.canPersistForSession({ kind: "lead", workspaceId: "ws1", sandboxMode: "standard" }), true);
+
+  // "builder" is a running session's mode, never one a repo is saved with.
+  assert.equal(SB.MODES.some((m) => m.id === "builder"), false);
+  assert.equal(SB.menuLabel({ policy: { mode: "builder" } }), "Sandbox: unknown");
+  assert.equal(SB.draftFrom({ policy: { mode: "builder" } }).mode, "standard");
+  assert.match(SB.MODES.find((m) => m.id === "standard").summary, /builders and helpers/i);
+  assert.match(SB.MODES.find((m) => m.id === "standard").summary, /never chrome-pool/i);
   assert.equal(SB.canPersistForSession({ kind: "lead", workspaceId: "" }), false);
 });

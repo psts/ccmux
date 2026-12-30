@@ -81,7 +81,10 @@ test("an empty number box is sent as 0, which the daemon refuses with its bounds
 
 test("the verdict says what happens to sessions and task builders as things stand", () => {
   assert.match(verdict({ on: false }, goodHost), /^Off:/);
-  assert.match(verdict({ on: true }, goodHost), /^On: task builders and helpers run in Strict mode; repo sessions and co-workers run in Standard mode/);
+  const onText = verdict({ on: true }, goodHost);
+  assert.match(onText, /^On: repo sessions and co-workers run in Standard mode\. Task builders and helpers keep to their own worktree/);
+  assert.match(onText, /in a Standard repo they also reach its allowed ports and hosts and each other's test servers, never chrome-pool/);
+  assert.match(onText, /in a Strict repo only ccmux itself/);
   assert.match(verdict({ on: true }, { ...goodHost, walls: false }), /will not start until the host is fixed/);
   assert.match(verdict({ on: true }, { ...goodHost, srt: false }), /cannot run the srt sandbox/);
   assert.match(verdict({ on: true }, { ...goodHost, bwrap: false }), /cannot run the srt sandbox/);

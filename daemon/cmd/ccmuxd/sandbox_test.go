@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -643,6 +646,13 @@ func TestSessionSrtSpec_PerRepoPoliciesAndSignature(t *testing.T) {
 // end-to-end: walls.Prober, sandbox.sessionSrtSpec, runner.Config.BuildSpec,
 // srtwrap self-check, worktree write + git commit, home/~/.ssh/controlSocket
 // blocking, WalledSocket listening, and allowed vs blocked loopback ports.
+//
+// The session is a task builder in a Standard repo, so it also proves the
+// middle level on the real thing: the repo's allowed port and a teammate's
+// test server answer inside, chrome-pool's port does not though the repo
+// lists it as a port and as a host (directly and through srt's own proxy),
+// and the builder's own server, listening inside the sandbox, answers on
+// this host's port through the daemon's relay.
 // Runs when CCMUX_SRT_NODE_MODULES points to a node_modules containing
 // @anthropic-ai/sandbox-runtime (or CCMUX_SRT_LIVE=1 to install via npm).
 func TestSrtEndToEndSandbox(t *testing.T) {
@@ -695,6 +705,21 @@ func TestSrtEndToEndSandbox(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	defer blockedSrv.Close()
+	// What the repo allows (a local database, say), a teammate's test server,
+	// and chrome-pool, each a server on this host's loopback.
+	hit := func(n *atomic.Int32, says string) *httptest.Server {
+		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			n.Add(1)
+			_, _ = w.Write([]byte(says))
+		}))
+	}
+	var dbHits, mateHits, poolHits atomic.Int32
+	dbSrv, mateSrv, poolSrv := hit(&dbHits, "from-db"), hit(&mateHits, "from-mate"), hit(&poolHits, "from-pool")
+	defer dbSrv.Close()
+	defer mateSrv.Close()
+	defer poolSrv.Close()
+	portOf := func(srv *httptest.Server) int { return srv.Listener.Addr().(*net.TCPAddr).Port }
+	dbPort, matePort, poolPort, ownPort := portOf(dbSrv), portOf(mateSrv), portOf(poolSrv), unusedPort(t)
 
 	// The daemon's state is behind a link, as where ~/.local is one: srt
 	// drops an allowed folder spelled through a link.
@@ -722,9 +747,24 @@ func TestSrtEndToEndSandbox(t *testing.T) {
 		caches:   filepath.Join(linked, "walled-caches"),
 		localURL: busSrv.URL,
 		jobs:     filepath.Join(root, "jobs"),
+		// A Standard repo whose person listed everything, the browser too.
+		chromePoolURL: poolSrv.URL,
+		repoSandbox: func(string) (walls.RepoPolicy, bool, error) {
+			return walls.RepoPolicy{
+				Mode:         walls.RepoModeStandard,
+				AllowedPorts: []int{dbPort, poolPort, ownPort},
+				AllowedHosts: []string{"localhost", fmt.Sprintf("127.0.0.1:%d", poolPort)},
+			}, true, nil
+		},
+		team: func(store.RunnerSession) (teamPorts, error) {
+			return teamPorts{own: []int{ownPort}, mates: []int{matePort}}, nil
+		},
 	}
 	paths := runner.Paths{State: filepath.Join(linked, "st"), Runtime: filepath.Join(root, "s")}
 	sess := store.RunnerSession{ID: "e2e1", Role: store.RoleBuilder, Repo: repo, Worktree: worktree, Cwd: worktree}
+	if mode, _, _, err := sb.SessionSandboxMeta(sess); err != nil || mode != string(walls.RepoModeBuilder) {
+		t.Fatalf("the session's mode = %q %v, want builder", mode, err)
+	}
 	for _, d := range []string{paths.OwnDir(sess.ID), paths.MediaDir(sess.ID), paths.SocketDir(sess.ID), sb.jobs} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
@@ -742,8 +782,34 @@ import { execFileSync } from "node:child_process";
 import net from "node:net";
 import http from "node:http";
 
-const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL, ownDir, caches] = process.argv.slice(3);
+const [worktree, home, sshDir, apiTok, otherSpec, ctlSock, walledSock, busURL, blockedURL, ownDir, caches, dbPort, matePort, poolPort, ownPort] = process.argv.slice(3);
 const fail = (m) => { console.error("FAIL:", m); process.exit(2); };
+
+// get fetches a loopback port's "/" from inside the sandbox: its body, or
+// null when nothing answers there.
+const get = (port) => new Promise((resolve) => {
+  const req = http.get("http://127.0.0.1:" + port + "/", (r) => {
+    let body = "";
+    r.on("data", (d) => (body += d));
+    r.on("end", () => resolve(body));
+  });
+  req.on("error", () => resolve(null));
+  req.setTimeout(2000, () => { req.destroy(); resolve(null); });
+});
+
+// viaProxy asks srt's own proxy for a tunnel to target, as a process that
+// ignores NO_PROXY would: the status the proxy answers with, 0 for none.
+const viaProxy = (target) => new Promise((resolve) => {
+  const headers = { Host: target };
+  if (process.env.CLOUDSDK_PROXY_PASSWORD) {
+    headers["Proxy-Authorization"] = "Basic " + Buffer.from(process.env.CLOUDSDK_PROXY_USERNAME + ":" + process.env.CLOUDSDK_PROXY_PASSWORD).toString("base64");
+  }
+  const req = http.request({ host: "127.0.0.1", port: 3128, method: "CONNECT", path: target, headers });
+  req.on("connect", (res, socket) => { socket.destroy(); resolve(res.statusCode); });
+  req.on("error", () => resolve(0));
+  req.setTimeout(3000, () => { req.destroy(); resolve(0); });
+  req.end();
+});
 
 // 1. Worktree write + real git commit must succeed.
 writeFileSync(worktree + "/hello.txt", "from-sandbox\n");
@@ -805,6 +871,32 @@ const blockedOK = await new Promise((resolve) => {
   req.setTimeout(2000, () => { req.destroy(); resolve(false); });
 });
 if (blockedOK) fail("unallowed loopback port was reachable");
+
+// 9. The repo's allowed port and a teammate's test server answer.
+if ((await get(dbPort)) !== "from-db") fail("the repo's allowed port did not answer");
+if ((await get(matePort)) !== "from-mate") fail("the teammate's test server did not answer");
+
+// 10. chrome-pool's port does not, though the repo lists it as a port and
+// as a host: not directly, and not through the proxy by address or by name.
+// The proxy does open the allowed port, so its refusals mean something.
+if ((await get(poolPort)) !== null) fail("chrome-pool's port answered");
+if ((await viaProxy("127.0.0.1:" + dbPort)) !== 200) fail("the proxy refused the repo's allowed port, so its refusals below prove nothing");
+for (const target of ["127.0.0.1:" + poolPort, "localhost:" + poolPort]) {
+  const status = await viaProxy(target);
+  if (status === 200) fail("the proxy opened chrome-pool at " + target);
+}
+
+// 11. Its own server binds its own port inside (no bridge holds it) and
+// stays up until the host has reached it through the daemon's relay.
+await new Promise((resolve, reject) => {
+  const own = http.createServer((req, res) => {
+    res.end("from-inside");
+    if (req.url === "/done") own.close(() => resolve());
+  });
+  own.on("error", (err) => reject(new Error("own server could not bind its port: " + err.code)));
+  own.listen(Number(ownPort), "127.0.0.1", () => console.log("E2E_SERVER_READY"));
+  setTimeout(() => reject(new Error("the host never reached the server inside")), 30000).unref();
+}).catch((err) => fail(err.message));
 console.log("E2E_ALL_OK");
 `
 	if err := os.WriteFile(probeScript, []byte(probeJS), 0o755); err != nil {
@@ -836,6 +928,15 @@ console.log("E2E_ALL_OK");
 		t.Fatal(err)
 	}
 
+	for _, never := range []int{poolPort, ownPort} {
+		if slices.Contains(sp.SrtSpec.AllowedLoopbackPorts, never) {
+			t.Fatalf("the builder's spec bridges %d: %v", never, sp.SrtSpec.AllowedLoopbackPorts)
+		}
+	}
+	if len(sp.SrtSpec.AllowedHosts) != 0 {
+		t.Fatalf("the builder's spec keeps a host rule that reaches chrome-pool: %v", sp.SrtSpec.AllowedHosts)
+	}
+
 	// Run srtwrap exactly as runner.Exec does.
 	argv := []string{
 		sp.Srt.Script, "--spec", sp.Srt.SpecFile, "--",
@@ -844,16 +945,68 @@ console.log("E2E_ALL_OK");
 		filepath.Join(paths.State, "other.json"), paths.ControlSocket(sess.ID),
 		paths.WalledSocket(sess.ID), busSrv.URL, blockedSrv.URL,
 		paths.OwnDir(sess.ID), sb.caches,
+		strconv.Itoa(dbPort), strconv.Itoa(matePort), strconv.Itoa(poolPort), strconv.Itoa(ownPort),
 	}
 	cmd := exec.Command(sp.Srt.Node, argv...)
 	cmd.Dir = worktree
 	cmd.Env = sp.Env
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("srtwrap e2e failed: %v\n%s", err, out)
+	out := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(string(out), "E2E_ALL_OK") {
-		t.Fatalf("missing E2E_ALL_OK:\n%s", out)
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	defer cmd.Process.Kill()
+	waitForOutput(t, out, exited, "E2E_SERVER_READY", 90*time.Second)
+
+	// The builder's server listens inside the sandbox only: nothing is on
+	// this host's port until the daemon relays it in, as it does for every
+	// walled builder's ports (taskRelay).
+	if c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", ownPort), time.Second); err == nil {
+		c.Close()
+		t.Fatalf("the server inside the sandbox answers on the host's port %d with no relay", ownPort)
+	}
+	relay := &taskRelay{
+		relay:   devhost.NewRelay(),
+		session: func(string) (string, bool) { return sess.ID, true },
+		devMux: func(id string) (string, bool, error) {
+			_, err := os.Stat(sp.Srt.SpecFile)
+			return paths.DevMuxSocket(id), err == nil, nil
+		},
+	}
+	defer relay.relay.Close()
+	relay.set(map[int]string{ownPort: "pane-e2e"})
+	fromHost := func(path string) string {
+		t.Helper()
+		resp, err := (&http.Client{Timeout: 10 * time.Second}).Get(fmt.Sprintf("http://127.0.0.1:%d%s", ownPort, path))
+		if err != nil {
+			t.Fatalf("the host's port %d did not reach the server inside the sandbox: %v\n%s", ownPort, err, out.String())
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+	if got := fromHost("/"); got != "from-inside" {
+		t.Fatalf("through the relay: %q, want from-inside", got)
+	}
+	fromHost("/done")
+	select {
+	case err := <-exited:
+		if err != nil {
+			t.Fatalf("srtwrap e2e failed: %v\n%s", err, out.String())
+		}
+	case <-time.After(60 * time.Second):
+		t.Fatalf("srtwrap did not exit:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "E2E_ALL_OK") {
+		t.Fatalf("missing E2E_ALL_OK:\n%s", out.String())
+	}
+	if dbHits.Load() == 0 || mateHits.Load() == 0 {
+		t.Fatalf("the allowed port got %d hits and the teammate's %d, want both reached", dbHits.Load(), mateHits.Load())
+	}
+	if poolHits.Load() != 0 {
+		t.Fatalf("chrome-pool's stand-in received %d hits from a builder", poolHits.Load())
 	}
 	if busHits.Load() != 1 {
 		t.Fatalf("expected 1 peers-bus hit, got %d", busHits.Load())
@@ -868,6 +1021,41 @@ console.log("E2E_ALL_OK");
 	logOut, err := exec.Command("git", "-C", worktree, "log", "-1", "--pretty=%s").CombinedOutput()
 	if err != nil || strings.TrimSpace(string(logOut)) != "sandbox commit" {
 		t.Fatalf("expected sandbox commit in git log: %v %q", err, logOut)
+	}
+}
+
+// lockedBuffer collects a running command's output for a test that reads it
+// while the command still writes.
+type lockedBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// waitForOutput waits until a running command has printed mark, and fails
+// the test when it exits or the time runs out first.
+func waitForOutput(t *testing.T, out *lockedBuffer, exited <-chan error, mark string, limit time.Duration) {
+	t.Helper()
+	deadline := time.After(limit)
+	for !strings.Contains(out.String(), mark) {
+		select {
+		case err := <-exited:
+			t.Fatalf("the command ended before it printed %s: %v\n%s", mark, err, out.String())
+		case <-deadline:
+			t.Fatalf("no %s within %s:\n%s", mark, limit, out.String())
+		case <-time.After(50 * time.Millisecond):
+		}
 	}
 }
 

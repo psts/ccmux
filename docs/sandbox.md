@@ -39,8 +39,11 @@ shows what this host allows with the command that fixes what it lacks.
     only for explicit host loopback ports (`LocalURL` on `7900` for the peers
     bus, `with-keys`, and mediated site logins, `LLMProxyURL` on `7901` for
     `ccmux-llm-proxy`, and authorized host-managed SSH tunnel ports; direct
-    unauthenticated `chrome-pool` is not bridged in Strict mode). Unbridged
-    host loopback ports stay blocked.
+    unauthenticated `chrome-pool` is bridged only into a repo's own Standard
+    sessions, never into a builder or a helper). Unbridged host loopback
+    ports stay blocked. All of a session's loopback comes from one
+    `loopbackPlan` (`cmd/ccmuxd/sandbox.go`), which both its spec and its
+    signature are made from.
   - **Host-managed SSH tunnels (task #382):** Named SSH local port forwards
     stored in SQLite (`tunnels` table, `store/tunnels.go`) and supervised on
     the host outside any sandbox by `internal/tunnels` (`ssh -N -L
@@ -83,18 +86,57 @@ shows what this host allows with the command that fixes what it lacks.
     so newly added hostnames work mid-session with zero session restart.
   - **Same-window sibling Hostname port bridging (task #380):** For
     Standard-mode repo sessions and co-workers (`sess.Role == ""`,
-    `mode == "standard"`), `cmd/ccmuxd/sandbox.go` collects Hostname ports from
+    `mode == "standard"`), and for builders and helpers in a Standard repo
+    (`mode == "builder"`, below), `cmd/ccmuxd/sandbox.go` collects Hostname ports from
     other repo workspaces in the same ccmux window (excluding own hostname
     ports, already-bridged ports, and other windows) and maps each into the
     consumer sandbox via `SrtSpec.LoopbackPortMaps` (`localPort -> hostPort`)
-    backed by a daemon-managed ephemeral `127.0.0.1:0` `devhost.Forwarder`. On
+    backed by a daemon-managed `devhost.Forwarder` (a host port the kernel
+    chose, `127.0.0.1:0`, the first time). On
     each connection, the forwarder resolves the sibling's current
     `devhost.Target` dynamically — forwarding either to host
     `127.0.0.1:<port>` (when unsandboxed) or to the sibling's `dev-mux.sock`
     (when sandboxed) — so multi-repo stacks work across sibling restarts and
-    sandbox mode changes without restarting consumers. Strict task builders and
-    helpers stay isolated from sibling Hostname ports (bridging only `7900` and
-    `7901`).
+    sandbox mode changes without restarting consumers. Builders and helpers
+    in a Strict repo stay isolated from sibling Hostname ports (bridging only
+    `7900` and `7901`).
+  - **The forwarder's host ports outlive the daemon (task #395):** a running
+    sandbox's bridge names the host port it was started with, and a daemon
+    that chose again at every start left each such bridge pointing at nothing
+    after a deploy. A person can press Restart on a co-worker; nobody does on
+    a builder. The choices (`(workspace, port) -> host port`) are kept in the
+    daemon's settings (`sandbox_sibling_forwards`,
+    `cmd/ccmuxd/siblingforwards.go`) and opened again on the same ports at
+    daemon start, before any spec is built (`Forwarder.Restore`), so `Lookup`
+    gives the old port and no session reads stale. Only `Prune` forgets a
+    choice (its hostname is gone), never a shutdown or a broken listener. A
+    saved port another program took meanwhile is logged and left closed:
+    the sessions that used it read stale, and the next start chooses a new
+    one.
+  - **A walled builder's own test servers answer on this host (task #395,
+    `devhost.Relay`, `cmd/ccmuxd/taskrelay.go`):** each part of a task has
+    ports of its own (`taskq.PartRoutes`, block 22000 + part*10), and its
+    hostnames (`<name>-t<id>.<domain>`) route to `127.0.0.1:<port>`. A walled
+    builder's server listens in its sandbox's own network, so nothing on the
+    host was behind that address. For every open part whose builder runs
+    walled (its sandbox spec file exists, `runner.Supervisor.DevMux`), the
+    daemon listens on `127.0.0.1:<port>` and carries each connection through
+    that session's `dev-mux.sock` to the same port inside. The task's
+    hostnames then work with no change to devhost, and a teammate needs only
+    the port in its own `AllowedLoopbackPorts`.
+    - Reconciled from the pass that publishes the routes
+      (`taskq.Runner.publishRoutes` -> `Host.SetTaskServers`, every 15 s), so
+      the listeners come back after a daemon restart and go when the part
+      closes. A pass that cannot read its inputs (a repo's hostnames, or
+      whether a session is walled) changes nothing.
+    - A builder that runs open gets no listener: its own server needs the
+      port. Loopback only, never every interface.
+    - A port another program holds is logged once and tried again at every
+      pass.
+    - A builder's own ports (its part's whole block, `taskq.PartPorts`) are
+      never in its own `AllowedLoopbackPorts`: `srtwrap`'s `socat` would take
+      the port inside so its server could not bind, and what the `socat`
+      reaches on the host is the relay back into the same sandbox.
   - **Host-side control socket:** `srtwrap` listens on
     `<runtime>/<id>.srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
     `0600`) on the host side only (in `Runtime`, outside writable `SocketDir`,
@@ -108,8 +150,8 @@ shows what this host allows with the command that fixes what it lacks.
     sockets (`/tmp/tmux-<uid>`, `/tmp/ccmux-hooks.sock`, `/run/user/<uid>/bus`,
     `systemd/private`, `cc-socks`, `openssh_agent`, `ssh-agent.socket`,
     `keyring`, `gnupg`, `docker.sock`, `podman`) via `bwrap` `denyRead`.
-    Strict builders/helpers bridge only `ccmuxd` (`7900`) and
-    `ccmux-llm-proxy` (`7901`), not direct unauthenticated `chrome-pool`.
+    Builders and helpers never bridge direct unauthenticated `chrome-pool`,
+    in any mode.
   - **Violation telemetry:** Blocked proxy connections (filtered by
     `ignoreViolations`) append JSONL records (`{at, kind, target, reason}`) to
     `<state>/<id>.violations.jsonl` (`runner.Paths.ViolationsFile(id)`, mode
@@ -125,8 +167,11 @@ shows what this host allows with the command that fixes what it lacks.
         optional `"persist":true`: validates the target, forwards it live over
         `<id>.srt-ctl.sock` (3s timeout), and when `persist` is true also
         appends it to the session's repo `RepoPolicy.AllowedHosts` (rejecting
-        `persist` with 400 on role agents, strict task builders/helpers, or
-        sessions without a workspace).
+        `persist` with 400 on role agents, task builders/helpers in any mode, or
+        sessions without a workspace). A builder or helper is still given
+        another machine live, and never a target on this machine
+        (`refuseMemberAllow`, `walls.IsThisHost`): a host rule opens through
+        `srt`'s proxy what its bridged ports leave out on purpose.
       - `{"port":5432,"persist":true}`: validates port `1..65535`, appends it
         to the repo's `RepoPolicy.AllowedPorts`, and returns
         `{"ok":true,"allowed":"127.0.0.1:5432","port":5432,"persisted":true,"restartRequired":true}`.
@@ -140,8 +185,8 @@ shows what this host allows with the command that fixes what it lacks.
     - Both routes stay behind `api/localgate.go` (human-only API token; never
       open to a pane token alone).
   - **In-chat violation cards and Recent blocks (`threadsandbox.js`, `threadsandboxctl.js`, task #379):**
-    - When viewing an active sandboxed session (`sandboxMode` is `standard` or
-      `strict`), the thread page polls `GET /v1/sessions/{id}/sandbox-violations`
+    - When viewing an active sandboxed session (`sandboxMode` is `standard`,
+      `strict` or `builder`), the thread page polls `GET /v1/sessions/{id}/sandbox-violations`
       and merges proxy/network blocks with file-write blocks detected from
       recent tool-result errors (`Read-only file system` / `EROFS` / `EACCES`
       on paths outside the repo/worktree, ignoring noise like `~/.claude.json`),
@@ -150,9 +195,9 @@ shows what this host allows with the command that fixes what it lacks.
       1-click actions: `[Allow once]` / `[Allow for this repo]` for network
       hosts, `[Allow for this repo & restart]` for loopback ports, and
       `[Allow folder for this repo & restart]` / `[Turn sandbox off for this
-      repo]` for file write blocks, plus `[Ignore]`. Strict builders/helpers
-      only show `[Allow once]` and `[Ignore]` so repo Standard settings are
-      never widened by accident.
+      repo]` for file write blocks, plus `[Ignore]`. Builders and helpers
+      only show `[Allow once]` and `[Ignore]`, in every mode, so repo Standard
+      settings are never widened by accident.
     - The repo `Sandbox…` dialog includes a `Recent blocks` section showing
       recent violations across the repo's active sandboxed sessions with the
       same unblock actions.
@@ -212,8 +257,8 @@ shows what this host allows with the command that fixes what it lacks.
   - **Per-repo remote-SSH opt-in (task #383):** For repos that run commands on
     remote boxes, `RepoPolicy.SSHOptIn` (configured in the repo `Sandbox…`
     dialog) applies to **Standard-mode** repo sessions and co-workers only
-    (`sess.Role == ""`, `mode == "standard"`). Strict task builders, thread
-    helpers, and Strict-mode repo sessions always ignore `sshOptIn` and deny
+    (`sess.Role == ""`, `mode == "standard"`). Task builders and thread
+    helpers (in any mode) and Strict-mode repo sessions always ignore `sshOptIn` and deny
     all of `~/.ssh`; `~/.ssh` is also sealed in `denyWrite` and is never
     writable.
     - `""` (default): all of `~/.ssh` and host SSH agent sockets stay in
@@ -259,8 +304,8 @@ shows what this host allows with the command that fixes what it lacks.
     `Authorization: token`/`Bearer` headers directly). `srt`'s ephemeral CA
     bundle automatically populates `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, and
     `NODE_EXTRA_CA_CERTS`. If no host token is available, `wrap.mjs` degrades
-    gracefully without `tlsTerminate`. Strict task builders, thread helpers,
-    and Strict-mode repo sessions NEVER set `GitHubPush`, keep `~/.config/gh`
+    gracefully without `tlsTerminate`. Task builders and thread helpers (in
+    any mode) and Strict-mode repo sessions NEVER set `GitHubPush`, keep `~/.config/gh`
     in `denyRead`, and explicitly deny `GITHUB_TOKEN` / `GH_TOKEN`.
   - **Tmux-hosted harnesses (`OpenCode`, `Codex`, etc., task #381):**
     `walls.SrtOpenCodeWrite` / `SrtOpenCodeEnv` (`XDG_DATA_HOME`,
@@ -308,10 +353,50 @@ shows what this host allows with the command that fixes what it lacks.
     seeding `auth.json`, `config.toml`, and `models_cache.json` (`0600`) from
     host `~/.codex` into `<ownDir>/codex` when missing or stale while keeping
     host `~/.codex` sealed in `denyWrite`.
-  - **Strict:** Task builders and thread helpers (`sess.Role != ""`) run
-    Strict when global Sandbox is on, and a repo's `standard` never widens
-    them. Only a repo that is `off` opens them (`memberMode`, user's call
-    2026-12-29): they then reach the host's secrets as its other sessions do.
+  - **Builder (task #395): what a task builder or a thread helper
+    (`sess.Role != ""`) runs as in a repo that is `standard`**
+    (`walls.RepoModeBuilder`, `memberMode`). It is only ever an effective
+    mode: a session's `sandboxMode` reads `builder`, and
+    `RepoPolicy.Validate` refuses it as a repo's saved mode. Before it these
+    sessions ran Strict and reached no local database, no dev server of
+    another repo and no server of another builder.
+    - **Files and secrets exactly as Strict:** its own worktree only (the
+      Strict branch of `srtSessionPaths`); never the repo folder, the
+      window's shared folder or the repo's `extraWrite`. No `GitHubPush`, no
+      `sshOptIn`, `~/.ssh` and `~/.config/gh` hidden. `denyRepoEnv` is
+      honoured here (a Strict member reads nothing of the repo's policy).
+    - **Network as the repo's Standard sessions:** `7900`, `7901`, authorized
+      tunnels, the repo's `allowedPorts` and `allowedHosts`, same-window
+      sibling Hostname ports, and the test servers of the other parts of its
+      task (the relay above). The team is read from the registry at every
+      spec build (`taskTeam`, `cmd/ccmuxd/sandboxteam.go`: session -> thread
+      -> task -> parts, its own part found by repo, since the queue writes a
+      part's pane and worktree only after the session's first start). A
+      registry that cannot be read fails the start. A helper is in no task
+      and has no team.
+    - **Never `chrome-pool`'s port, whoever listed it.** Any caller of
+      `chrome-pool`'s `/blank/mcp` can run Node code on the host, outside
+      every wall (confirmed by the chrome-pool session, 2026-12-30). A repo's
+      own sessions are trusted with that; a builder nobody watches is not.
+      The port is taken out wherever it could come in: the repo's
+      `allowedPorts`, a tunnel, a sibling repo's Hostname (chrome-pool is a
+      repo of this window), and every `allowedHosts` rule that names this
+      machine with that port or with no port (`memberHosts`): `localhost`
+      alone opens every port here through `srt`'s proxy (seen live in
+      `TestSrtEndToEndSandbox`). Not covered: a name that resolves to this
+      machine through DNS, and a port of chrome-pool's other than the one
+      `-chrome-pool-url` names. The browser for builders is task 2/2.
+    - **A part added later (`add_part`) is not bridged into a builder that
+      already runs:** its ports are in the spec of the sessions started after
+      it. The running builders read stale (their signature holds the
+      teammates' ports) and get it at their next restart.
+    - **After the deploy that brought it,** builders and helpers that were
+      running in Standard repos read stale (`strict` -> `builder`) until their
+      next restart.
+  - **Strict:** Task builders and thread helpers (`sess.Role != ""`) in a
+    repo that is `strict` run Strict when global Sandbox is on. Only a repo
+    that is `off` opens them (`memberMode`, user's call 2026-12-29): they
+    then reach the host's secrets as its other sessions do.
     A regular repo session whose repo mode is
     `strict` keeps the repo read-only (worktrees only), bridges only `7900` and
     `7901` (no `chrome-pool` or repo extra ports/hosts/folders), and disables
@@ -326,8 +411,10 @@ shows what this host allows with the command that fixes what it lacks.
     - Both stay behind `api/localgate.go` (human-only API token; never open to
       pane tokens) and reject role agent workspaces with 400.
   - **Applied state & UI (`runner.Spec`, `GET /v1/sessions`, `threadsandbox.js`):**
-    Each session spec records `SandboxMode` and `SandboxSig` (hash of effective
-    global + repo inputs), exposed on `GET /v1/sessions` as `sandboxMode`,
+    Each session spec records `SandboxMode` (`standard`, `strict`, `builder`
+    or `off`) and `SandboxSig` (hash of effective global + repo inputs: only
+    what the session's mode uses, so a folder a builder never gets does not
+    mark it stale), exposed on `GET /v1/sessions` as `sandboxMode`,
     `sandboxStale`, and top-level `sandboxGlobalOn`. The repo right-click menu
     shows `Sandbox: <mode>` (or `unknown` if unreadable) next to Nightly memory
     and opens the repo `Sandbox…` dialog; the header shows an `Open

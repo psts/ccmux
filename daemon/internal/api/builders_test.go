@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -121,4 +122,53 @@ func TestTheQueueAsksABuildersSessionForItsBackgroundWork(t *testing.T) {
 	if s.builderWorking("nope") {
 		t.Fatal("an unknown pane has background work")
 	}
+}
+
+// A pass of the queue's runner tells the daemon whose server each task port
+// is, through the callback SetTaskServers was given: that is what makes a
+// walled builder's ports answer on this host (devhost.Relay). Only the open
+// part's: a part whose builder has gone holds no port.
+func TestARunnerPassSaysWhoseServerEachTaskPortIs(t *testing.T) {
+	s, st, repo := builderServer(t)
+	s.SetTasks(st)
+	if _, err := s.mgr.SetHostnames("ws-app", []model.Hostname{{Name: "app", Port: 4000}, {Name: "app-admin", Port: 4001}}); err != nil {
+		t.Fatal(err)
+	}
+	goneRepo := t.TempDir()
+	taskID, err := st.AddTaskWithParts(store.Task{Title: "feature", Status: taskq.Running}, []store.Part{
+		{RepoPath: repo, Status: taskq.Running}, {RepoPath: goneRepo, Status: taskq.Running},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := st.TaskParts(taskID)
+	if err != nil || len(parts) != 2 {
+		t.Fatalf("parts: %v %v", parts, err)
+	}
+	now := time.Now().UnixMilli()
+	parts[0].PaneID, parts[0].StartedAt = "run1", now
+	parts[1].PaneID, parts[1].StartedAt = "ended-long-ago", now
+	for _, p := range parts {
+		if _, err := st.SavePart(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []map[int]string
+	s.SetTaskServers(func(servers map[int]string) { got = append(got, servers) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.StartTaskRunner(ctx, time.Hour, 1, t.TempDir(), nil, "no jobs here")
+	s.taskRunner.Tick()
+	if len(got) != 1 {
+		t.Fatalf("the pass called the callback %d times, want once", len(got))
+	}
+	routes := taskq.PartRoutes(taskID, parts[0].ID, []model.Hostname{{Name: "app", Port: 4000}, {Name: "app-admin", Port: 4001}})
+	want := map[int]string{routes[0].Port: "run1", routes[1].Port: "run1"}
+	if !maps.Equal(got[0], want) {
+		t.Fatalf("servers = %v, want %v (and nothing for the part whose builder is gone)", got[0], want)
+	}
+	// A daemon that relays nothing (no session runners) takes the pass as it is.
+	s.SetTaskServers(nil)
+	s.StartTaskRunner(ctx, time.Hour, 1, t.TempDir(), nil, "no jobs here")
+	s.taskRunner.Tick()
 }

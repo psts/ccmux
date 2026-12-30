@@ -322,6 +322,10 @@ func (s *Server) allowSandboxHost(w http.ResponseWriter, sess *store.RunnerSessi
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if reason := refuseMemberAllow(sess, target); reason != "" {
+		writeError(w, http.StatusBadRequest, reason)
+		return
+	}
 	var ws *model.Workspace
 	var key string
 	if persist {
@@ -350,6 +354,22 @@ func (s *Server) allowSandboxHost(w http.ResponseWriter, sess *store.RunnerSessi
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "allowed": allowed})
+}
+
+// refuseMemberAllow is why a task builder or a thread helper is not given
+// target live, "" when it may be: any other machine, as before. A port of
+// this machine never: a member's are the ones bridged for it at its start
+// (the repo's allowed ports, its teammates' servers), and a host rule opens
+// through the sandbox's proxy what that list leaves out on purpose, the
+// shared browser first of all (walls.IsThisHost).
+func refuseMemberAllow(sess *store.RunnerSession, target string) string {
+	if sess.Role == "" {
+		return ""
+	}
+	if host, _ := walls.SplitHostRule(target); !walls.IsThisHost(host) {
+		return ""
+	}
+	return "task builders and thread helpers are never given a port of this machine by hand: list the port for the repo (Sandbox…), and the shared browser is not given to them at all"
 }
 
 func parseSandboxAllowCmd(host, domain string) (map[string]string, string, error) {

@@ -78,6 +78,9 @@ type Server struct {
 	// daemon whose runner is stopped (-task-slots 0): a merge the last
 	// daemon started still ends, and its end is still acted on.
 	taskSettler *taskq.Runner
+	// taskServers is told whose server each task port is, at every pass of
+	// the runner (SetTaskServers); nil for a daemon that relays none.
+	taskServers func(map[int]string)
 	// taskLocksDir is the per-repo flock folder shared with merge and tidy-up
 	// jobs so cancelling or deleting a task never removes a worktree while a
 	// job is running in that repo. dropTaskWork defaults to taskq.DropTaskWork

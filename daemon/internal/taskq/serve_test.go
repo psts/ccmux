@@ -79,7 +79,9 @@ func TestRunner_WorkersGetTheirOwnServers(t *testing.T) {
 	brief, _ := os.ReadFile(app.Worktree + ".md")
 	for _, want := range []string{
 		"chartlabs-app (usually port 4000): yours is port 22010, at https://chartlabs-app-t5.dev.test",
-		"chartlabs-thor-t5 (instead of chartlabs-thor): https://chartlabs-thor-t5.dev.test",
+		"chartlabs-thor-t5 (instead of chartlabs-thor): http://127.0.0.1:22020 from your servers and commands, https://chartlabs-thor-t5.dev.test in a person's browser",
+		"the http://127.0.0.1 address with the server's port",
+		"the https name is for\n  a person's browser only",
 		"from /p/app",
 		"Do not run migrations",
 	} {
@@ -87,15 +89,27 @@ func TestRunner_WorkersGetTheirOwnServers(t *testing.T) {
 			t.Errorf("app brief lacks %q:\n%s", want, brief)
 		}
 	}
+	if strings.Contains(string(brief), "at its task name above") {
+		t.Errorf("the brief still sends server-to-server calls to the https name:\n%s", brief)
+	}
 	g.r.Tick() // routes are sent at the start of a pass, so the next one has them
 	want := map[string]int{"chartlabs-app-t5": 22010, "chartlabs-thor-t5": 22020}
 	if fmt.Sprint(g.host.routes) != fmt.Sprint(want) {
 		t.Fatalf("routes = %v, want %v", g.host.routes, want)
 	}
+	// And whose server each port is, by its builder's pane: the daemon
+	// relays a walled builder's ports into its sandbox.
+	servers := map[int]string{22010: app.PaneID, 22020: backend.PaneID}
+	if fmt.Sprint(g.host.servers) != fmt.Sprint(servers) {
+		t.Fatalf("servers = %v, want %v", g.host.servers, servers)
+	}
 	delete(g.host.panes, backend.PaneID)
 	g.r.Tick()
 	if _, ok := g.host.routes["chartlabs-thor-t5"]; ok {
 		t.Fatalf("a closed worker's route stayed: %v", g.host.routes)
+	}
+	if _, ok := g.host.servers[22020]; ok || g.host.servers[22010] != app.PaneID {
+		t.Fatalf("a closed worker's server stayed, or an open one's went: %v", g.host.servers)
 	}
 }
 
@@ -108,6 +122,12 @@ func TestServersBriefWithoutNames(t *testing.T) {
 	if got, err := g.r.serversBrief(j); err != nil || !strings.Contains(got, "yours is port 22030, at http://127.0.0.1:22030") {
 		t.Errorf("no-domain brief (%v):\n%s", err, got)
 	}
+	// A teammate's server has one address there, the loopback one, said once.
+	j.mates = []store.Part{{ID: 4, RepoPath: "/p/app"}}
+	if got, err := g.r.serversBrief(j); err != nil || !strings.Contains(got, "a-t2 (instead of a): http://127.0.0.1:22040\n") {
+		t.Errorf("no-domain brief with a teammate (%v):\n%s", err, got)
+	}
+	j.mates = nil
 	j.part.RepoPath = "/p/other"
 	if got, err := g.r.serversBrief(j); err != nil || !strings.Contains(got, "maps no dev servers") {
 		t.Errorf("no-hostnames brief (%v):\n%s", err, got)
@@ -148,10 +168,16 @@ func TestPublishRoutesKeepsLastGoodRoutes(t *testing.T) {
 	if g.host.routes["app-t6"] != 22010 {
 		t.Fatalf("a failed read dropped live routes: %v", g.host.routes)
 	}
+	if g.host.servers[22010] != "pane-1" {
+		t.Fatalf("a failed read dropped a live server: %v", g.host.servers)
+	}
 	g.host.nameErr = nil
 	delete(g.host.panes, "pane-1")
 	g.r.publishRoutes(tasks, parts)
 	if len(g.host.routes) != 0 {
 		t.Fatalf("a closed worker's route stayed: %v", g.host.routes)
+	}
+	if g.host.servers == nil || len(g.host.servers) != 0 {
+		t.Fatalf("a closed worker's server stayed, or none were sent: %v", g.host.servers)
 	}
 }

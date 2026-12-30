@@ -85,6 +85,35 @@ func runnerPrefix(flagValue string, given bool, scratch string) (string, string)
 	return flagValue, ""
 }
 
+// newRunnerSandbox is the sandbox of a daemon whose sessions run under
+// paths: what each session's walls are made from, read at every start. Its
+// sibling forwarder opens the host ports an earlier daemon chose again, here
+// and so before any session's spec is built (siblingforwards.go), and is
+// closed with ctx.
+func newRunnerSandbox(ctx context.Context, w runnerWiring, paths runner.Paths) *sandbox {
+	sb := newSandbox(w.mgr)
+	sb.agents = w.agents
+	sb.repoSandbox = w.st.RepoSandbox
+	sb.chromePoolURL = w.chromePoolURL
+	sb.tunnels = w.tunnels
+	sb.team = taskTeam(w.st, w.mgr.TaskHostnames)
+	sb.siblingBridge = devhost.NewForwarder(w.mgr.ResolveWorkspaceTarget)
+	restoreSiblingForwards(sb.siblingBridge, w.st)
+	go func() {
+		<-ctx.Done()
+		_ = sb.siblingBridge.Close()
+	}()
+	sb.host.SrtScript = w.agents.EnsureSrtWrap
+	sb.srtWrap = w.agents.EnsureSrtWrap
+	sb.sessions, sb.sockets = paths.State, paths.Runtime
+	if err := sb.ensureHiddenDirs(); err != nil {
+		log.Printf("sandbox: hidden folders: %v", err)
+	}
+	w.mgr.PaneSandbox = sb.paneSrtCommand
+	w.mgr.CleanupPaneSandbox = sb.cleanupPaneSandbox
+	return sb
+}
+
 func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	if runtime.GOOS != "linux" {
 		return jobWiring{off: "jobs are systemd services, and this is " + runtime.GOOS}
@@ -100,25 +129,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	}
 	paths := runner.Paths{State: runnerStateDir(), Runtime: filepath.Join(runtimeDir(), "s"), Prefix: prefix, UnitDir: systemdUserDir()}
 	units := runner.Systemctl{}
-	sb := newSandbox(w.mgr)
-	sb.agents = w.agents
-	sb.repoSandbox = w.st.RepoSandbox
-	sb.chromePoolURL = w.chromePoolURL
-	sb.tunnels = w.tunnels
-	sb.team = taskTeam(w.st, w.mgr.TaskHostnames)
-	sb.siblingBridge = devhost.NewForwarder(w.mgr.ResolveWorkspaceTarget)
-	go func() {
-		<-ctx.Done()
-		_ = sb.siblingBridge.Close()
-	}()
-	sb.host.SrtScript = w.agents.EnsureSrtWrap
-	sb.srtWrap = w.agents.EnsureSrtWrap
-	sb.sessions, sb.sockets = paths.State, paths.Runtime
-	if err := sb.ensureHiddenDirs(); err != nil {
-		log.Printf("sandbox: hidden folders: %v", err)
-	}
-	w.mgr.PaneSandbox = sb.paneSrtCommand
-	w.mgr.CleanupPaneSandbox = sb.cleanupPaneSandbox
+	sb := newRunnerSandbox(ctx, w, paths)
 	if err := runner.EnsureTemplate(systemdUserDir(), selfExecutable(), paths, sb.caps(), units); err != nil {
 		log.Printf("session runners off: unit template: %v", err)
 		return jobWiring{off: "the session runners are off, and the jobs with them"}
@@ -150,6 +161,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	}
 	sup := runner.New(w.st, units, paths, cfg)
 	w.mgr.WorkspaceDevMux = sup.WorkspaceDevMuxSockets
+	w.api.SetTaskServers(newTaskRelay(ctx, w.mgr, sup).set)
 	sup.SandboxChanged = func(string) {
 		w.mgr.NotifyDevhost()
 		sb.pruneSiblingBridges()

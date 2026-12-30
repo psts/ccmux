@@ -9,12 +9,12 @@
     {
       id: "standard",
       label: "Standard (default)",
-      summary: "Repo, .ccmux/docs, and window shared folder are writable (.git/hooks and .git/config stay read-only). Host secrets stay hidden; chrome-pool and listed ports or hosts are bridged.",
+      summary: "Repo, .ccmux/docs, and window shared folder are writable (.git/hooks and .git/config stay read-only). Host secrets stay hidden; chrome-pool and listed ports or hosts are bridged. Task builders and helpers keep to their own worktree and get the listed ports and hosts, this window's dev servers and each other's test servers, never chrome-pool.",
     },
     {
       id: "strict",
       label: "Strict",
-      summary: "Repo stays read-only (worktrees only for builders and helpers). Only ccmuxd and LLM proxy ports are bridged; repo extra folders, ports, and hosts are ignored.",
+      summary: "Repo stays read-only (worktrees only for builders and helpers). Only ccmuxd and LLM proxy ports are bridged, for builders and helpers too; repo extra folders, ports, and hosts are ignored.",
     },
     {
       id: "off",
@@ -24,6 +24,13 @@
   ];
 
   const VALID_MODES = new Set(MODES.map((m) => m.id));
+
+  // WALLED_SESSION_MODES are the modes a running session reports
+  // (sandboxMode) when it is behind the sandbox. "builder" is a task builder
+  // or helper in a Standard repo: files and secrets as Strict, the repo's
+  // ports and hosts as Standard. It is never a repo's saved mode, so it is
+  // not in MODES.
+  const WALLED_SESSION_MODES = new Set(["standard", "strict", "builder"]);
 
   const SSH_MODES = [
     {
@@ -362,11 +369,15 @@
   }
 
   function shouldPollViolations(sess) {
-    return !!(sess && sess.state !== "done" && (sess.sandboxMode === "standard" || sess.sandboxMode === "strict"));
+    return !!(sess && sess.state !== "done" && WALLED_SESSION_MODES.has(sess.sandboxMode));
   }
 
+  // canPersistForSession: only a repo's own session in a repo that is not
+  // Strict may save an exception to the repo. A builder or helper never
+  // does, so its card offers Allow once and Ignore only.
   function canPersistForSession(sess) {
-    return !!(sess && sess.kind !== "agent" && !sess.role && sess.workspaceId && sess.sandboxMode !== "strict");
+    if (!sess || sess.kind === "agent" || sess.role || !sess.workspaceId) return false;
+    return sess.sandboxMode !== "strict" && sess.sandboxMode !== "builder";
   }
 
   const api = {

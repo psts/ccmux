@@ -142,6 +142,7 @@ type fakeHost struct {
 	hostnames map[string][]model.Hostname // by repo folder name
 	nameErr   map[string]error            // by repo folder name
 	routes    map[string]int              // the last routes sent
+	servers   map[int]string              // the last servers sent: port -> its builder's pane
 	told      map[string][]string         // pane → what its Claude heard from TellWorker
 	heard     map[string]bool             // the fixed ids the bus has taken, as the real bus keeps them
 	tells     int                         // calls of TellWorker that reached the bus
@@ -203,8 +204,9 @@ func (h *fakeHost) TaskPane(id string) (PaneState, bool) { st, ok := h.panes[id]
 func (h *fakeHost) TaskHostnames(repo, _ string) ([]model.Hostname, error) {
 	return h.hostnames[filepath.Base(repo)], h.nameErr[filepath.Base(repo)]
 }
-func (h *fakeHost) SetTaskRoutes(routes map[string]int) { h.routes = routes }
-func (h *fakeHost) DevDomain() string                   { return h.domain }
+func (h *fakeHost) SetTaskRoutes(routes map[string]int)   { h.routes = routes }
+func (h *fakeHost) SetTaskServers(servers map[int]string) { h.servers = servers }
+func (h *fakeHost) DevDomain() string                     { return h.domain }
 func (h *fakeHost) TellWorker(paneID, msgID, text string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

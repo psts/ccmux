@@ -78,16 +78,19 @@ func TaskHostname(name string, taskID int64) string {
 }
 
 // publishRoutes hands the devhost server the routes of every part whose
-// worker pane is still open, so a worker's names come and go with it. Sent
-// on every pass: after a daemon restart the first pass puts them back. A
-// pass that cannot read a session's names sends nothing, so the routes the
-// last good pass sent stay up.
+// worker pane is still open, so a worker's names come and go with it, and
+// tells the host whose server each of those ports is, so that a walled
+// builder's answer on this host too (Host.SetTaskServers). Sent on every
+// pass: after a daemon restart the first pass puts them back. A pass that
+// cannot read a session's names sends nothing, so what the last good pass
+// sent stays up.
 func (r *Runner) publishRoutes(tasks []store.Task, parts []store.Part) {
 	window := map[int64]string{}
 	for _, t := range tasks {
 		window[t.ID] = t.WindowID
 	}
 	routes := map[string]int{}
+	servers := map[int]string{}
 	for _, p := range parts {
 		if p.PaneID == "" {
 			continue
@@ -102,9 +105,11 @@ func (r *Runner) publishRoutes(tasks []store.Task, parts []store.Part) {
 		}
 		for _, rt := range PartRoutes(p.TaskID, p.ID, hs) {
 			routes[rt.Name] = rt.Port
+			servers[rt.Port] = p.PaneID
 		}
 	}
 	r.Host.SetTaskRoutes(routes)
+	r.Host.SetTaskServers(servers)
 }
 
 // serversBrief is the brief's section on dev servers: the worker's own
@@ -133,7 +138,7 @@ func (r *Runner) serversBrief(j job) (string, error) {
 		}
 		fmt.Fprintf(&b, "\nThe %s part's servers, while its Claude runs them:\n", filepath.Base(m.RepoPath))
 		for _, rt := range rs {
-			fmt.Fprintf(&b, "- %s (instead of %s): %s\n", rt.Name, rt.Main, routeAddress(rt, domain))
+			fmt.Fprintf(&b, "- %s (instead of %s): %s\n", rt.Name, rt.Main, mateAddress(rt, domain))
 		}
 	}
 	b.WriteString(fmt.Sprintf(serverRules, j.part.RepoPath))
@@ -160,9 +165,29 @@ func ownServers(rs []Route, domain string) string {
 // the bare port where this host serves no dev domain.
 func routeAddress(rt Route, domain string) string {
 	if domain == "" {
-		return fmt.Sprintf("http://127.0.0.1:%d", rt.Port)
+		return loopbackAddress(rt)
 	}
 	return "https://" + rt.Name + "." + domain
+}
+
+// loopbackAddress is where a route answers on this host itself. It works
+// from inside a sandbox and from outside: a walled builder's port is relayed
+// in by the daemon (devhost.Relay), and a teammate's sandbox bridges it.
+func loopbackAddress(rt Route) string {
+	return fmt.Sprintf("http://127.0.0.1:%d", rt.Port)
+}
+
+// mateAddress is how a worker reaches a teammate's server: the loopback
+// address for its own servers and commands, and the name under the dev
+// domain for a person's browser. The name is not for the worker itself: it
+// leads to the daemon's tailnet listener, which nothing behind a sandbox's
+// walls reaches, and which is not opened to one (it also serves the lens and
+// the API).
+func mateAddress(rt Route, domain string) string {
+	if domain == "" {
+		return loopbackAddress(rt)
+	}
+	return fmt.Sprintf("%s from your servers and commands, %s in a person's browser", loopbackAddress(rt), routeAddress(rt, domain))
 }
 
 // serverRules is the rest of the section; %s is the repo's main checkout.
@@ -175,9 +200,16 @@ const serverRules = `
   merge refuses a stray file. For Python: uv venv, then uv pip install the
   repo's requirements (uv shares files with its cache, so it costs little
   disk; plain pip copies everything). For JS: the repo's own install.
+- Calls from one server to another, and your own commands (curl, tests), use
+  the http://127.0.0.1 address with the server's port: it answers inside a
+  sandbox and outside. Where a server has an https name, the https name is for
+  a person's browser only, and may not answer from where you run. (In a repo
+  whose sandbox is set to Strict you reach no teammate's server at all: if
+  you needed one, say so in your report.)
 - Your worktree has none of the repo's untracked files. Copy the env files you
   need (.env.local and the like) from %s, and point every address of a server
-  in this feature at its task name above. Leave other addresses as they are.
+  in this feature at its own address above, by that rule. Leave other
+  addresses as they are.
 - Where the repo's CLAUDE.md or skills name a usual address (to log in, to
   check a server is up), use your own instead. Their rules against starting
   servers protect the person's servers; yours are fine to start. If one will

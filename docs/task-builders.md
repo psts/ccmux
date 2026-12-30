@@ -62,6 +62,18 @@ watchdog, reports, the merge and tidy-up jobs, send-back.
   a change made only in that folder is lost then.
 - **A builder's dev servers die with its unit** (`KillMode=control-group`)
   when it is restarted or ended. Ports still come from the part's block.
+- **A walled builder's servers answer on the host, and its teammates' answer
+  inside it** (task #395, [sandbox.md](sandbox.md), "Builder"). The daemon
+  listens on `127.0.0.1:<port>` for each route port of a walled builder and
+  relays into its sandbox (`devhost.Relay`, fed by `publishRoutes` through
+  `Host.SetTaskServers`), so the task's hostnames and the teammates reach
+  it. In a repo that is `standard` a builder's sandbox bridges its
+  teammates' route ports, never its own. The brief gives each teammate's
+  server as `http://127.0.0.1:<port>` for calls between servers and the
+  `https` name for a person's browser: the name leads to the daemon's
+  tailnet listener, which is not opened to a sandbox (it also serves the
+  lens and the API). A part added later (`add_part`) is not bridged into a
+  builder that already runs; it is at that builder's next restart.
 - **Tmux workers from before still finish the old way.** `TaskPane`,
   `ClearTaskFolder` and `TellWorker` serve both; `Manager.StartTaskPane` is
   kept only for them and their tests, and goes when they are gone.

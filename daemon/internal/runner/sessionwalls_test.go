@@ -551,6 +551,18 @@ func TestSupervisorDevMuxSocketLifecycleAndOrdering(t *testing.T) {
 		t.Fatalf("WorkspaceDevMuxSockets = %v, want %v (builder %s must be excluded)", socks, want, builder.ID)
 	}
 
+	// DevMux, which a walled builder's port relay asks: every session here
+	// runs walled, the builder too, each with its own socket.
+	for _, sess := range []store.RunnerSession{lead, cw, builder} {
+		sock, walled, err := w.sup.DevMux(sess.ID)
+		if err != nil || !walled || sock != w.paths.DevMuxSocket(sess.ID) {
+			t.Fatalf("DevMux(%s) = (%q, %v, %v), want its own socket, walled", sess.ID, sock, walled, err)
+		}
+	}
+	if sock, walled, err := w.sup.DevMux("no-such-session"); err != nil || walled || sock != "" {
+		t.Fatalf("DevMux of a session that never started = (%q, %v, %v), want open", sock, walled, err)
+	}
+
 	// Create a fake dev-mux.sock file and verify open transition cleans it up.
 	dmSock := w.paths.DevMuxSocket(lead.ID)
 	if err := os.WriteFile(dmSock, nil, 0o600); err != nil {
@@ -565,6 +577,14 @@ func TestSupervisorDevMuxSocketLifecycleAndOrdering(t *testing.T) {
 	// Now only coworker remains srt-walled.
 	if got := w.sup.WorkspaceDevMuxSockets("ws-1"); !slices.Equal(got, []string{w.paths.DevMuxSocket(cw.ID)}) {
 		t.Fatalf("after lead opened, WorkspaceDevMuxSockets = %v", got)
+	}
+	// The session that started open reads open (its own server needs its
+	// ports), the one that did not restart still walled.
+	if sock, walled, err := w.sup.DevMux(lead.ID); err != nil || walled || sock != "" {
+		t.Fatalf("DevMux of a session that now runs open = (%q, %v, %v), want open", sock, walled, err)
+	}
+	if _, walled, err := w.sup.DevMux(cw.ID); err != nil || !walled {
+		t.Fatalf("DevMux of the session still walled = (%v, %v)", walled, err)
 	}
 
 	// Ending coworker unwalls it and removes its dev-mux.sock.
@@ -655,5 +675,19 @@ func TestARestartIntoWallsThatFailsLeavesTheOpenSessionReachable(t *testing.T) {
 	}
 	if got := w.paths.Socket(sess.ID); got != w.paths.WalledSocket(sess.ID) {
 		t.Fatalf("walled now, and looked for at %s", got)
+	}
+}
+
+// A sandbox spec that cannot be looked at is neither "walled" nor "open":
+// the relay must change nothing on it, so DevMux says it could not tell.
+func TestDevMuxCannotTellWhenTheSpecCannotBeLookedAt(t *testing.T) {
+	notADir := filepath.Join(t.TempDir(), "state")
+	if err := os.WriteFile(notADir, []byte("a file where the state folder should be"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sup := &Supervisor{paths: Paths{State: notADir, Runtime: t.TempDir()}}
+	sock, walled, err := sup.DevMux("s1")
+	if err == nil || walled || sock != "" {
+		t.Fatalf("DevMux with an unreadable state folder = (%q, %v, %v), want an error", sock, walled, err)
 	}
 }

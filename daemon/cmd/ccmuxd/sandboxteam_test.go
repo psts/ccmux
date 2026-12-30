@@ -17,6 +17,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/taskq"
 	"ccmux.dev/ccmuxd/internal/tmux"
+	"ccmux.dev/ccmuxd/internal/tunnels"
 	"ccmux.dev/ccmuxd/internal/walls"
 )
 
@@ -251,6 +252,36 @@ func TestAMemberInAStandardRepoGetsTheReposNetworkButNeverTheBrowser(t *testing.
 	}
 }
 
+// A tunnel is one more way a port could be named. An authorized tunnel is
+// bridged into a member as before, but not on the shared browser's port or
+// on one of the builder's own.
+func TestATunnelCannotBridgeAForbiddenPortIntoAMember(t *testing.T) {
+	r := newMemberRig(t)
+	tunnel := func(name string, port int) tunnels.ActiveTunnel {
+		return tunnels.ActiveTunnel{Tunnel: store.Tunnel{
+			ID: name, Name: name, SSHTarget: "host", RemoteHost: "127.0.0.1", RemotePort: 5432, LocalPort: port,
+			Scopes: []store.TunnelScope{{Kind: store.TunnelScopeRepo, Value: r.repo}},
+		}}
+	}
+	r.sb.tunnels = &fakeTunnelLister{list: []tunnels.ActiveTunnel{tunnel("db", 15432), tunnel("pool", poolPort), tunnel("own", r.ownPort)}}
+	spec := r.spec(t, r.builder)
+	if !slices.Contains(spec.AllowedLoopbackPorts, 15432) {
+		t.Errorf("an authorized tunnel is not bridged into the builder: %v", spec.AllowedLoopbackPorts)
+	}
+	for _, never := range []int{poolPort, r.ownPort} {
+		if slices.Contains(spec.AllowedLoopbackPorts, never) {
+			t.Errorf("a tunnel bridged port %d into the builder: %v", never, spec.AllowedLoopbackPorts)
+		}
+	}
+	// The repo's own session gets every tunnel it is authorized for.
+	own := r.spec(t, store.RunnerSession{ID: "s1", WorkspaceID: "ws-app", Kind: store.SessionCoworker, Repo: r.repo, Cwd: r.repo})
+	for _, want := range []int{15432, r.ownPort} {
+		if !slices.Contains(own.AllowedLoopbackPorts, want) {
+			t.Errorf("the repo's own session lost tunnel port %d: %v", want, own.AllowedLoopbackPorts)
+		}
+	}
+}
+
 // A builder in a Strict repo is what it was: two ports, no hosts, and
 // nothing of the repo's policy, its teammates not even read.
 func TestABuilderInAStrictRepoIsUnchanged(t *testing.T) {
@@ -412,9 +443,11 @@ func TestMemberHostsDropsEveryRuleThatReachesThisHostsForbiddenPorts(t *testing.
 		"api.example.com", "db.internal:5432", "10.0.0.5", "10.0.0.5:8930",
 		"localhost", "LOCALHOST:8930", "app.localhost", "127.0.0.1", "127.0.0.1:8930", "127.5.5.5:8930",
 		"[::1]", "[::1]:8930", "0.0.0.0:8930", strings.ToLower(host) + ":8930",
+		"127.1:8930", "0177.0.0.1:8930", "0x7f.0.0.1", "2130706433:8930",
+		"8.8.8.8", "8.8.8.8:8930",
 		"localhost:5432", "127.0.0.1:5432", "[::1]:5432",
 	}
-	want := []string{"api.example.com", "db.internal:5432", "10.0.0.5", "10.0.0.5:8930", "localhost:5432", "127.0.0.1:5432", "[::1]:5432"}
+	want := []string{"api.example.com", "db.internal:5432", "10.0.0.5", "10.0.0.5:8930", "8.8.8.8", "8.8.8.8:8930", "localhost:5432", "127.0.0.1:5432", "[::1]:5432"}
 	if got := memberHosts(in, never); !slices.Equal(got, want) {
 		t.Errorf("memberHosts = %v\nwant %v", got, want)
 	}

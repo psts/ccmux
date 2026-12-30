@@ -57,5 +57,11 @@ that repo's own main session (`internal/threads/side.go`).
   the sender's own group, as the tmux spawn did. Agents keep their own
   start. A host with no session runners (macOS, no systemd) keeps the tmux
   spawn as it was, and so does a name that is no repo of the window.
+- **Behind the sandbox a helper runs as its repo's mode says**
+  ([sandbox.md](sandbox.md), `memberMode`): open in a repo that is `off`,
+  Strict in one that is `strict`, and in one that is `standard` the middle
+  level a task builder gets (`builder`: its own worktree only, the repo's
+  allowed ports and hosts, never chrome-pool). It is in no task, so it has
+  no teammates' servers.
 - **Not covered:** the tasks tool still wants a part in the filing repo.
 - Main sessions read their own rule on the bus (`buscontext.Reader.Main`).

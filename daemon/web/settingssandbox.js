@@ -47,7 +47,7 @@
     const srtReady = !!(host.bwrap && host.socat && host.srt);
     if (!host.walls) return "On, and this host cannot isolate units: sandboxed sessions and builders will not start until the host is fixed (below) or this is switched off.";
     if (!srtReady) return "On, and this host cannot run the srt sandbox (needs bubblewrap, socat and the srt wrapper): sandboxed sessions will not start until the host is fixed (below) or this is switched off.";
-    return "On: task builders and helpers run in Strict mode; repo sessions and co-workers run in Standard mode (override any repo via right-click -> Sandbox…; Off there covers its builders and helpers too). Applies from each session's next start.";
+    return "On: repo sessions and co-workers run in Standard mode. Task builders and helpers keep to their own worktree; in a Standard repo they also reach its allowed ports and hosts and each other's test servers, never chrome-pool, and in a Strict repo only ccmux itself (override any repo via right-click -> Sandbox…; Off there covers its builders and helpers too). Applies from each session's next start.";
   }
 
   const api = { hostLines, extraPaths, formSettings, verdict };

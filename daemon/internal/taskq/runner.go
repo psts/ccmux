@@ -48,6 +48,11 @@ type Host interface {
 	// servers (serve.go).
 	TaskHostnames(repo, windowID string) ([]model.Hostname, error)
 	SetTaskRoutes(routes map[string]int)
+	// SetTaskServers says whose server each task port is: port -> the pane
+	// of the builder that runs it, for every open part, the whole truth at
+	// every pass. The host makes a walled builder's ports answer on this
+	// machine (devhost.Relay); an open builder's already do.
+	SetTaskServers(servers map[int]string)
 	DevDomain() string
 	// TellWorker sends text to the Claude in a worker's pane over the bus,
 	// and errors when no Claude there can hear it. msgID is the message's

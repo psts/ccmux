@@ -487,6 +487,41 @@ func TestSessionSandboxAllow_PersistHostPortFolderAndGuards(t *testing.T) {
 		}
 	}
 
+	// 4a. A builder is still allowed another machine live, and never a port
+	// of this one: that would hand it the shared browser, which no member
+	// gets. Refused before the control socket is touched.
+	for len(gotCh) > 0 {
+		<-gotCh
+	}
+	for _, body := range []string{
+		`{"host":"127.0.0.1:8930"}`, `{"host":"localhost:8930"}`, `{"domain":"localhost"}`, `{"host":"[::1]:8930"}`, `{"host":"0.0.0.0:8930"}`,
+		// Spellings the sandbox's proxy reads as 127.0.0.1 though Go does not.
+		`{"host":"127.1:8930"}`, `{"host":"0177.0.0.1:8930"}`, `{"domain":"0x7f.0.0.1"}`,
+	} {
+		rec = repoSandboxReq(t, s, "POST", "/v1/sessions/builder1/sandbox-allow", body, nil)
+		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "this machine") {
+			t.Errorf("builder1 %s: want 400 naming this machine, got %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	select {
+	case cmd := <-gotCh:
+		t.Fatalf("a builder's allow of this machine reached its sandbox: %+v", cmd)
+	default:
+	}
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/builder1/sandbox-allow", `{"domain":"api.example.com"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("a builder's live allow of another machine: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	if cmd := <-gotCh; cmd["domain"] != "api.example.com" {
+		t.Fatalf("live allow sent %+v", cmd)
+	}
+	// The repo's own session may be given a port of this machine by host rule, as before.
+	rec = repoSandboxReq(t, s, "POST", "/v1/sessions/lead1/sandbox-allow", `{"host":"localhost:8930"}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("the repo's own session, localhost live: want 200, got %d %s", rec.Code, rec.Body.String())
+	}
+	<-gotCh
+
 	// 4b. Strict-mode repo rejects persist=true BEFORE touching srt-ctl.sock.
 	strictPolicy := walls.RepoPolicy{Mode: walls.RepoModeStrict}
 	if err := st.SetRepoSandbox(repo, strictPolicy); err != nil {

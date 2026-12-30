@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -26,16 +28,28 @@ type forwardEntry struct {
 	hostPort int
 }
 
-// Forwarder manages ephemeral host loopback listeners (127.0.0.1:0) that relay
-// connections from one sandboxed session to a same-window sibling workspace's
-// dev server. Resolving the sibling's Target per connection lets siblings
-// start, restart, or switch between sandboxed and unsandboxed modes without
-// restarting consumer sessions.
+// Forwarder manages host loopback listeners that relay connections from one
+// sandboxed session to a same-window sibling workspace's dev server. Each
+// (workspace, port) gets a host port of its own, chosen by the kernel
+// (127.0.0.1:0) the first time. Resolving the sibling's Target per
+// connection lets siblings start, restart, or switch between sandboxed and
+// unsandboxed modes without restarting consumer sessions.
+//
+// The choice of host port is kept across daemon restarts (Restore): a
+// running sandbox's bridge names the host port it was started with, and a
+// daemon that chose again at every start would leave every such bridge
+// pointing at nothing until someone restarted the session.
 type Forwarder struct {
 	resolve TargetFunc
 	mu      sync.Mutex
 	entries map[ForwardKey]*forwardEntry
 	closed  bool
+	// chosen is the host port of every key, listening now or not. Only
+	// Prune forgets one: not a shutdown, not a listener that broke.
+	chosen map[ForwardKey]int
+	// save writes chosen where it outlives the daemon; nil keeps it in
+	// memory only.
+	save func(map[ForwardKey]int) error
 }
 
 // NewForwarder creates a sibling-port forwarder backed by resolve.
@@ -43,13 +57,53 @@ func NewForwarder(resolve TargetFunc) *Forwarder {
 	return &Forwarder{
 		resolve: resolve,
 		entries: map[ForwardKey]*forwardEntry{},
+		chosen:  map[ForwardKey]int{},
 	}
 }
 
-// Ensure returns the ephemeral host loopback port allocated for (wsID, port),
-// binding a new 127.0.0.1:0 listener if one does not exist yet.
+// Restore gives the forwarder the choices an earlier daemon saved, opens
+// each of them again on the same host port, and has every later change
+// written with save. A saved port that cannot be opened (another program
+// took it meanwhile) is logged and left closed: Lookup then finds nothing
+// for it, so the sessions that used it read stale, and the next Ensure
+// chooses a new port.
+func (f *Forwarder) Restore(saved map[ForwardKey]int, save func(map[ForwardKey]int) error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.save = save
+	if f.closed {
+		return
+	}
+	for key, hostPort := range saved {
+		if key.WorkspaceID == "" || !validPort(key.Port) || !validPort(hostPort) {
+			continue
+		}
+		f.chosen[key] = hostPort
+		if _, open := f.entries[key]; open {
+			continue
+		}
+		ln, err := listenLoopback(hostPort)
+		if err != nil {
+			log.Printf("devhost forwarder: host port %d of %s:%d was not opened again, so a running sandbox that uses it reaches nothing until it is restarted: %v", hostPort, key.WorkspaceID, key.Port, err)
+			continue
+		}
+		f.entries[key] = &forwardEntry{ln: ln, hostPort: hostPort}
+		go f.serve(ln, key)
+	}
+}
+
+func validPort(port int) bool { return port >= 1 && port <= 65535 }
+
+// listenLoopback listens on 127.0.0.1:port; 0 lets the kernel choose.
+func listenLoopback(port int) (net.Listener, error) {
+	return net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+}
+
+// Ensure returns the host loopback port of (wsID, port), opening its
+// listener if there is none: on the port chosen before when it is still
+// free, else on a new one.
 func (f *Forwarder) Ensure(wsID string, port int) (int, error) {
-	if wsID == "" || port < 1 || port > 65535 {
+	if wsID == "" || !validPort(port) {
 		return 0, fmt.Errorf("devhost forwarder: invalid target (%q, %d)", wsID, port)
 	}
 	key := ForwardKey{WorkspaceID: wsID, Port: port}
@@ -61,18 +115,45 @@ func (f *Forwarder) Ensure(wsID string, port int) (int, error) {
 	if e, ok := f.entries[key]; ok {
 		return e.hostPort, nil
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := f.listenFor(key)
 	if err != nil {
 		return 0, err
 	}
 	hostPort := ln.Addr().(*net.TCPAddr).Port
 	f.entries[key] = &forwardEntry{ln: ln, hostPort: hostPort}
 	go f.serve(ln, key)
+	if f.chosen[key] != hostPort {
+		f.chosen[key] = hostPort
+		f.persist()
+	}
 	return hostPort, nil
 }
 
-// Lookup returns the already-allocated host loopback port for (wsID, port)
-// without creating a new listener.
+// listenFor opens key's listener on the port chosen before, or on a new one
+// when there is none or it is taken. Under the lock.
+func (f *Forwarder) listenFor(key ForwardKey) (net.Listener, error) {
+	if before := f.chosen[key]; before != 0 {
+		if ln, err := listenLoopback(before); err == nil {
+			return ln, nil
+		}
+	}
+	return listenLoopback(0)
+}
+
+// persist writes the choices with save. Under the lock, so two saves land
+// in the order they were made. A failed save is logged: the choice still
+// holds for this daemon's life.
+func (f *Forwarder) persist() {
+	if f.save == nil {
+		return
+	}
+	if err := f.save(maps.Clone(f.chosen)); err != nil {
+		log.Printf("devhost forwarder: host ports not saved, a daemon restart may choose others: %v", err)
+	}
+}
+
+// Lookup returns the host loopback port (wsID, port) is listening on now,
+// without creating a listener.
 func (f *Forwarder) Lookup(wsID string, port int) (int, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -83,7 +164,8 @@ func (f *Forwarder) Lookup(wsID string, port int) (int, bool) {
 	return e.hostPort, true
 }
 
-// Prune closes and removes any listeners not present in keep.
+// Prune closes and forgets every key not present in keep: its listener and
+// its saved choice.
 func (f *Forwarder) Prune(keep map[ForwardKey]bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -93,9 +175,20 @@ func (f *Forwarder) Prune(keep map[ForwardKey]bool) {
 			delete(f.entries, k)
 		}
 	}
+	forgot := false
+	for k := range f.chosen {
+		if !keep[k] {
+			delete(f.chosen, k)
+			forgot = true
+		}
+	}
+	if forgot {
+		f.persist()
+	}
 }
 
-// Close shuts down every managed listener.
+// Close shuts down every managed listener. The choices stay saved: the next
+// daemon opens the same ports again.
 func (f *Forwarder) Close() error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

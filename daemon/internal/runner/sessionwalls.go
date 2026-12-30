@@ -398,6 +398,22 @@ func (s *Supervisor) WorkspaceDevMuxSockets(wsID string) []string {
 	return out
 }
 
+// DevMux is where a session's sandbox takes connections for its own
+// loopback (its dev-mux.sock), and whether it runs behind walls at all: a
+// walled session is one whose sandbox spec this supervisor wrote at its
+// last start, and an open one has none. An error is "could not tell", which
+// is neither.
+func (s *Supervisor) DevMux(sessionID string) (socket string, walled bool, err error) {
+	_, err = os.Stat(s.paths.SandboxFile(sessionID))
+	if errors.Is(err, os.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return s.paths.DevMuxSocket(sessionID), true, nil
+}
+
 func isWorkspaceDevMuxSession(sess store.RunnerSession, wsID string, paths Paths) bool {
 	if sess.WorkspaceID != wsID || sess.Wanted != store.SessionRunning {
 		return false
