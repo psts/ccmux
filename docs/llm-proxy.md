@@ -81,3 +81,7 @@ it, so restarting ccmuxd no longer cuts a reply a session is streaming.
   upstream that would reject its model IDs or spend unrelated quota. Because
   requests flow through the host-side `ccmux-llm-proxy`, upstream API keys stay
   on the host outside any walled (`srt`) session.
+- **Internal one-shot completions (`llmproxy.Service.Complete`)**: used for
+  automatic repo "owns" summaries (`internal/repoowns`), tries keyed `claude`,
+  then `anthropic`, then `openai` accounts (non-manual before manual-only in
+  each tier), ignoring keyless and pass-through accounts.
