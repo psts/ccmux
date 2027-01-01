@@ -44,12 +44,12 @@
   let dismissed = ""; // the build whose bar the person closed
 
   function busy() {
-    // A dialog open: the old lens's and Settings' (.modal), the thread page's own (.overlay).
+    // A dialog open: Settings' (.modal), or one of the page's own (.overlay).
     if (doc.querySelector(".modal:not(.hidden)") || doc.querySelector(".overlay:not(.hidden)")) return true;
-    // Text the thread page keeps for a conversation that is not on screen.
+    // Text kept for a conversation that is not on screen.
     if (doc.querySelector("#page.has-drafts")) return true;
-    // The old lens's chat boxes, and the thread page's message box.
-    return [...doc.querySelectorAll(".ac-compose textarea"), ...doc.querySelectorAll("#input")].some((t) => t.value.trim() !== "");
+    const box = doc.querySelector("#input"); // the message box
+    return !!box && box.value.trim() !== "";
   }
 
   async function health() {

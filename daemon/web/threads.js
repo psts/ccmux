@@ -34,8 +34,8 @@
   // (threadfollow.js).
   const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards"), $("key-asks"), $("login-asks"), $("sandbox-blocks")] });
 
-  // The Settings window is the one the lens has (settingsmodal.js and the
-  // tab files index.html loads); it owns the Settings button. This page
+  // The Settings window (settingsmodal.js and the tab files index.html
+  // loads) owns the Settings button. This page
   // adds its own tab to it, skills and plugins, and keeps the panel a
   // right-click on a repo or group opens (threadcapsctl.js).
   const Settings = window.ccmuxSettings;
@@ -260,8 +260,8 @@
   // has not shipped yet.
   const Commits = window.ccmuxThreadCommits.create({ call, changed: () => schedule(), now: () => Date.now() });
 
-  // A repo's Notes (threadnotesctl.js): the old lens's Scratchpad, the same
-  // text, in a pop-up from the header's notepad button.
+  // A repo's Notes (threadnotesctl.js), in a pop-up from the header's
+  // notepad button.
   const Notes = window.ccmuxThreadNotesCtl.create({
     call, fetch: (url, init) => fetch(url, init), user: () => S.user, repo: () => notesRepo(), storage,
     overlay: () => $("notes-overlay"), sheet: () => $("notes-sheet"),
@@ -1957,7 +1957,7 @@
   }
 
   // identity is the name this page reports presence under and signs prompts
-  // with: the one the daemon vouches for, else the one the lens stored.
+  // with: the one the daemon vouches for, else the one stored here.
   async function identity() {
     let stored = "";
     try { stored = localStorage.getItem("ccmux-user") || ""; } catch (_) { /* storage blocked: anon */ }

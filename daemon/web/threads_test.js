@@ -672,7 +672,7 @@ test("an agent that runs as a session opens its conversation here, and shows no 
   assert.equal(row.querySelector(".dot").className, "dot asleep");
   row.click();
   await p.settle();
-  assert.equal(p.where(), "", "it does not leave for the terminal lens");
+  assert.equal(p.where(), "", "it does not leave the page");
   assert.deepEqual(p.book.pushed.slice(-1), ["/?s=a1"]);
   assert.equal(p.$("title").textContent, "radar");
   assert.match(p.$("meta").textContent, /ChartLabs · role agent · base 1\.2\.0/);
@@ -1449,7 +1449,7 @@ test("Notifications on this page: Enable files the device under the page's own n
   assert.equal(plain.book.sockets[0].url, "ws://d/v1/events?user=stored-name&device=web");
 });
 
-test("the Settings window is the lens's, whole, with this page's tab in front", async () => {
+test("the Settings window is whole, with Skills and plugins in front", async () => {
   const p = await boot({ sessions: [lead], routes: capRoutes({}) });
   const tabs = p.$("settings-tabs").querySelectorAll(".settings-tab");
   assert.deepEqual(tabs.map((t) => t.textContent), ["Skills and plugins", "Accounts", "Harnesses", "Agents", "Tasks", "Sandbox", "Tunnels", "Public links", "Notifications", "Keys"]);

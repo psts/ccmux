@@ -1,6 +1,6 @@
 // tasklist.js: how the task queue reads on screen, as plain functions over
 // the daemon's GET /v1/tasks answer, so tasklist_test.js can drive them
-// without a browser. tasks.js owns the DOM and the daemon calls. What a task
+// without a browser. taskview.js owns the DOM and the daemon calls. What a task
 // may do next (its moves, editable, removable) comes from the daemon with
 // each task: the rules live in daemon/internal/taskq and are not copied here.
 (function (root) {

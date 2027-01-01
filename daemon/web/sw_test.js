@@ -1,4 +1,4 @@
-// sw.js's notification tap routing: which browser window a tap moves, what it
+// sw.js's notification tap routing: which open page a tap moves, what it
 // stashes, and what a launch from a tap opens; and that it caches no lens file.
 // Run: node --test daemon/web/sw_test.js
 "use strict";
@@ -8,11 +8,6 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 
-// The key pages write the session -> window map under, read from pagewin.js
-// itself: a rename on either side fails here instead of quietly routing every
-// tap to the focused window.
-const MAP_KEY = /const WS_WINDOWS = "([^"]+)"/.exec(fs.readFileSync(path.join(__dirname, "pagewin.js"), "utf8"))[1];
-
 function client(url, focused) {
   const c = { url: "http://x" + url, focused, got: [], focusedNow: false };
   c.postMessage = (m) => c.got.push(m);
@@ -20,10 +15,10 @@ function client(url, focused) {
   return c;
 }
 
-// tap boots sw.js against fake clients and a fake cache holding `map`, fires
-// a notificationclick for url, and reports what happened.
-async function tap(url, { clients = [], map = { "ws-1": "win-a", "ws-2": "win-b" } } = {}) {
-  const store = new Map([[MAP_KEY, JSON.stringify(map)]]);
+// tap boots sw.js against fake clients and a fake cache, fires a
+// notificationclick for url, and reports what happened.
+async function tap(url, { clients = [] } = {}) {
+  const store = new Map();
   const handlers = {};
   const opened = [];
   function Response(body) { this.body = String(body); }
@@ -53,44 +48,38 @@ async function tap(url, { clients = [], map = { "ws-1": "win-a", "ws-2": "win-b"
   return { opened, stash: store.get("/__ccmux_pending_nav") || "" };
 }
 
-test("a tap moves only the browser window showing its session's window", async () => {
-  const a = client("/?w=win-a&ws=ws-1", true);
-  const b = client("/?w=win-b", false);
+test("a tap moves one page, the one in focus, and waits in the stash for it", async () => {
+  const a = client("/?s=s1", false), b = client("/?ws=ws-9", true);
   const r = await tap("/?ws=ws-2", { clients: [a, b] });
-  assert.strictEqual(a.got.length, 0, "the focused window that shows another window is left alone");
+  assert.strictEqual(a.got.length, 0, "the other page is left alone");
   // JSON: objects made inside the vm have its prototypes, not this realm's.
-  assert.strictEqual(JSON.stringify(b.got), JSON.stringify([{ type: "ccmux-navigate", url: "/?ws=ws-2&w=win-b" }]));
+  assert.strictEqual(JSON.stringify(b.got), JSON.stringify([{ type: "ccmux-navigate", url: "/?ws=ws-2" }]));
   assert.ok(b.focusedNow);
-  assert.match(r.stash, /^\/\?ws=ws-2&w=win-b&t=\d+$/, "the stash stays a plain URL an older page can read");
+  assert.match(r.stash, /^\/\?ws=ws-2&t=\d+$/);
+  assert.deepStrictEqual(r.opened, []);
 });
 
-test("with no window showing it, the focused window takes the tap", async () => {
-  const a = client("/?w=win-a", false);
-  const p = client("/", true);
-  await tap("/?ws=ws-2", { clients: [a, p] });
-  assert.strictEqual(a.got.length, 0);
-  assert.strictEqual(p.got.length, 1);
+test("with no page in focus the first one takes the tap, and is raised", async () => {
+  const a = client("/", false), b = client("/", false);
+  await tap("/?s=s1", { clients: [a, b] });
+  assert.ok(a.got.length === 1 && a.focusedNow && b.got.length === 0);
 });
 
-test("a tap with no window open launches one at the session's window", async () => {
-  const r = await tap("/?ws=ws-2");
-  assert.strictEqual(JSON.stringify(r.opened), JSON.stringify(["/?ws=ws-2&w=win-b"]));
-});
-
-test("a session the map does not know opens with no window pinned", async () => {
-  const r = await tap("/?ws=loose");
-  assert.strictEqual(JSON.stringify(r.opened), JSON.stringify(["/?ws=loose"]));
+test("with no page open a tap opens one at its address, old ones included", async () => {
+  for (const url of ["/?ws=ws-2", "/threads.html?s=s1", "/?w=win-a&ws=ws-1"]) {
+    assert.strictEqual(JSON.stringify((await tap(url)).opened), JSON.stringify([url]));
+  }
 });
 
 // The worker caches no lens file, and clears the shell caches earlier workers
 // left behind. The notification state it keeps lives in ccmux-nav, which stays.
-test("activating drops old shell caches and keeps the notification state", async () => {
+test("activating drops what earlier workers kept, and keeps a tap that waits", async () => {
   const names = new Set(["ccmux-shell-v32", "ccmux-shell-76017fff745c", "ccmux-nav", "other-app"]);
-  const handlers = {};
+  const handlers = {}, dropped = [];
   const ctx = {
     self: { addEventListener: (type, fn) => { handlers[type] = fn; }, skipWaiting() {}, clients: { claim: async () => {} } },
     URL, Promise, console,
-    caches: { keys: async () => [...names], delete: async (k) => names.delete(k), open: async () => ({}) },
+    caches: { keys: async () => [...names], delete: async (k) => names.delete(k), open: async () => ({ delete: async (k) => dropped.push(k) }) },
   };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "sw.js"), "utf8"), ctx, { filename: "sw.js" });
@@ -99,4 +88,5 @@ test("activating drops old shell caches and keeps the notification state", async
   handlers.activate({ waitUntil: (p) => { done = p; } });
   await done;
   assert.deepStrictEqual([...names].sort(), ["ccmux-nav", "other-app"]);
+  assert.deepStrictEqual(dropped, ["/__ccmux_ws_windows"], "the window map goes; the stash stays");
 });

@@ -28,9 +28,9 @@ import (
 // writer pings on a ticker, the reader holds a deadline that every pong re-arms.
 //
 // The two halves MUST stay together. A read deadline without a ping kills every
-// idle client on schedule; a ping without a read deadline detects nothing. The
-// web lens's attach socket has no reconnect at all (daemon/web/app.js), so the
-// half-shipped version would silently kill browser terminals.
+// idle client on schedule; a ping without a read deadline detects nothing. An
+// attach client may not reconnect at all (the old terminal page did not), so
+// the half-shipped version would silently kill its terminals.
 type keepalive struct {
 	ping      time.Duration // how often the writer pings
 	read      time.Duration // how long a reader waits before declaring the peer gone

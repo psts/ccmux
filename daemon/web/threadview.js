@@ -392,7 +392,7 @@
     return add(b, el("span", "sd-count" + (s.open ? " u-" + s.top : ""), String(s.open)));
   }
 
-  // attClass makes a row pulse like the lens's session list: orange until it
+  // attClass makes a row pulse: orange until it
   // is answered, green until someone looks. Other states are the dot alone.
   const attClass = (state) => (state === "waiting" || state === "done" ? " att-" + state : "");
 

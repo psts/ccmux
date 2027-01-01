@@ -21,7 +21,7 @@ a rule whose breaking does harm.
 | Task builders, the watchdog, worktrees (`taskq`, `threads/builders.go`) | `docs/task-builders.md` |
 | Helpers in other repos, bus routing by name (`threads/side.go`, `peers`) | `docs/side-helpers.md` |
 | Make task, a repo's planner (`api/planner.go`) | `docs/planner.md` |
-| Start over, nightly restart, SDK updates (`runner`, `sdkupdate`) | `docs/sessions.md` |
+| Start over, nightly restart, SDK updates (`runner`, `sdkupdate`); the page's address; who gets a repo's alerts (`api/audience.go`) | `docs/sessions.md` |
 | Role agents (`api.onSession`, `manager/agentsessions.go`) | `docs/role-agents.md` |
 | Markdown files beside the chat, `threadmd.js` | `docs/document-reader.md` |
 | A group's messages, the "Waiting for you" board (`threadpeers.js`, `threadboard.js`) | `docs/threads-board.md` |
@@ -82,14 +82,22 @@ Testing with a scratch daemon:
 - Never start the real role agents in a test: make a base on Haiku.
 - Never move the task worktrees folder while a task is open.
 
-## One lens: the web lens
+## One lens, one page
+
+The web lens (`daemon/web/`) is the only lens, and it has one page: Threads,
+at `/`. The terminal page was deleted in task #403 (user's call, 2027-01-01):
+do not bring back a page for tmux panes, and do not add a second page. A file
+in `daemon/web` that the page does not load fails `web_test.go`.
+
+The daemon's tmux and pane code stays: other harnesses, hosts without systemd
+and panes still alive use it. They have no page, only `tmux -L ccmux attach`.
 
 The native Mac app was removed from `main` on 2026-11-04 (user's call). Its
 code (`Sources/`, `Tests/`, `SwiftTerm/`, `build-app.sh`, the release
-workflow's Mac job) is kept, frozen, on the `mac-app` branch. The web lens
-(`daemon/web/`) is the only lens: there is no parity rule and no Swift side to
-update. Comments in the daemon and web code that mention the Mac app or
-SwiftTerm describe history; they are not a to-do.
+workflow's Mac job) is kept, frozen, on the `mac-app` branch: there is no
+parity rule and no Swift side to update. Comments in the daemon and web code
+that mention the Mac app, SwiftTerm or the old lens describe history; they
+are not a to-do.
 
 The daemon can still run on macOS (darwin builds in `.goreleaser.yaml`,
 launchd in `ccmuxd install`). Only the app is gone.

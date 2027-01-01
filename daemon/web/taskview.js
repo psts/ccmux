@@ -1,5 +1,5 @@
-// taskview.js: the task queue's view (daemon/internal/taskq), shared by
-// both pages: the lens (tasks.js) and the thread page (threadtasks.js).
+// taskview.js: the task queue's view (daemon/internal/taskq);
+// threadtasks.js puts it on the page.
 // Each ccmux window has its own queue: a repo's session files a plan into
 // its window's queue with the peers `tasks` tool. The view shows one
 // window's queue and lets a person fix a plan before it runs, put it in

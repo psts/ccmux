@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -46,7 +47,7 @@ func TestBuildJSSaysTheBuild(t *testing.T) {
 
 // A framed lens would let another page steal a click on "Allow once".
 func TestNoPageMayFrameTheLens(t *testing.T) {
-	for _, path := range []string{"/", "/old.html", "/threads.html", "/nothing-here"} {
+	for _, path := range []string{"/", "/threads.html", "/nothing-here"} {
 		for _, etag := range []string{"", `"` + Build + `"`} {
 			h := get(t, path, etag).Header
 			if h.Get("Content-Security-Policy") != "frame-ancestors 'none'" || h.Get("X-Frame-Options") != "DENY" {
@@ -61,7 +62,7 @@ func TestNoPageMayFrameTheLens(t *testing.T) {
 // the bytes.
 func TestUnchangedBuildIsA304(t *testing.T) {
 	etag := `"` + Build + `"`
-	for _, p := range []string{"/", "/app.js", "/build.js"} {
+	for _, p := range []string{"/", "/threads.js", "/build.js"} {
 		resp := get(t, p, etag)
 		if resp.StatusCode != http.StatusNotModified {
 			t.Errorf("GET %s with the current ETag = %d, want 304", p, resp.StatusCode)
@@ -70,8 +71,8 @@ func TestUnchangedBuildIsA304(t *testing.T) {
 			t.Errorf("GET %s Cache-Control = %q, want no-cache", p, cc)
 		}
 	}
-	if resp := get(t, "/app.js", `"older"`); resp.StatusCode != http.StatusOK {
-		t.Errorf("GET /app.js with an old ETag = %d, want 200", resp.StatusCode)
+	if resp := get(t, "/threads.js", `"older"`); resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /threads.js with an old ETag = %d, want 200", resp.StatusCode)
 	}
 }
 
@@ -94,21 +95,20 @@ func TestBuildFollowsEveryByte(t *testing.T) {
 	}
 }
 
-// The thread page is the page at "/", and its old address leads there with
-// its query kept: saved links, the installed app and notifications already on
-// phones name it.
-func TestTheThreadPageIsThePageAtTheRoot(t *testing.T) {
-	body := func(path string) string {
-		b, _ := io.ReadAll(get(t, path, "").Body)
-		return string(b)
-	}
-	if !strings.Contains(body("/"), `src="/threads.js"`) || !strings.Contains(body("/old.html"), `src="/app.js"`) {
-		t.Error("want the thread page at / and the terminal page at /old.html")
+// The page is at "/", and addresses it had before lead there with their
+// query kept: saved links, the installed app and notifications already on
+// phones name /threads.html, and a browser left on the deleted terminal page
+// reloads onto /old.html.
+func TestOldAddressesLeadToThePage(t *testing.T) {
+	body, _ := io.ReadAll(get(t, "/", "").Body)
+	if !strings.Contains(string(body), `src="/threads.js"`) {
+		t.Error("the page is not at /")
 	}
 	for from, want := range map[string]string{
 		"/threads.html":                     "/",
 		"/threads.html?s=x":                 "/?s=x",
 		"/threads.html?ws=a%20b&new=thread": "/?ws=a%20b&new=thread",
+		"/old.html?w=g&ws=x":                "/?w=g&ws=x",
 	} {
 		for _, etag := range []string{"", `"` + Build + `"`} {
 			resp := get(t, from, etag)
@@ -117,140 +117,111 @@ func TestTheThreadPageIsThePageAtTheRoot(t *testing.T) {
 			}
 		}
 	}
-	if strings.Contains(body("/"), "old.html\"") {
-		t.Error("the thread page links to the terminal page")
+	for _, gone := range []string{"/terminal", "/app.js", "/vendor/xterm.js"} {
+		if code := get(t, gone, "").StatusCode; code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", gone, code)
+		}
 	}
 }
 
-// Every file old.html loads and every icon its manifest names must be
-// served, each stamped with the build: a browser revalidates it by that ETag
-// on every load. Catches a name left out of go:embed.
-func TestEveryLensFileIsServed(t *testing.T) {
-	html, err := os.ReadFile("old.html")
-	if err != nil {
-		t.Fatal(err)
+// loadedFiles is every file the page uses: index.html itself, what it loads,
+// what its manifest and the service worker name, and the service worker,
+// which push.js registers.
+func loadedFiles(t *testing.T) []string {
+	t.Helper()
+	read := func(name string) []byte {
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
 	}
-	manifest, err := os.ReadFile("manifest.webmanifest")
-	if err != nil {
-		t.Fatal(err)
-	}
-	page := matches(`(?:src|href)="(/[^"]+)"`, html)
-	icons := matches(`"src"\s*:\s*"(/[^"]+)"`, manifest)
-	if len(page) < 15 || len(icons) < 2 {
+	page := matches(`(?:src|href)="/([^"]+)"`, read("index.html"))
+	icons := append(matches(`"src"\s*:\s*"/([^"]+)"`, read("threads.webmanifest")), matches(`"/(icons/[^"]+)"`, read("sw.js"))...)
+	if len(page) < 60 || len(icons) < 4 {
 		t.Fatalf("found %d page paths and %d icons; the patterns no longer match the files", len(page), len(icons))
 	}
-	for _, p := range append(page, icons...) {
-		resp := get(t, p, "")
+	if !strings.Contains(string(read("push.js")), `register("/sw.js")`) {
+		t.Fatal("push.js no longer registers /sw.js")
+	}
+	return append(append([]string{"index.html", "sw.js"}, page...), icons...)
+}
+
+// Every file the page uses is embedded and served, stamped with the build: a
+// browser revalidates it by that ETag on every load. Catches a name left out
+// of go:embed, which opens blank only on a deployed daemon.
+func TestEveryPageFileIsServed(t *testing.T) {
+	for _, p := range loadedFiles(t) {
+		if p == "index.html" {
+			p = "" // the file server sends /index.html to /
+		}
+		resp := get(t, "/"+p, "")
 		if resp.StatusCode != http.StatusOK {
-			t.Errorf("GET %s = %d", p, resp.StatusCode)
+			t.Errorf("GET /%s = %d", p, resp.StatusCode)
 		}
 		if tag := resp.Header.Get("ETag"); tag != `"`+Build+`"` {
-			t.Errorf("GET %s ETag = %s, want the build", p, tag)
+			t.Errorf("GET /%s ETag = %s, want the build", p, tag)
 		}
 	}
 	if code := get(t, "/no-such-file.js", "").StatusCode; code != http.StatusNotFound {
 		t.Errorf("a missing file answered %d; the check above would pass on anything", code)
 	}
-}
-
-// The thread page and every file it loads must be embedded too, or it opens
-// blank on a deployed daemon.
-func TestEveryThreadPageFileIsServed(t *testing.T) {
 	html, err := os.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
-	page := matches(`(?:src|href)="(/[^"]+)"`, html)
-	if len(page) < 12 {
-		t.Fatalf("found %d paths in index.html; the pattern no longer matches the file", len(page))
-	}
-	for _, p := range page {
-		resp := get(t, p, "")
-		if resp.StatusCode != http.StatusOK {
-			t.Errorf("GET %s = %d", p, resp.StatusCode)
-		}
-		if tag := resp.Header.Get("ETag"); tag != `"`+Build+`"` {
-			t.Errorf("GET %s ETag = %s, want the build", p, tag)
-		}
-	}
-	// Every script of the page is one it shares with the lens or one of its
-	// own; a script tag with a relative path would slip past the pattern
-	// above and 404 only in a browser.
+	// A relative path would slip past the pattern and 404 only in a browser.
 	if rel := matches(`(?:src|href)="([^/"#][^"]*)"`, html); len(rel) != 0 {
 		t.Errorf("index.html loads by relative path, which nothing checks: %v", rel)
 	}
 }
 
-// The thread page installs as an app that opens on it. Its id is still the
-// address the page had before it moved to "/": a browser knows an installed
-// app by its id, so another one would leave people's Threads app behind. The
-// old page's manifest must have another id (a browser takes two manifests
-// with one id, or none and one start_url, for the same app).
-func TestThreadPageIsItsOwnApp(t *testing.T) {
-	var lens, threads struct {
-		ID       string `json:"id"`
-		StartURL string `json:"start_url"`
-		Icons    []struct {
-			Src string `json:"src"`
-		} `json:"icons"`
-	}
-	for name, into := range map[string]any{"manifest.webmanifest": &lens, "threads.webmanifest": &threads} {
-		raw, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
+// Nothing is embedded, or lies in the folder, that the page does not use: a
+// file nobody loads is dead code that still ships and still reads as live.
+func TestNoFileIsDead(t *testing.T) {
+	used := loadedFiles(t)
+	err := fs.WalkDir(Files, ".", func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && !slices.Contains(used, p) {
+			t.Errorf("%s is embedded and the page does not load it", p)
 		}
-		if err := json.Unmarshal(raw, into); err != nil {
-			t.Fatalf("%s: %v", name, err)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range onDisk {
+		// Tests and the Go package itself are not the page's; testdata is a folder.
+		if f.IsDir() || strings.HasSuffix(f.Name(), "_test.js") || strings.HasSuffix(f.Name(), ".go") {
+			continue
 		}
-	}
-	lensID := lens.ID
-	if lensID == "" {
-		lensID = lens.StartURL
-	}
-	if threads.StartURL != "/" || threads.ID != "/threads.html" || threads.ID == lensID {
-		t.Errorf("threads manifest start_url %q id %q, lens id %q: not an app of its own", threads.StartURL, threads.ID, lensID)
-	}
-	resp := get(t, "/threads.webmanifest", "")
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "application/manifest+json" {
-		t.Errorf("GET /threads.webmanifest = %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
-	}
-	if len(threads.Icons) < 2 {
-		t.Fatalf("threads manifest names %d icons", len(threads.Icons))
-	}
-	for _, ic := range threads.Icons {
-		if code := get(t, ic.Src, "").StatusCode; code != http.StatusOK {
-			t.Errorf("GET %s = %d", ic.Src, code)
+		if !slices.Contains(used, f.Name()) {
+			t.Errorf("%s is in daemon/web and the page does not load it", f.Name())
 		}
 	}
 }
 
-// The Settings window is one piece of code for both pages: the block of
-// scripts that makes it (dom.js to the agent editor) must be the same files
-// in the same order on each, beside its stylesheet. A tab file added to one
-// page alone would show as a missing tab, or as a script that dies on load,
-// in a browser only.
-func TestBothPagesLoadTheSameSettingsWindow(t *testing.T) {
-	block := func(name string) []string {
-		html, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		scripts := matches(`<script src="(/[^"]+)"`, html)
-		from, to := slices.Index(scripts, "/dom.js"), slices.Index(scripts, "/agentmodal.js")
-		if from < 0 || to < from {
-			t.Fatalf("%s: no settings block from /dom.js to /agentmodal.js in %v", name, scripts)
-		}
-		if !slices.Contains(matches(`<link rel="stylesheet" href="(/[^"]+)"`, html), "/settings.css") {
-			t.Errorf("%s does not link /settings.css, so the window would open unstyled", name)
-		}
-		return scripts[from : to+1]
+// The page installs as an app that opens on it. Its id is still the address
+// the page had before it moved to "/": a browser knows an installed app by its
+// id, so another one would leave people's Threads app behind. (The app
+// installed from the old terminal page, id "/", starts at "/" too.)
+func TestThePageInstallsAsTheThreadsApp(t *testing.T) {
+	var app struct {
+		ID       string `json:"id"`
+		StartURL string `json:"start_url"`
 	}
-	lens, threads := block("old.html"), block("index.html")
-	if len(lens) < 10 {
-		t.Fatalf("the lens's settings block is %v; the frame and five tabs are more files than that", lens)
+	resp := get(t, "/threads.webmanifest", "")
+	if err := json.NewDecoder(resp.Body).Decode(&app); err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(lens, threads) {
-		t.Errorf("the two pages load different Settings windows:\n lens    %v\n threads %v", lens, threads)
+	if app.StartURL != "/" || app.ID != "/threads.html" {
+		t.Errorf("manifest start_url %q id %q, want / and /threads.html", app.StartURL, app.ID)
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "application/manifest+json" {
+		t.Errorf("manifest Content-Type = %q", ct)
 	}
 }
 

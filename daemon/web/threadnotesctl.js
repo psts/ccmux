@@ -1,7 +1,6 @@
 // threadnotesctl.js: a repo's Notes on the thread page, from the notepad
 // button in the header: a big pop-up over the dimmed page with one text
-// box. They are the old lens's Scratchpad (scratchpad.js), the same text:
-// one copy per workspace on the daemon, shared by everyone. What is saved
+// box. One copy per workspace on the daemon, shared by everyone. What is saved
 // when, the drafts and the status line are notes.js; this file is the
 // pop-up and its requests.
 //

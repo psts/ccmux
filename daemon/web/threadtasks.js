@@ -1,5 +1,5 @@
-// threadtasks.js: the task queue on the thread page. The view is the lens's
-// own (taskview.js over tasklist.js); this file hands it the thread page and
+// threadtasks.js: the task queue on the page. The view is taskview.js over
+// tasklist.js; this file hands it the page and
 // answers what the sidebar draws (threadview.js): each group's Tasks row,
 // and under each repo the unfinished tasks it has a part in, whoever filed
 // them. A row opens the group's queue in the main area, in place of the
@@ -8,7 +8,7 @@
   "use strict";
   const L = window.ccmuxTaskList;
 
-  // create takes the page: user() and windows() as the lens's are, leave()
+  // create takes the page: user() and windows() as taskview.js asks them, leave()
   // takes the conversation off screen, changed() redraws the page, and
   // openSession(wsId, paneId, sessionId) opens a worker's conversation.
   function create(page) {

@@ -56,8 +56,7 @@ func TestHealth_ChildrenFieldNames(t *testing.T) {
 	if !ok {
 		t.Fatalf(`"children" missing or not an object: %s`, rec.Body)
 	}
-	// daemon/web/app.js reads c.known and c.defunct; live is part of the same
-	// public shape. Changing any name here means changing the lens with it.
+	// Scripts read these by name.
 	for _, field := range []string{"live", "defunct", "known"} {
 		if _, present := children[field]; !present {
 			t.Errorf(`children.%s missing — the health shape is read verbatim: %s`, field, rec.Body)

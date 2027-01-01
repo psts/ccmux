@@ -1,13 +1,12 @@
-// dom.js: the three helpers every piece of shared page code leans on. Both
-// pages load it first: the old lens (old.html) and the thread page
-// (index.html). Function declarations at the top level on purpose, so a
+// dom.js: three helpers the Settings window and the task queue lean on. The
+// page loads it first. Function declarations at the top level on purpose, so a
 // later script sees them as plain globals; a script that wants its own $
-// (the thread page's are all wrapped) simply shadows this one.
+// simply shadows this one.
 "use strict";
 
 function $(id) { return document.getElementById(id); }
 
-// Quotes included: group names are user-typed (moveToWindow's prompt) and get
+// Quotes included: group names are user-typed and get
 // interpolated into title="..." attributes — a bare " would break out.
 function esc(s) {
   return String(s).replace(/[<>&"']/g,

@@ -1,9 +1,7 @@
-// settingsmodal.js: the Settings window, one piece of code for both pages
-// (the lens and the thread page). This file is the frame only: the window,
-// its tab bar, opening and closing, and the shells of the editors that open
-// above it. It makes its own markup, so no page copies it. Each tab is its
-// own file that calls addTab with its page's markup and then wires it; a
-// page gets a tab by loading that file. The look is settings.css, every rule
+// settingsmodal.js: the Settings window. This file is the frame only: the
+// window, its tab bar, opening and closing, and the shells of the editors that
+// open above it. It makes its own markup. Each tab is its own file that calls
+// addTab with its markup and then wires it; index.html loads them. The look is settings.css, every rule
 // of which hangs off the ROOT class below. Loads after dom.js.
 (() => {
   "use strict";

@@ -1,4 +1,4 @@
-// Package web embeds the ccmux web lens (a no-build xterm.js client + PWA) so the
+// Package web embeds the ccmux web lens (a no-build page + PWA) so the
 // daemon serves the whole UI — shell, service worker, manifest, icons — from its
 // single binary.
 package web
@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-//go:embed index.html old.html dom.js identity.js settingsmodal.js settingsllm.js settingsllmedit.js settingsaccounts.js settingsharness.js settingsharnesses.js settingsharnessrules.js settingsagents.js retry.js app.js route.js pagewin.js touchscroll.js drawerswipe.js agentchat.js notes.js scratchpad.js board.js tasklist.js taskview.js tasks.js sidebarresize.js tasksettings.js settingssandbox.js settingstunnels.js settingspublic.js owns.js agentcaps.js agentmodal.js peers.js push.js paste.js keys.js flash.js windowwake.js update.js sw.js style.css settings.css tasks.css manifest.webmanifest vendor icons threads.webmanifest threads.css threads.js threadview.js threadmodel.js threadgauge.js threadteam.js threadstream.js threadwork.js threadmd.js threaddoc.js threaddoccards.js threaddocctl.js threadimage.js threadattach.js threadpending.js threadcmds.js threadcaps.js threadcapsview.js threadcapsctl.js threadsandbox.js threadsandboxctl.js threadtasks.js threadtodo.js threadtodoview.js threadtodo.css threaddash.js threaddashctl.js threaddash.css threadsideprefs.js threadsidectl.js threadpast.js threadgroups.js threadgroupsctl.js threadnewrepo.js threadhostnames.js threadhostnamesctl.js threaddevserver.js threaddevserverctl.js threadowns.js threadmanage.js threadrepoctl.js threadagentsctl.js threadpublic.js threadpublicctl.js threadkeys.js threadkeysctl.js threadlogins.js threadloginsform.js threadloginsctl.js threadkeyasks.js threadkeyasksctl.js threadloginasks.js threadloginasksctl.js threadkeysvalue.js threadpasskeys.js threadpasskeysctl.js threadclipboard.js threadnotesctl.js threadedit.js threadlive.js threadmention.js threadtheme.js threadadvisor.js threadearlier.js threadwindow.js threadolder.js threadfollow.js threadclean.js threadshell.js threadpill.js threadcommits.js threadphone.js threadpeers.js threadpeersctl.js threadboard.js threadboardctl.js threadboard.css
+//go:embed index.html dom.js identity.js settingsmodal.js settingsllm.js settingsllmedit.js settingsaccounts.js settingsharness.js settingsharnesses.js settingsharnessrules.js settingsagents.js retry.js route.js drawerswipe.js agentchat.js notes.js tasklist.js taskview.js tasksettings.js settingssandbox.js settingstunnels.js settingspublic.js agentcaps.js agentmodal.js push.js flash.js update.js sw.js settings.css tasks.css icons threads.webmanifest threads.css threads.js threadview.js threadmodel.js threadgauge.js threadteam.js threadstream.js threadwork.js threadmd.js threaddoc.js threaddoccards.js threaddocctl.js threadimage.js threadattach.js threadpending.js threadcmds.js threadcaps.js threadcapsview.js threadcapsctl.js threadsandbox.js threadsandboxctl.js threadtasks.js threadtodo.js threadtodoview.js threadtodo.css threaddash.js threaddashctl.js threaddash.css threadsideprefs.js threadsidectl.js threadpast.js threadgroups.js threadgroupsctl.js threadnewrepo.js threadhostnames.js threadhostnamesctl.js threaddevserver.js threaddevserverctl.js threadowns.js threadmanage.js threadrepoctl.js threadagentsctl.js threadpublic.js threadpublicctl.js threadkeys.js threadkeysctl.js threadlogins.js threadloginsform.js threadloginsctl.js threadkeyasks.js threadkeyasksctl.js threadloginasks.js threadloginasksctl.js threadkeysvalue.js threadpasskeys.js threadpasskeysctl.js threadclipboard.js threadnotesctl.js threadedit.js threadlive.js threadmention.js threadtheme.js threadadvisor.js threadearlier.js threadwindow.js threadolder.js threadfollow.js threadclean.js threadshell.js threadpill.js threadcommits.js threadphone.js threadpeers.js threadpeersctl.js threadboard.js threadboardctl.js threadboard.css
 var Files embed.FS
 
 // Build names this exact set of lens files: a short hash of every embedded
@@ -27,7 +27,7 @@ var Build = hashFiles(Files)
 
 func init() {
 	// http.FileServer types responses via mime.TypeByExtension; register the
-	// manifest type so browsers accept /manifest.webmanifest.
+	// manifest type so browsers accept /threads.webmanifest.
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
 }
 
@@ -53,14 +53,14 @@ func hashFiles(fsys fs.FS) string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
-// oldThreads is where the thread page was until it became the page at "/".
-// Saved links, the installed Threads app and notifications already on phones
-// still name it.
-const oldThreads = "/threads.html"
+// oldPages are addresses the page had before "/": saved links, the installed
+// app and notifications already on phones name the first, and a browser left
+// open on the terminal page, deleted since, reloads onto the second.
+var oldPages = map[string]bool{"/threads.html": true, "/old.html": true}
 
-// toThreads sends such an address to "/", its query kept. Not a permanent
+// toThePage sends such an address to "/", its query kept. Not a permanent
 // redirect: a browser would hold on to that for good.
-func toThreads(w http.ResponseWriter, r *http.Request) {
+func toThePage(w http.ResponseWriter, r *http.Request) {
 	to := "/"
 	if r.URL.RawQuery != "" {
 		to += "?" + r.URL.RawQuery
@@ -85,8 +85,8 @@ func Handler() http.Handler {
 		// answer's Origin check does not see that, since the click is the lens's.
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		w.Header().Set("X-Frame-Options", "DENY")
-		if r.URL.Path == oldThreads {
-			toThreads(w, r)
+		if oldPages[r.URL.Path] {
+			toThePage(w, r)
 			return
 		}
 		if r.URL.Path == "/build.js" {

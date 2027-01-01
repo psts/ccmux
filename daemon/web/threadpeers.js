@@ -1,7 +1,6 @@
 // threadpeers.js: what a group's sessions say to each other, read only: the
 // history and the live stream of the daemon's peers bus (/v1/peers/*), with
-// no page in it. The thread page's "Messages…" draws it
-// (threadpeersctl.js), and so does the old page's panel (peers.js). Strictly
+// no page in it. "Messages…" draws it (threadpeersctl.js). Strictly
 // a viewer: nothing here sends.
 (function (root) {
   "use strict";
@@ -40,12 +39,11 @@
 
   // create: d.fetch, d.location, d.socket(url) opens a WebSocket, d.later and
   // d.cancel are timers, d.retry a backoff (retry.js), d.changed() draws
-  // again, d.warn logs, d.again is how to try a failed open again, and
-  // d.members asks for who is on the group's bus too (state.peers).
+  // again, d.warn logs, and d.again is how to try a failed open again.
   function create(d) {
     const st = {
       group: "", // the open group's name, "" while closed
-      rows: [], peers: [],
+      rows: [],
       status: "", // the line in place of the list, or about all of it
       note: "", // a gap the list may have, above it
     };
@@ -77,7 +75,7 @@
       gen++;
       if (sock) { const s = sock; sock = null; s.close(); }
       loaded = false;
-      Object.assign(st, { group, rows: [], peers: [], note: "", status: group ? "Loading…" : "" });
+      Object.assign(st, { group, rows: [], note: "", status: group ? "Loading…" : "" });
     }
 
     async function open(group) {
@@ -134,16 +132,16 @@
       if (!st.group) return false;
       const mine = ++gen;
       const q = "group=" + encodeURIComponent(st.group);
-      let msgs, peers;
+      let msgs;
       try {
-        [msgs, peers] = await Promise.all([readList("/v1/peers/messages?" + q + "&limit=" + HISTORY_LIMIT), d.members ? readList("/v1/peers?" + q) : []]);
+        msgs = await readList("/v1/peers/messages?" + q + "&limit=" + HISTORY_LIMIT);
       } catch (e) {
         if (mine === gen) readFailed(e);
         return false;
       }
       if (mine !== gen) return false; // closed, reopened or read again meanwhile
       loaded = true;
-      Object.assign(st, { note: "", peers, rows: merge(st.rows, msgs) });
+      Object.assign(st, { note: "", rows: merge(st.rows, msgs) });
       // Rows on screen do not make an unconfirmed bus confirmed: a member
       // host's own registry usually holds old history from before it joined.
       st.status = busUnknown ? "Couldn't confirm which bus to read, so this may not be the whole picture." : st.rows.length ? "" : "No messages yet.";

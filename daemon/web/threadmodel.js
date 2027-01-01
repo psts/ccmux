@@ -8,7 +8,7 @@
 (function (root) {
   "use strict";
 
-  // Flash is the terminal lens's rule for how long a green lasts (flash.js).
+  // Flash is the rule for how long a green lasts (flash.js).
   const Flash = typeof module !== "undefined" && module.exports ? require("./flash.js") : root.ccmuxFlash;
 
   // stateOf is where a session is, as one word the page colours and labels:
@@ -298,8 +298,8 @@
     return { id: ws.id, name: repoName(ws), state: ws.status === "live" ? "live" : "asleep" };
   }
 
-  // agentState is an agent session's state, with the terminal lens's rule
-  // for its green (flash.js): an agent finishes often and on its own, so its
+  // agentState is an agent session's state, with the rule for its
+  // green (flash.js): an agent finishes often and on its own, so its
   // done lasts a minute from when it finished and then reads idle. Orange
   // lasts until answered, as for anything.
   function agentState(session, now = Date.now()) {

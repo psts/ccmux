@@ -24,7 +24,7 @@ test("where a session is, as one word", () => {
   assert.equal(m.stateLabel("something-new"), "something-new");
 });
 
-test("git state reads like the lens: branch, dirty count, origin, and the default branch when off it", () => {
+test("git state reads: branch, dirty count, origin, and the default branch when off it", () => {
   const g = m.gitView({ isGitRepo: true, branch: "dev", trackingBranch: "origin/dev", ahead: 1, behind: 0, defaultBranch: "main", aheadOfDefault: 4, modifiedFiles: [{ path: "a" }], untrackedFiles: [{ path: "b" }] });
   assert.deepEqual(g, { branch: "dev", dirty: 2, origin: "↑1", ship: 4, shipBehind: 0, shipRef: "main", vs: "vs main ↑4", track: "dev → origin/dev ↑1", clean: "2 changed files" });
   const vsOrigin = m.gitView({ isGitRepo: true, branch: "dev", trackingBranch: "origin/dev", defaultBranch: "main", defaultRef: "origin/main", aheadOfDefault: 74, behindDefault: 2 });
@@ -175,7 +175,7 @@ test("before a session says which models it offers, the picker names them withou
   assert.equal(m.modelView({ model: "sonnet" }, { models: [{ value: "sonnet", name: "Sonnet 6", model: "claude-sonnet-6" }] }).wantedName, "Sonnet 6", "once it says, its own names, with the version");
 });
 
-// The terminal lens's rule (flash.js): an agent finishes often and on its
+// The rule of flash.js: an agent finishes often and on its
 // own, so its green lasts a minute from when it finished; a repo's lasts
 // until someone looks. Orange always lasts until answered.
 test("an agent's done stops pulsing a minute after it finished; a repo's and a waiting one's do not", () => {

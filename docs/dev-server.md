@@ -224,4 +224,4 @@ not read, a log it could not write).
 The pane version is gone: `manager.StartDevServer`, `StopDevServer`,
 `restartDevServer` and the pane's `DevServer` flag. The `panes.is_dev` column
 stays in the table, so an old database opens as it is; nothing reads or writes
-it. The old page's "Start Dev Server" and "Stop Dev Server" went with it.
+it. "Start Dev Server" and "Stop Dev Server" of the old terminal page went with it.

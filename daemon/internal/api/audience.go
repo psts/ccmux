@@ -15,10 +15,11 @@ import (
 // whether that set is BOUNDED. The ladder: the last person who typed there →
 // theirs alone, for as long as nobody else types (remembered after their lens
 // is gone and across restarts: manager.LastDriver); else everyone with the
-// workspace's window open (their working set, and closing the window mutes
-// it). A workspace in no window, a window nobody has open, or unknowable
-// window state is UNBOUNDED — everyone, the pre-multi-user behavior — because
-// a mis-route that silences a needs-input is worse than a spare notification.
+// workspace's window open. Only the terminal page, deleted in task #403, ever
+// opened one, so that rung is empty once its last rows run out. A workspace in
+// no window, a window nobody has open, or unknowable window state is
+// UNBOUNDED — everyone, the pre-multi-user behavior — because a mis-route that
+// silences a needs-input is worse than a spare notification.
 //
 // There used to be a 30-minute recency on the driver rung, after which routing
 // widened to the window holders. Combined with drivers being forgotten the

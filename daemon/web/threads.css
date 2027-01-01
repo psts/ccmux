@@ -1,6 +1,5 @@
-/* The thread page (index.html). Its own sheet: the lens's style.css is a
-   dark terminal chrome with overflow locked on body, and this page is a
-   light reading surface, after the mockup the user approved. */
+/* The page (index.html): a light reading surface, after the mockup the user
+   approved, and its dark theme. */
 :root {
   --bg: #F4F4F1; --side: #EDEDE8; --main: #FAFAF8; --card: #FFFFFF;
   --line: #E4E4DF; --line2: #DEDED8; --line3: #CFCFC8; --soft: #EEEEEA;
@@ -93,7 +92,7 @@ a:hover { color: var(--blue-d); }
 #tree .row.thread.on .row-name { font-weight: 600; }
 /* Dark: bold white names made the menu louder than the conversation, so a
    name is soft white at medium weight, and the open row is white and bold
-   again (the old lens's sidebar was this quiet). */
+   again. */
 :root[data-theme="dark"] #tree .row-name, :root[data-theme="dark"] .side-sub { color: var(--menu); }
 :root[data-theme="dark"] #tree .row-name { font-weight: 500; }
 :root[data-theme="dark"] #tree .row.thread .row-name { font-weight: 400; }
@@ -124,7 +123,7 @@ a:hover { color: var(--blue-d); }
 /* the context ring: drawGauge paints its share as a conic gradient */
 .gauge .ring { width: 16px; height: 16px; border-radius: 50%; flex: none; -webkit-mask: radial-gradient(circle, transparent 4.5px, #000 5px); mask: radial-gradient(circle, transparent 4.5px, #000 5px); }
 /* A sidebar row that needs you pulses orange until answered, one that is
-   done pulses green until looked at: the lens's rule (style.css .ws.att-*). */
+   done pulses green until looked at. */
 .row.att-waiting { background: rgba(180, 83, 9, .10); }
 .row.att-waiting .row-name { color: var(--wait); }
 .row.att-done { background: rgba(21, 128, 61, .10); }
@@ -899,9 +898,8 @@ a:hover { color: var(--blue-d); }
 .sheet-close { border: 0; background: transparent; color: var(--muted); font-size: 15px; width: 32px; height: 32px; border-radius: 6px; }
 .sheet-close:hover { background: var(--soft); color: var(--fg); }
 .caps-tab { display: flex; flex-direction: column; gap: 12px; font-size: 13.5px; }
-/* The Settings window on this page. Its look is settings.css, the same on
-   the lens; these are the two places this page needs room the lens does
-   not: it has two tabs more, so they stand closer, and on a phone the bar
+/* The Settings window on this page. Its look is settings.css; these are
+   the two places this page needs room: the tabs stand closer, and on a phone the bar
    scrolls instead of squeezing its names, and its font is wider, so the agent editor's
    longest one-line tick wraps instead of running past the sheet. */
 .ccmux-settings .settings-tabs { overflow-x: auto; scrollbar-width: none; }
@@ -983,8 +981,7 @@ span.cap-kind { font-size: 11px; font-weight: 600; color: var(--fg2); background
 .side-note { font-size: 12px; color: var(--red); background: var(--red-bg); border: 1px solid var(--red-line); border-radius: 8px; padding: 6px 8px; }
 .side-alone { font-size: 12px; padding: 0 8px; }
 /* A new ccmux build is out (update.js): a bar at the top with Reload, clear
-   of the message box at the bottom.
-   The old lens draws its own in style.css, which this page does not load. */
+   of the message box at the bottom. */
 #update-bar { position: fixed; left: 50%; top: 10px; transform: translateX(-50%); z-index: 60; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; max-width: calc(100vw - 32px); background: var(--card); color: var(--fg); border: 1px solid var(--line3); border-radius: 10px; padding: 8px 12px; font-size: 13px; box-shadow: 0 4px 14px var(--lift); }
 #update-bar .update-reload { height: 28px; padding: 0 12px; border-radius: 7px; border: 0; background: var(--blue); color: var(--on-accent); font-weight: 600; cursor: pointer; }
 #update-bar .update-dismiss { border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }

@@ -28,22 +28,17 @@ test("a hidden page waits until it is shown", () => {
   assert.strictEqual(U.decide("aaa", "bbb", { ...idle, hidden: true }), "none");
 });
 
-// busy() finds unsent chat text and open dialogs by class name. Renamed on
-// the other side, a page would reload over a half-written message.
-test("the chat box and the dialogs still carry the names busy() looks for", () => {
+// busy() finds unsent text and open dialogs by name. Renamed on the other
+// side, a page would reload over a half-written message.
+test("the Settings window carries the name busy() looks for", () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
-  assert.match(src("update.js"), /"\.ac-compose textarea"/);
-  assert.match(src("agentchat.js"), /<form class="ac-compose"><textarea/);
   assert.match(src("update.js"), /"\.modal:not\(\.hidden\)"/);
-  const modals = src("old.html").match(/<div id="[^"]*-modal" class="[^"]*"/g) || [];
-  assert.ok(modals.length >= 4, "old.html has its dialogs");
-  for (const m of modals) assert.match(m, /class="modal[ "]/, m);
+  assert.match(src("settingsmodal.js"), /class="modal[ "]|"modal /);
 });
 
-// The thread page's message box is not saved anywhere: a reload over it
-// loses what was typed. Its bar must be drawn by the page's own stylesheet,
-// which is not style.css.
-test("the thread page's message box counts as busy, and its bar has a look", () => {
+// The message box is not saved anywhere: a reload over it
+// loses what was typed. The bar must be drawn by the page's stylesheet.
+test("the page's message box counts as busy, and its bar has a look", () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
   assert.match(src("update.js"), /"#input"/);
   assert.match(src("index.html"), /<textarea id="input"/);
@@ -54,9 +49,9 @@ test("the thread page's message box counts as busy, and its bar has a look", () 
   assert.match(src("threads.js"), /toggle\("has-drafts"/);
 });
 
-// The thread page's own pop-up windows (skills, repo, hosts) are .overlay,
+// The page's own pop-up windows (skills, repo, hosts) are .overlay,
 // not .modal: one that is open counts as busy too.
-test("the thread page's pop-up windows count as busy", () => {
+test("the page's pop-up windows count as busy", () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
   assert.match(src("update.js"), /"\.overlay:not\(\.hidden\)"/);
   const pops = src("index.html").match(/<div id="[^"]*-overlay" class="[^"]*"/g) || [];

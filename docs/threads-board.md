@@ -11,8 +11,8 @@ nothing on it sends.
 
 - The reads, the merge of history and live rows, the redial and the hub's
   `bus` and read-only credential are `web/threadpeers.js`; the drawing is
-  `threadpeersctl.js`. The old page's panel (`peers.js`) draws the same
-  module, and `smoke_test.js` holds its races.
+  `threadpeersctl.js`. The races are in
+  `threadpeers_test.js`.
 - The routes know a group by its **name**, not its window id.
 - Names are the sidebar's (`threadpeers.js` `names`, `threadmodel.js`
   `placeName`), matched on the bus name. Nobody's here: the bus name as it is.

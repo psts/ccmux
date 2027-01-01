@@ -20,10 +20,8 @@
   <link rel="stylesheet" href="/threadboard.css">
 </head>
 <body>
-  <!-- The thread page: runner sessions (Claude on the Agent SDK) worked with
-       as conversations, no terminal. The page at "/"; threads.js is its
-       controller. The terminal page it replaced is old.html, which nothing
-       links to. -->
+  <!-- The one page of ccmux: runner sessions (Claude on the Agent SDK) worked
+       with as conversations, no terminal. threads.js is its controller. -->
   <div id="page">
     <nav id="side" aria-label="Threads">
       <div class="side-head">
@@ -168,7 +166,7 @@
       <div id="messages" class="pm-view hidden"></div>
       <div id="board" class="wb hidden"></div>
 
-      <form id="composer" class="composer ac-compose hidden">
+      <form id="composer" class="composer hidden">
         <!-- The session's background tasks (threadlive.js), each with Stop:
              the top strip of the box, so it moves with it (sticky on a phone). -->
         <div id="bgtasks-bar" class="bgtasks hidden"></div>
@@ -288,7 +286,7 @@
     <div id="passkey-sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Passkey"></div>
   </div>
 
-  <!-- A repo's Notes (threadnotesctl.js): the old lens's Scratchpad, big. -->
+  <!-- A repo's Notes (threadnotesctl.js), big. -->
   <div id="notes-overlay" class="overlay notes-overlay hidden">
     <div id="notes-sheet" class="sheet notes-sheet" role="dialog" aria-modal="true" aria-label="Notes"></div>
   </div>
@@ -299,8 +297,7 @@
   </div>
 
   <!-- The Settings window (settingsmodal.js) makes its own markup, and each
-       tab is its own file; the lens loads the same block. This page's own
-       tabs join it from threadcapsctl.js (Skills and plugins) and
+       tab is its own file. More tabs join it from threadcapsctl.js (Skills and plugins) and
        threadkeysctl.js (Keys). -->
   <script src="/dom.js"></script>
   <script src="/identity.js"></script>

@@ -145,12 +145,16 @@ fresh); its typed `/clear` is refused with that.
 
 ## The page's address, and notification taps
 
-- **The thread page is the page at `/`** (`daemon/web/index.html`, task
-  #399). The terminal page it replaced is at `/old.html`, which nothing links
-  to, until it is deleted. `/threads.html` redirects to `/` with its query
-  (`web.go`), for saved links, the installed app and old notifications; the
-  manifest keeps the id `/threads.html`, so the installed app stays the same
-  app.
+- **There is one page, at `/`** (`daemon/web/index.html`). The terminal page
+  was deleted in task #403: a tmux session has no page, only `tmux -L ccmux
+  attach -t <name>` in a shell on the host (`tmux -L ccmux ls` lists them).
+  `/threads.html` and `/old.html` redirect to `/` with their query (`web.go`),
+  for saved links, the installed app and old notifications; the manifest keeps
+  the id `/threads.html`, so the installed app stays the same app. An app
+  installed from the terminal page (id `/`) opens `/` too.
+- **Every file in `daemon/web` is one the page loads** (`web_test.go`
+  TestNoFileIsDead). A new file needs its tag in `index.html` and its name in
+  `web.go`'s embed line.
 - **What an address names** (`route.js parseThread`): `?s=<session>`,
   `?ws=<repo>&tab=dashboard`, `?ws=<repo>&new=lead|thread` (a draft), and a
   bare `?ws=<repo>`, which is what an attention alert opens
@@ -164,6 +168,25 @@ fresh); its typed `/clear` is refused with that.
   page drops the message). It selects in place. The stash is cleared only
   after the page has arrived, since a page coming back into view may reload
   onto a new build in the middle; one older than a minute is dropped.
+
+## Who gets a repo's alerts
+
+`api/audience.go alertAudience`, for a session that needs input, a finished
+turn nobody looked at, and a page (`POST /v1/panes/{id}/page`):
+
+1. **The last person who worked there, alone**, until someone else does. A
+   prompt or an answered card on the page counts (`personDrove`, task #403),
+   and so does typing in an attached terminal. Kept in `workspace_drivers`.
+   Only a caller known by their own login counts; a script on this machine
+   changes nothing.
+2. Else everyone who has the repo's window open. Only the deleted terminal
+   page said so (`window_open`, rows run out after 30 days), so in practice
+   nobody has.
+3. Else everyone subscribed.
+
+A key ask and a login card go by step 2 and 3 only (`keyasks.go
+windowLogins`): anyone may answer, so the last person is not enough. With no
+window open anywhere that is everyone subscribed.
 
 ## Removing a repo
 
@@ -195,4 +218,4 @@ fresh); its typed `/clear` is refused with that.
 
 "What it owns…" in the same menu edits the line other sessions are told about
 the repo (`GET`/`PUT /v1/workspaces/{id}/owns`). Its rules are in
-`web/threadowns.js`, for both pages: no save until the line was read.
+`web/threadowns.js`: no save until the line was read.

@@ -1,23 +1,19 @@
-/* The Settings window (settingsmodal.js and the tab files beside it), on
-   both pages: the lens (dark, style.css) and the thread page (light,
-   threads.css). Every rule hangs off .ccmux-settings, the class the frame
-   puts on its windows, so nothing here reaches the page around them, and
-   the page's own .sheet, .hint and .primary do not decide how these look.
+/* The Settings window (settingsmodal.js and the tab files beside it).
+   Every rule hangs off .ccmux-settings, the class the frame puts on its
+   windows, so nothing here reaches the page around them, and the page's own
+   .sheet, .hint and .primary do not decide how these look.
 
-   Colours come from the tokens below, never straight from a page's own:
-   each reads the page's variable where both pages have one (--bg, --fg,
-   --muted, --line) and falls back where only one does (the lens has --bg2
-   and --accent, the thread page --card, --blue, --scrim and --shadow).
+   Colours come from the tokens below, which read the page's (threads.css).
 
    The order of the rules matters: several pairs have the same weight and
    the later one wins (.sheet .hint over .setting-hint, for one). */
 .ccmux-settings {
   --s-bg: var(--bg);
-  --s-panel: var(--bg2, var(--card));
+  --s-panel: var(--card);
   --s-fg: var(--fg);
   --s-muted: var(--muted);
   --s-line: var(--line);
-  --s-accent: var(--accent, var(--blue));
+  --s-accent: var(--blue);
   --s-on-accent: var(--on-accent, #10231a);
   --s-warn: var(--warn, var(--amber, #b8860b));
   --s-scrim: var(--scrim, rgba(0, 0, 0, .5));

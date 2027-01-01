@@ -395,7 +395,7 @@ func TestLocalGate_AKeyLinkBecomesACookieUnderTheLensesOwnName(t *testing.T) {
 	// route's own field: the gate neither answers for the route nor takes a
 	// right key there for a token.
 	fresh := linkKey(t, s)
-	for _, target := range []string{"/v1/health?key=stale", "/v1/health?key=" + fresh, "/app.js?key=stale", "/llm/pane/p1/v1/models?key=an-upstream-api-key"} {
+	for _, target := range []string{"/v1/health?key=stale", "/v1/health?key=" + fresh, "/dom.js?key=stale", "/llm/pane/p1/v1/models?key=an-upstream-api-key"} {
 		rec := gateCall(s, "GET", target, fromHere, lens)
 		if rec.Code == http.StatusSeeOther || strings.Contains(rec.Body.String(), "that link") || len(rec.Result().Cookies()) != 0 {
 			t.Errorf("%s was taken for a key link: %d %s", target, rec.Code, rec.Body.String())
@@ -457,7 +457,7 @@ func TestLocalGate_AKeyLinkWorksOnceAndNotForLong(t *testing.T) {
 
 func TestLocalGate_APageOpenedHereWithoutTheKeySaysHowToGetIt(t *testing.T) {
 	s := gatedServer(t)
-	for _, page := range []string{"/", "/index.html", "/old.html", "/threads.html"} {
+	for _, page := range []string{"/", "/index.html", "/threads.html"} {
 		rec := gateCall(s, "GET", page, fromHere, nil)
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "ccmuxd lens-url") {
 			t.Errorf("%s: %d %s", page, rec.Code, rec.Body.String())
@@ -465,8 +465,8 @@ func TestLocalGate_APageOpenedHereWithoutTheKeySaysHowToGetIt(t *testing.T) {
 	}
 	// The lens's files hold no secret and stay open: a page that has the
 	// key must not find its scripts refused.
-	if rec := gateCall(s, "GET", "/app.js", fromHere, nil); rec.Code != http.StatusOK {
-		t.Errorf("/app.js: %d", rec.Code)
+	if rec := gateCall(s, "GET", "/threads.js", fromHere, nil); rec.Code != http.StatusOK {
+		t.Errorf("/threads.js: %d", rec.Code)
 	}
 }
 

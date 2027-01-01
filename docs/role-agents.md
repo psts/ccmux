@@ -48,13 +48,13 @@ mailbox stay the same. tmux is no longer what keeps an agent alive.
   runner pane carries `agent` and `agentVersion`, so idle exit, keep-alive,
   drift and the cap work as for a pane. Its idle clock is not in `panes`:
   after a restart it comes back from the attention on its session row.
-- **Lenses:** the thread page opens an agent's conversation
+- **The page** opens an agent's conversation
   (`/?s=<session>`). A click on one with no session starts it
   (`POST /v1/windows/{id}/agents/{name}`, `threads.js openAgent`) and opens
   the session it gets, or says above the sidebar why not. Only a click does:
-  an address or a notification never starts an agent. The old lens sends a
-  home with no panes to the thread page. The old chat routes (`/v1/panes/{id}/agent...`) answer 409 for a
-  session's pane, and the attention board has no tile for one.
+  an address or a notification never starts an agent. An agent that still
+  runs in a tmux pane has no conversation on the page. The old chat routes (`/v1/panes/{id}/agent...`) answer 409 for a
+  session's pane; no page calls them.
 - **A scratch daemon's agents are sessions too**, under its own
   `-runner-unit-prefix`, and load the `-peers-shim` it names. Without one
   (or with the live name) it runs no sessions at all (`runnerPrefix`):

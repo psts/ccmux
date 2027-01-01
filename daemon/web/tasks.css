@@ -1,15 +1,10 @@
-/* The task queue (taskview.js), on both pages: the lens (dark, style.css)
-   and the thread page (light, threads.css). Every rule hangs off .tasks, the
-   box the queue draws into, so nothing here reaches the page around it.
-
-   Colours come from the tokens below: each reads the page's own variable
-   where both pages have one (--bg, --fg, --muted, --line, --done) and falls
-   back where only one does (the lens has --bg2, --accent and --needs, the
-   thread page --card, --blue and --amber). */
+/* The task queue (taskview.js). Every rule hangs off .tasks, the box the
+   queue draws into, so nothing here reaches the page around it. Colours come
+   from the page's own variables (threads.css). */
 .tasks {
-  --tq-panel: var(--bg2, var(--card));
-  --tq-accent: var(--accent, var(--blue));
-  --tq-needs: var(--needs, var(--amber));
+  --tq-panel: var(--card);
+  --tq-accent: var(--blue);
+  --tq-needs: var(--amber);
   --tq-done: var(--done);
 }
 .tasks { flex: 1; min-height: 0; overflow: auto; padding: 8px 12px 24px; font-size: 13px; }

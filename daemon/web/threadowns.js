@@ -2,8 +2,8 @@
 // repo, so that work there is handed to its session (GET and PUT
 // /v1/workspaces/{id}/owns). A small model writes it from the repo's
 // CLAUDE.md and README; a typed line takes its place until "Use summary"
-// hands it back. The rules of editing it are here, for the thread page's
-// dialog (threadrepoctl.js) and the old page's (owns.js); neither draws here.
+// hands it back. The rules of editing it are here; the dialog is
+// threadrepoctl.js.
 (() => {
   "use strict";
   const enc = encodeURIComponent;

@@ -1,9 +1,6 @@
-// ccmux push client: registers the service worker (makes the lens installable),
-// is the Settings window's Notifications tab (the opt-in), and handles the
-// deep-link when a notification is tapped. Kept separate from app.js — the
-// terminal works with or without notifications. Both pages load it; where a
-// tap leads is the page's own: threads.js (window.ccmuxTap), or a workspace
-// to attach on the old lens (window.ccmux). Loads after
+// push.js: registers the service worker (makes the page installable), is the
+// Settings window's Notifications tab (the opt-in), and hands a tapped
+// notification to the page (threads.js, window.ccmuxTap). Loads after
 // settingsmodal.js, which gives it its tab, and identity.js.
 "use strict";
 
@@ -28,17 +25,6 @@
   document.getElementById("notif-enable").onclick = enableNotifications;
   document.getElementById("notif-disable").onclick = disableNotifications;
 
-  // app.js resolves who this lens is before anything sends a presence name;
-  // a deep-link attach from here (navToURL) must wait for the same answer or
-  // it opens the socket under a prompted name while the firehose carries the
-  // vouched one. Only the attach waits: the service worker registration and
-  // the settings sheet need no identity, and holding them behind a slow
-  // daemon left the gear button dead for the whole timeout. Older app.js
-  // exports no promise: nothing to wait for.
-  function identityReady() {
-    return (window.ccmux && window.ccmux.identityReady) || Promise.resolve();
-  }
-
   async function boot() {
     if (swSupported) {
       try {
@@ -62,12 +48,10 @@
   }
 
   // takeTap follows a tap and then clears it from the stash, so it is taken
-  // once. The thread page clears it only when it has arrived: a page coming
-  // back into view may reload onto a new build (update.js) in the middle, and
-  // the loaded page then finds the tap still there. Following one tap twice
-  // is harmless there; the old lens clears first.
+  // once. Only when the page has arrived: a page coming back into view may
+  // reload onto a new build (update.js) in the middle, and the loaded page
+  // then finds the tap still there. Following one tap twice is harmless.
   async function takeTap(url, atBoot) {
-    if (!window.ccmuxTap) { await clearPendingNav(); return navToURL(url); }
     try {
       await window.ccmuxTap(url, !!atBoot);
     } finally {
@@ -75,24 +59,12 @@
     }
   }
 
-  // The old lens: attach to the workspace named by a deep-link URL
-  // (/?ws=<id>), or go to what it names when that is on the thread page.
-  async function navToURL(url) {
-    if (!url) return;
-    const to = new URL(url, location.origin);
-    const ws = to.searchParams.get("ws");
-    if (to.pathname !== "/" || !ws) { location.href = to.pathname + to.search; return; }
-    if (!window.ccmux) return;
-    await identityReady();
-    window.ccmux.attach(ws, null);
-  }
-
-  // Notification tap → the SW asks an open window to deep-link (fast path).
+  // Notification tap → the SW asks an open page to deep-link (fast path).
   function onSWMessage(ev) {
     const m = ev.data || {};
     if (m.type === "ccmux-navigate" && m.url) {
-      // This window took the tap, so the stash for a missed message is spent:
-      // left in place, the next window to become visible would take it too.
+      // This page took the tap, so the stash for a missed message is spent:
+      // left in place, the next page to become visible would take it too.
       takeTap(m.url);
     }
   }
@@ -106,9 +78,8 @@
   }
 
   // Read + clear a deep-link the SW stashed for a client that may have dropped
-  // the postMessage: the entry is deleted once consumed. The stash
-  // is a plain URL (/?w=&ws=&t=), so a page from before per-window pages still
-  // reads its ws; route.js's takesNav drops one nobody took in time.
+  // the postMessage: the entry is deleted once consumed. route.js's takesNav
+  // drops one nobody took in time.
   async function consumePendingNav(atBoot) {
     if (!window.caches) return;
     try {
@@ -116,7 +87,7 @@
       const resp = await cache.match(PENDING_NAV);
       if (!resp) return;
       const url = await resp.text();
-      const verdict = window.ccmuxRoute ? window.ccmuxRoute.takesNav(url, Date.now()) : "take";
+      const verdict = window.ccmuxRoute.takesNav(url, Date.now());
       if (verdict === "take") return await takeTap(url, atBoot);
       await cache.delete(PENDING_NAV);
       console.info("ccmux: dropped a notification tap nobody took within a minute:", url);
@@ -128,8 +99,8 @@
   // --- the Notifications tab ---
 
   // Each time Settings opens: who the daemon takes this page for (the line
-  // is drawn here because the tab is made after identity may have answered,
-  // and the thread page asks only now), and where this device stands.
+  // is drawn here because the page asks only now), and where this device
+  // stands.
   function tabOpened() {
     askIdentityOnce().then(renderWhoAmI);
     refreshState();
@@ -174,7 +145,7 @@
   }
 
   // The name a subscription is filed under when the daemon cannot vouch for
-  // the caller: the same one on both pages (identity.js), asked for once if
+  // the caller (identity.js), asked for once if
   // nothing is stored, never a silent "anon".
   async function user() {
     await askIdentityOnce();

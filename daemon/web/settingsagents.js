@@ -2,10 +2,6 @@
 // folders the daemon owns, listed here; New and Edit open the editor
 // (agentmodal.js), which does the PUT. Delete is explicit and confirmed: the
 // folder holds skills a human wrote.
-//
-// A page that keeps its own list of agents (the lens's window menu does)
-// hears "ccmux-agents-changed" on document whenever this tab read or
-// changed the bases, and drops what it had; this file knows nothing of it.
 (() => {
   "use strict";
   const S = window.ccmuxSettings;
@@ -21,7 +17,6 @@
   });
   const box = $("agent-list"), addBtn = $("agent-add");
   const say = (text) => { $("agent-state").textContent = text; };
-  const changed = () => document.dispatchEvent(new Event("ccmux-agents-changed"));
   let cfg = {};
 
   function agentRow(a) {
@@ -53,7 +48,6 @@
       return;
     }
     say(`Deleted ${name}.`);
-    changed();
     load();
   }
 
@@ -84,7 +78,6 @@
     $("agent-sdk").textContent = sdkLine(answer.sdk);
     for (const a of list) box.appendChild(agentRow(a));
     say(list.length ? "" : "No agents yet.");
-    changed();
   }
 
   async function load() {

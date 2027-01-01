@@ -1,7 +1,7 @@
 // node --test threadnotes_test.js
 //
-// A repo's Notes: notes.js, the decisions both pages share (the old lens's
-// Scratchpad and the thread page's pop-up), and threadnotesctl.js, the
+// A repo's Notes: notes.js, the decisions the pop-up and the Dashboard's
+// card share, and threadnotesctl.js, the
 // pop-up itself, on a small fake DOM and a fake daemon.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");

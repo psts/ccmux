@@ -1,6 +1,5 @@
-// identity.js: who the daemon takes this page for. One copy for both pages:
-// the lens (app.js gates its boot on it) and the thread page, whose
-// Notifications tab shows the same line and subscribes under the same name.
+// identity.js: who the daemon takes this page for. The Notifications tab
+// shows it and subscribes under the same name.
 // Top-level declarations, like dom.js, so later scripts read them as globals.
 "use strict";
 
@@ -63,9 +62,8 @@ async function loadIdentity() {
   }
 }
 
-// One ask per page, whoever asks first. The lens asks at boot (app.js); the
-// thread page has no boot that needs the answer, so its Notifications tab
-// asks when Settings first opens. Both get the same promise back.
+// One ask per page: the Notifications tab asks when Settings first opens, and
+// whoever asks after it gets the same promise back.
 let identityAsked = null;
 function askIdentityOnce() {
   if (!identityAsked) identityAsked = loadIdentity();

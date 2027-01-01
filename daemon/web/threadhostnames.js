@@ -2,7 +2,7 @@
 // page, with no page in them (threadhostnamesctl.js draws it). A row is
 // {name, port}: the port is whatever the app binds on its own, and the
 // daemon routes the name to it over the tailnet (PUT
-// /v1/workspaces/{id}/hostnames). Same rules as the lens's sheet (app.js).
+// /v1/workspaces/{id}/hostnames).
 (() => {
   "use strict";
 

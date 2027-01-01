@@ -1,8 +1,9 @@
-// drawerswipe.js: on a phone, a swipe in from the left edge opens the session
-// drawer, as the ☰ button does, and a swipe to the left closes it again.
+// drawerswipe.js: on a phone, a swipe in from the left edge goes back to the
+// list of repos, as the "‹ Repos" button does (threadphone.js says what opens
+// and closes), and a swipe to the left closes it again.
 //
-// A swipe that starts at the edge is the drawer's alone: it is kept from the
-// terminal under it, so opening the drawer never scrolls Claude or a shell.
+// A swipe that starts at the edge is kept from what is under it, so it never
+// scrolls the conversation as well.
 // Safari's own back gesture owns the very edge in a browser tab, and a page
 // cannot take it; in the installed app there is no browser chrome and this is
 // what the edge does.
@@ -21,8 +22,8 @@
     return "";
   }
 
-  // attach listens on doc in the capture phase, ahead of the terminal's own
-  // touch handling. ui: {isMobile, isOpen, open, close}, read at touch time.
+  // attach listens on doc in the capture phase, ahead of the page's own touch
+  // handling. ui: {isMobile, isOpen, open, close}, read at touch time.
   function attach(doc, ui) {
     let start = null;
     const edgeSwipe = () => start && !start.open;
@@ -57,16 +58,4 @@
     return;
   }
   root.ccmuxDrawerSwipe = api;
-  // The lens: the drawer is app.js's, and only exists as such on a phone
-  // (style.css, max-width: 700px). The thread page has no #app: it loads
-  // this file for attach alone (threadphone.js wires its own screens).
-  if (!root.document.getElementById("app")) return;
-  const phone = root.matchMedia("(max-width: 700px)");
-  const app = () => root.document.getElementById("app");
-  attach(root.document, {
-    isMobile: () => phone.matches,
-    isOpen: () => app().classList.contains("drawer-open"),
-    open: () => root.openDrawer(),
-    close: () => root.closeDrawer(),
-  });
 })(typeof window !== "undefined" ? window : this);

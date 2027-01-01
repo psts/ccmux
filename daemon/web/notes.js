@@ -1,14 +1,14 @@
-// notes.js: a repo's shared notes, decided the same way on both pages that
-// show them: the old lens's Scratchpad tab (scratchpad.js) and the thread
-// page's Notes pop-up (threadnotesctl.js). One copy per workspace, kept on
+// notes.js: a repo's shared notes, decided the same way in both places that
+// show them: the Notes pop-up (threadnotesctl.js) and the Notes card of a
+// repo's Dashboard (threaddashctl.js). One copy per workspace, kept on
 // the daemon (/v1/workspaces/{id}/scratchpad), the same for everyone. The
 // last save wins; a save made elsewhere replaces the text on an open page
 // unless that page has unsaved typing of its own.
 //
 // This file holds the decisions: when to save, what a draft kept in this
 // browser does when the notes are read again, what the status line says.
-// Each page brings its own text box, status line and requests (create's io),
-// so neither page's fetch or markup lives here.
+// Each place brings its own text box, status line and requests (create's io),
+// so no fetch or markup lives here.
 (() => {
   "use strict";
   const SAVE_MS = 700;

@@ -32,7 +32,8 @@ systemd runners, and an embedded web app (the lens).
 - **The web lens (`daemon/web/`)** is a plain-JS PWA embedded directly into `ccmuxd`
   (no build step). Open it in any browser or install it as an app on desktop or phone.
 - **Optional `tmux` panes** remain supported for non-SDK terminal harnesses (such as
-  OpenCode or Codex) and hosts without systemd (macOS). Primary Claude/Antigravity
+  OpenCode or Codex) and hosts without systemd (macOS). The web page does not show them;
+  attach from a shell on the host (`tmux -L ccmux attach`). Primary Claude/Antigravity
   sessions, task builders, and Claude role agents do not use `tmux` on Linux.
 
 ## Key features

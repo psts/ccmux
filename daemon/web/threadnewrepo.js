@@ -1,5 +1,5 @@
-// threadnewrepo.js: the sidebar's "+" dialog, which adds a repo. Like the
-// lens's "New workspace" it lists the folders under the daemon's projects
+// threadnewrepo.js: the sidebar's "+" dialog, which adds a repo. It
+// lists the folders under the daemon's projects
 // root (GET /v1/projects), goes into one on a click, makes a new folder
 // there (POST /v1/projects, git init if asked), and "+" on a folder makes
 // it a repo session (POST /v1/workspaces). Its group is picked here: no

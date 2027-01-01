@@ -11,8 +11,7 @@ import (
 // HasChat says whether an agent on this harness gets the chat view: the
 // daemon can talk to a running instance from outside its terminal (a port
 // on the startup line, see ChatPort) and read its history while asleep.
-// opencode serves that itself; claude does through the sidecar. Every lens
-// applies the same rule (app.js updateHarnessBar, PaneContentView.swift).
+// opencode serves that itself; claude does through the sidecar.
 func HasChat(harnessName string) bool {
 	return harnessName == "opencode" || harnessName == harness.Builtin
 }
