@@ -560,7 +560,7 @@ func (s *Server) promptRunnerSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(in.Images) == 0 && in.Clean == "" {
 		id, err := s.runners.Send(sessionID, in.Text, in.Sender)
-		s.answerPrompt(w, sessionID, in.Text, id, err)
+		s.answerPrompt(w, r, sessionID, in.Text, id, err)
 		return
 	}
 	if msg := s.promptImagesProblem(sessionID, in.Images); msg != "" {
@@ -568,7 +568,7 @@ func (s *Server) promptRunnerSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, err := s.runners.SendPrompt(sessionID, runner.Prompt{Text: in.Text, Sender: in.Sender, Images: in.Images, Clean: in.Clean})
-	s.answerPrompt(w, sessionID, in.Text, id, err)
+	s.answerPrompt(w, r, sessionID, in.Text, id, err)
 }
 
 // startOverRunnerSession: POST /v1/sessions/{id}/start-over gives the
@@ -587,13 +587,14 @@ func (s *Server) startOverRunnerSession(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusAccepted, map[string]string{"startedOver": id})
 }
 
-func (s *Server) answerPrompt(w http.ResponseWriter, sessionID, text, id string, err error) {
+func (s *Server) answerPrompt(w http.ResponseWriter, r *http.Request, sessionID, text, id string, err error) {
 	if err != nil {
 		writeRunnerError(w, err)
 		return
 	}
 	s.titleFromFirstPrompt(sessionID, text)
 	s.personTyped(sessionID)
+	s.personDrove(r, sessionID)
 	writeJSON(w, http.StatusAccepted, map[string]string{"id": id})
 }
 

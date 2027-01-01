@@ -1,5 +1,11 @@
 package api
 
+import (
+	"log"
+	"net/http"
+	"time"
+)
+
 // Notification routing: an attention event belongs to the people working in
 // that repo, not to everyone at a screen. Before this, alertsFor asked only
 // "is this reader present anywhere", which was invisible with one person and
@@ -29,4 +35,29 @@ func (s *Server) alertAudience(wsID string) (map[string]bool, bool) {
 		return nil, false
 	}
 	return logins, true
+}
+
+// personDrove records that the caller worked in a session's repo from the
+// page (a prompt, an answered card): they are the repo's driver from now on,
+// as typing in its terminal made them (presenceHub.Input). Only a caller
+// known by their own login counts. One without changes nothing, unlike in a
+// terminal: it can be a script on this machine, and no person took the repo
+// over. That holds with a host owner set too: the owner tier names every
+// local caller, scripts included.
+func (s *Server) personDrove(r *http.Request, sessionID string) {
+	if s.mgr == nil {
+		return
+	}
+	id := s.resolveIdentity(r)
+	if !id.Vouched || id.Source == sourceOwner {
+		return
+	}
+	sess, err := s.runnerRows.RunnerSession(sessionID)
+	if err != nil {
+		log.Printf("audience: %s: not recorded as driven by %s: %v (its alerts go where they went before)", sessionID, id.Login, err)
+		return
+	}
+	if sess != nil && sess.WorkspaceID != "" {
+		s.mgr.RecordDriver(sess.WorkspaceID, id.Login, time.Now().UnixMilli())
+	}
 }

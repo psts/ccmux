@@ -55,6 +55,7 @@ func (s *Server) answerRunnerCard(w http.ResponseWriter, r *http.Request) {
 		if err := s.runnerRows.SetSessionCardState(id, a.ID, store.CardAnswered, time.Now().UnixMilli()); err != nil {
 			log.Printf("sessions: %s: card %s was answered but its row was not closed (the next pass closes it): %v", id, a.ID, err)
 		}
+		s.personDrove(r, id)
 		w.WriteHeader(http.StatusNoContent)
 	}
 }

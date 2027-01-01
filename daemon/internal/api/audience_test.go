@@ -195,3 +195,59 @@ func TestReaderOf_AliasIsIdentified(t *testing.T) {
 		t.Fatalf("aliased reader = %+v, want identified under the aliased login", r)
 	}
 }
+
+// The page has no terminal, so a prompt is what makes someone a repo's
+// driver there: its alerts follow the last person who prompted it. A caller
+// nobody vouches for (a script on this machine) takes no repo over, and a
+// prompt that was refused moves nothing.
+func TestAPromptFromThePageMakesItsPersonTheDriver(t *testing.T) {
+	s, _, _ := builderServer(t)
+	s.focus = newPresenceHub(s.mgr)
+	s.mgr.RecordDriver("ws-app", "patric@x.com", 1)
+	prompt := func(login string, known bool, session string) {
+		s.identity = fakeResolver{login: login, ok: known}
+		callSessions(t, s, "POST", "/v1/sessions/"+session+"/prompt", `{"text":"go on"}`)
+	}
+	want := func(when, login string) {
+		t.Helper()
+		got, bounded := s.alertAudience("ws-app")
+		if !bounded || len(got) != 1 || !got[login] {
+			t.Fatalf("%s: audience = %v bounded=%v, want %s alone", when, got, bounded, login)
+		}
+	}
+	prompt("dasha@x.com", true, "nope")
+	want("a prompt to no session", "patric@x.com")
+	prompt("dasha@x.com", true, "s1")
+	want("dasha prompted", "dasha@x.com")
+	prompt("", false, "s1")
+	want("a nameless caller prompted", "dasha@x.com")
+	if err := s.mgr.SetOwner("patric@x.com"); err != nil {
+		t.Fatal(err)
+	}
+	script := httptest.NewRequest("POST", "/", nil)
+	script.RemoteAddr = "127.0.0.1:5000"
+	if id := s.resolveIdentity(script); id.Login != "patric@x.com" {
+		t.Fatalf("a local caller is %+v, want the owner (or this case proves nothing)", id)
+	}
+	s.personDrove(script, "s1")
+	want("a script on the owner's machine prompted", "dasha@x.com")
+	prompt("patric@x.com", true, "s1")
+	want("patric prompted", "patric@x.com")
+}
+
+// An answered card counts as a prompt does; one answered too late does not.
+func TestAnAnsweredCardMakesItsPersonTheDriver(t *testing.T) {
+	rig := newStreamRig(t)
+	s, _, _ := builderServer(t)
+	rig.srv.mgr, rig.srv.focus, rig.srv.runnerRows = s.mgr, newPresenceHub(s.mgr), s.runnerRows
+	rig.srv.identity = fakeResolver{login: "dasha@x.com", ok: true}
+	rig.proc.gone["late1"] = true
+	callSessions(t, rig.srv, "POST", "/v1/sessions/s1/cards/late1", `{"kind":"permission","reply":"once"}`)
+	if _, ok := s.mgr.LastDriver("ws-app"); ok {
+		t.Fatal("an answer that was not taken made a driver")
+	}
+	callSessions(t, rig.srv, "POST", "/v1/sessions/s1/cards/abcde", `{"kind":"permission","reply":"once"}`)
+	if d, _ := s.mgr.LastDriver("ws-app"); d.Login != "dasha@x.com" {
+		t.Fatalf("driver after an answered card = %+v, want dasha", d)
+	}
+}
