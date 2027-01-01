@@ -138,7 +138,9 @@ func devStateLines(st devState, now time.Time) string {
 	if st.Command != "" {
 		fmt.Fprintf(&b, "Command: %s (%s)\n", st.Command, st.Source)
 	}
-	if st.Walls != "" {
+	if st.Walls == "unknown" {
+		b.WriteString("Whether it runs behind this repo's sandbox could not be read.\n")
+	} else if st.Walls != "" {
 		fmt.Fprintf(&b, "It runs behind this repo's sandbox (%s): it listens inside its own sandbox, and its hostname reaches it. From your own sandbox 127.0.0.1:<port> reaches it only when the port is in the repo's Allowed ports (the person sets that in the repo's Sandbox… dialog).\n", st.Walls)
 	}
 	if st.Stale {

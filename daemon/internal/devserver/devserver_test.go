@@ -873,9 +873,11 @@ func TestHoldersThatCannotBeReadAreNotNobody(t *testing.T) {
 	}
 }
 
-// A walled server whose spec cannot be read (garbled, or written by a
-// daemon with another format) is not taken for an open one: the lists keep
-// the state they have, walls and all, and the state says what is not known.
+// A running server whose spec cannot be read (garbled, or written by a
+// daemon with another format) is not taken for an open one, and not for
+// one that is off: it is listed as it runs, with its walls marked unknown.
+// That holds for a daemon that has just started and has told the lists
+// nothing yet.
 func TestARunningServerWithNoReadableSpecIsNotTakenForOpen(t *testing.T) {
 	r := newRig(t)
 	r.host.mode, r.host.sig = "standard", "sig-1"
@@ -886,21 +888,33 @@ func TestARunningServerWithNoReadableSpecIsNotTakenForOpen(t *testing.T) {
 	if last() == nil || last().State != Running || last().Walls != "standard" {
 		t.Fatalf("the lists have %+v", last())
 	}
-	told := len(r.host.changed[repoA])
 	if err := os.WriteFile(r.svc.paths.Spec(repoA), []byte(`{"version":99}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.svc.pass(false)
-	r.svc.pass(true)
-	if len(r.host.changed[repoA]) != told {
-		t.Errorf("a state read without its spec reached the lists: %+v", last())
+	// A new daemon: nothing told to the lists yet.
+	again := New(Config{
+		Paths: r.svc.paths, Units: r.units, Host: r.host, Store: r.store, Exe: "/bin/ccmuxd",
+		Now: func() time.Time { return time.Unix(3000, 0) }, Boot: func() string { return "boot-1" },
+	})
+	r.host.changed[repoA] = nil
+	again.Restore()
+	got := r.host.changed[repoA]
+	if len(got) != 1 || got[0] == nil || got[0].State != Running || got[0].Walls != WallsUnknown {
+		t.Fatalf("the new daemon told the lists %+v", got)
 	}
-	st, _ := r.svc.Status(repoA)
-	if !strings.Contains(st.Why, "spec could not be read") {
+	st, _ := again.Status(repoA)
+	if !strings.Contains(st.Why, "spec could not be read") || !strings.Contains(st.Why, "format 99") || st.Stale {
 		t.Errorf("status = %+v", st)
 	}
+	again.pass(false)
 	if n := r.units.count(r.units.stops, r.unit); n != 0 {
 		t.Errorf("a server whose spec could not be read was stopped %d times", n)
+	}
+	// A server with a spec that reads is untouched by all this: open stays open.
+	r.host.mode, r.host.sig = "", ""
+	r.do(t, "restart", pat)
+	if st, _ := again.Status(repoA); st.Walls != "" || strings.Contains(st.Why, "spec") {
+		t.Errorf("an open server with a good spec = %+v", st)
 	}
 }
 

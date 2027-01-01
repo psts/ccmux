@@ -527,6 +527,12 @@ func TestAnUnknownStateKeepsAWalledServersRoutes(t *testing.T) {
 	if stamp := string(r.mgr.Workspace("ws-app").DevServer); !strings.Contains(stamp, `"unknown"`) {
 		t.Errorf("the lists were not told the state is unknown: %s", stamp)
 	}
+	// A running server whose walls are unknown (its spec could not be read)
+	// is routed as a walled one: its sandbox is tried first.
+	h.Changed("ws-app", &devserver.Status{State: devserver.Running, Walls: devserver.WallsUnknown})
+	if got := h.relayOwner(port); got != "ws-app" || len(h.devMuxSockets("ws-app")) != 1 {
+		t.Errorf("with its walls unknown: owner %q, sockets %v", got, h.devMuxSockets("ws-app"))
+	}
 	h.Changed("ws-app", &devserver.Status{State: devserver.Failed, Walls: "standard", ExitCode: 1})
 	if got := h.relayOwner(port); got != "" || len(h.devMuxSockets("ws-app")) != 0 {
 		t.Errorf("a server that is off keeps its routes: owner %q, sockets %v", got, h.devMuxSockets("ws-app"))

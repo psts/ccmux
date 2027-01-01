@@ -119,6 +119,12 @@ func TestDevStateWordsAndAges(t *testing.T) {
 	if got := devStateLines(st, now); !strings.Contains(got, "one is running in app-agy (port 3000)") {
 		t.Errorf("external = %q", got)
 	}
+	if got := devStateLines(devState{State: "running", Walls: "unknown"}, now); !strings.Contains(got, "could not be read") || strings.Contains(got, "Allowed ports") {
+		t.Errorf("walls unknown = %q", got)
+	}
+	if got := devStateLines(devState{State: "running", Walls: "standard"}, now); !strings.Contains(got, "sandbox (standard)") || !strings.Contains(got, "Allowed ports") {
+		t.Errorf("walled = %q", got)
+	}
 	if got := devStateLines(devState{State: "unknown"}, now); !strings.Contains(got, `not "stopped"`) {
 		t.Errorf("unknown = %q", got)
 	}

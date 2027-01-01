@@ -79,7 +79,7 @@
         el("span", `dot dev-dot ${v.dot}`), el("span", "dev-title", "Dev server"), el("span", "dev-state", v.label),
         v.command ? Object.assign(el("code", "dev-cmd", v.command), { title: v.command }) : null,
         ...v.places.map((p) => (p.url ? Object.assign(el("a", "dev-place", p.text), { href: p.url, target: "_blank", rel: "noopener" }) : el("span", "dev-place", p.text))),
-        v.walls ? Object.assign(el("span", "dev-walls", "sandboxed"), { title: `Runs behind this repo's sandbox (${v.walls})` }) : null,
+        v.walls ? Object.assign(el("span", "dev-walls", v.walls === "unknown" ? "sandbox unknown" : "sandboxed"), { title: v.walls === "unknown" ? "Whether it runs behind the repo's sandbox could not be read" : `Runs behind this repo's sandbox (${v.walls})` }) : null,
         add(el("div", "dev-acts"),
           ...v.buttons.map((a) => Object.assign(button(D.buttonLabel(a, e.st), "dash-btn", () => act(ws, a)), { disabled: e.busy })),
           v.noCommand ? button("Set a command…", "dash-btn", () => d.openHostnames(ws), "The dev command is set in the repo's Hostnames dialog") : null,

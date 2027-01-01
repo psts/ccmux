@@ -71,21 +71,24 @@ func (s *Service) status(repo Repo, held bool) (st Status) {
 
 // liveStatus fills in a unit that runs, or is on its way up or down.
 func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
-	spec, ok := s.readSpec(repo.ID)
-	if !ok {
-		// A unit that runs has a spec. One that cannot be read (garbled, or
-		// of another format) leaves it unknown whether the server runs
-		// behind walls, which is never "open": the lists keep what they
-		// have, and with it the server's routes.
-		st.unread, st.Why = true, "Its spec could not be read, so whether it runs behind walls is not known."
-	}
+	spec, err := loadSpec(s.paths.Spec(repo.ID))
 	st.Walls = spec.Walls
+	if err != nil {
+		// A unit that runs has a spec. One that cannot be read (garbled, or
+		// of another format after a deploy) leaves it unknown whether the
+		// server runs behind walls, which is never "open": it is listed as
+		// it runs, with its walls marked unknown, so its routes are still
+		// tried through its sandbox first.
+		st.Walls = WallsUnknown
+		st.Why = "Its spec could not be read, so whether it runs behind walls is not known: " + err.Error()
+		s.logOnce(repo, "it runs, and its spec could not be read: "+err.Error())
+	}
 	if !unit.Since.IsZero() {
 		st.Since = unit.Since.UnixMilli()
 	}
-	st.Ports = s.host.Own(repo.ID, spec.Walls != "")
+	st.Ports = s.host.Own(repo.ID, st.Walls != "")
 	st.State = stateOf(unit, st.Ports, s.now())
-	if _, sig, err := s.host.Mode(repo); err == nil && sig != spec.WallsSig {
+	if _, sig, modeErr := s.host.Mode(repo); err == nil && modeErr == nil && sig != spec.WallsSig {
 		st.Stale = true
 	}
 }

@@ -34,6 +34,10 @@ const (
 	External = "external"
 )
 
+// WallsUnknown is the Walls of a running server whose spec could not be
+// read: it may run behind walls, and is treated as if it did.
+const WallsUnknown = "unknown"
+
 // The kinds of caller.
 const (
 	Person  = "person"
