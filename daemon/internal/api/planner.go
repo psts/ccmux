@@ -78,29 +78,88 @@ func (s *Server) ensurePlanner(ws *model.Workspace, key, modelName, sdkName stri
 	return sess, err == nil, err
 }
 
-// plannerSDK resolves the SDK for a newly created planner: an explicit sdk
-// wins; when both sdk and model are empty, the planner follows the repo's own
-// main session when it runs Antigravity and Antigravity is available here.
-func (s *Server) plannerSDK(wsID, sdkName, modelName string) string {
-	if sdkName != "" {
-		return store.NormalizeSDK(sdkName)
+// errInvalidSDK marks an unknown runner SDK name passed to plannerSDK.
+var errInvalidSDK = errors.New("unknown sdk")
+
+func isSDKUnavailableErr(err error) bool {
+	return errors.Is(err, errAgyUnavailable) ||
+		errors.Is(err, errOpenCodeUnavailable) ||
+		errors.Is(err, errCodexUnavailable)
+}
+
+func plannerSDKStatus(err error) int {
+	switch {
+	case errors.Is(err, errInvalidSDK):
+		return http.StatusBadRequest
+	case isSDKUnavailableErr(err):
+		return http.StatusConflict
+	default:
+		return http.StatusInternalServerError
 	}
-	if modelName != "" || s.runnerRows == nil {
-		return ""
+}
+
+// defaultPlannerSDK reads the host-wide defaultSessionSdk and checks that it
+// is available on this host. It never guesses on a DB read error.
+func (s *Server) defaultPlannerSDK() (string, error) {
+	if s.mgr == nil {
+		return store.SDKClaude, nil
+	}
+	def, err := s.mgr.DefaultSessionSDK()
+	if err != nil {
+		return "", fmt.Errorf("reading default session sdk: %w", err)
+	}
+	if !s.sdkAvailable(def) {
+		return "", sdkUnavailableErr(def)
+	}
+	return def, nil
+}
+
+// leadPlannerSDK returns the repo's main session SDK when one exists and is
+// available on this host, "" when there is no lead or its SDK is unavailable.
+func (s *Server) leadPlannerSDK(wsID string) (string, error) {
+	if s.runnerRows == nil {
+		return "", nil
 	}
 	lead, err := s.runnerRows.RunnerLead(wsID)
 	if err != nil {
-		log.Printf("todos: the main session of %s was not read, its planner starts on Claude: %v", wsID, err)
-		return ""
+		return "", fmt.Errorf("reading main session for planner: %w", err)
 	}
-	if lead == nil || lead.SDKName() != store.SDKAntigravity {
-		return ""
+	if lead == nil {
+		return "", nil
 	}
-	if !s.sdkAvailable(store.SDKAntigravity) {
-		log.Printf("todos: the planner of %s starts on Claude, not on Antigravity as its main session: %v", wsID, errAgyUnavailable)
-		return ""
+	want := lead.SDKName()
+	if s.sdkAvailable(want) {
+		return want, nil
 	}
-	return store.SDKAntigravity
+	log.Printf("todos: the main session of %s runs %s which is unavailable on this host, falling back to default session sdk: %v", wsID, want, sdkUnavailableErr(want))
+	return "", nil
+}
+
+// plannerSDK resolves the SDK for a newly created planner: an explicit sdk
+// wins; when only modelName is given, the host's defaultSessionSdk is used;
+// when both are empty, the planner follows the repo's main session on any
+// available SDK and otherwise falls back to defaultSessionSdk.
+func (s *Server) plannerSDK(wsID, sdkName, modelName string) (string, error) {
+	if sdkName != "" {
+		if !store.ValidSDK(sdkName) {
+			return "", fmt.Errorf("%w: %s", errInvalidSDK, sdkName)
+		}
+		if !s.sdkAvailable(sdkName) {
+			return "", sdkUnavailableErr(sdkName)
+		}
+		return store.NormalizeSDK(sdkName), nil
+	}
+	if modelName != "" {
+		if s.mgr == nil {
+			return "", nil
+		}
+		return s.defaultPlannerSDK()
+	}
+	sdk, err := s.leadPlannerSDK(wsID)
+	if err != nil || sdk != "" {
+		return sdk, err
+	}
+	return s.defaultPlannerSDK()
 }
 
 // handToPlanner puts item id in its repo's planning line and sends it to
@@ -126,7 +185,11 @@ func (s *Server) handToPlanner(id int64, ws *model.Workspace, modelName, sdkName
 // planner. A planner that is new gets the whole line: what an earlier
 // planner left behind was never sent to this one.
 func (s *Server) feedPlanner(ws *model.Workspace, item store.Todo, modelName, sdkName, sender string) (store.RunnerSession, int, error) {
-	planner, made, err := s.ensurePlanner(ws, item.Repo, modelName, s.plannerSDK(ws.ID, sdkName, modelName))
+	resolvedSDK, err := s.plannerSDK(ws.ID, sdkName, modelName)
+	if err != nil {
+		return store.RunnerSession{}, plannerSDKStatus(err), err
+	}
+	planner, made, err := s.ensurePlanner(ws, item.Repo, modelName, resolvedSDK)
 	if err != nil {
 		return planner, http.StatusInternalServerError, fmt.Errorf("starting %s's planner: %w", ws.Name, err)
 	}

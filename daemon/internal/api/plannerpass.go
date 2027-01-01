@@ -4,6 +4,7 @@ package api
 // turn is over, and a line whose planner ended gets a new one.
 
 import (
+	"fmt"
 	"log"
 	"path/filepath"
 
@@ -84,8 +85,28 @@ func (s *Server) endIdlePlanner(p store.RunnerSession) {
 	log.Printf("todos: planner %s ended: its line is empty and its turn is over", p.ID)
 }
 
+// replacePlannerRun chooses the model and SDK for a recreated planner:
+// preserve the previous planner's SDK when it is still available; otherwise
+// resolve via plannerSDK (following the repo's main session or defaultSessionSdk).
+func (s *Server) replacePlannerRun(ws *model.Workspace, name string) (string, string, error) {
+	modelName, sdkName, err := s.runnerRows.LastPlannerRun(ws.ID)
+	if err != nil {
+		return "", "", fmt.Errorf("reading last planner: %w", err)
+	}
+	if sdkName != "" {
+		if store.ValidSDK(sdkName) && s.sdkAvailable(sdkName) {
+			return modelName, store.NormalizeSDK(sdkName), nil
+		}
+		log.Printf("todos: %s's last planner ran %s (%s) which is unavailable on this host, falling back via plannerSDK", name, sdkName, modelName)
+		sdk, err := s.plannerSDK(ws.ID, "", "")
+		return "", sdk, err
+	}
+	sdk, err := s.plannerSDK(ws.ID, "", modelName)
+	return modelName, sdk, err
+}
+
 // replacePlanner starts a planner for a line that has none and sends it the
-// whole line, on the model the repo's last planner ran on.
+// whole line, on the model and SDK the repo's last planner ran on.
 func (s *Server) replacePlanner(key string, line []store.Todo) {
 	name := filepath.Base(key)
 	ws := s.plannerHome(key)
@@ -93,13 +114,10 @@ func (s *Server) replacePlanner(key string, line []store.Todo) {
 		s.plannerSays(key, "no session of the repo is open in a ccmux window, so its items wait in planning")
 		return
 	}
-	modelName, sdkName, err := s.runnerRows.LastPlannerRun(ws.ID)
+	modelName, sdkName, err := s.replacePlannerRun(ws, name)
 	if err != nil {
-		log.Printf("todos: %s's last planner's model was not read, the new one starts on the default: %v", name, err)
-	}
-	if store.NormalizeSDK(sdkName) == store.SDKAntigravity && !s.sdkAvailable(store.SDKAntigravity) {
-		log.Printf("todos: %s's new planner starts on Claude, the last one ran Antigravity (%s): %v", name, modelName, errAgyUnavailable)
-		modelName, sdkName = "", ""
+		s.plannerSays(key, "a new planner could not be started: "+err.Error())
+		return
 	}
 	planner, made, err := s.ensurePlanner(ws, key, modelName, sdkName)
 	if err != nil {

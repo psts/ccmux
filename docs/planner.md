@@ -18,6 +18,12 @@ thread, not walled, titled "Planner" (`api/planner.go`,
   minute pass run under one lock (`plannerMu`).
 - **A new planner gets the whole line** in one message; a planner that is
   there gets the one item, with the others listed under it.
+- **SDK selection is vendor-agnostic** (`api.plannerSDK`): when no explicit
+  SDK is given, a new planner follows the repo's main session on any
+  available supported SDK (`claude`, `antigravity`, `opencode`, `codex`) and
+  falls back to the host's `defaultSessionSdk` when no main session exists
+  yet or its SDK is unavailable. A recreated planner in `PlannerPass`
+  preserves the previous planner's SDK while it remains available.
 - **`todo` on the tasks tool's file action is a number or a list** (the
   shim's schema is `anyOf`; the daemon reads both, `api.todoList`), so a
   planner that merges items into one task links them all.
