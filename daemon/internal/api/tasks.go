@@ -108,30 +108,41 @@ type partView struct {
 	WillRun *taskq.Run `json:"willRun,omitempty"`
 }
 
-// builderMode reads the Settings -> Tasks builder mode for a view, nil when
-// it cannot be read: the view then shows only what each part saved.
-func (s *Server) builderMode() *string {
+type builderRunConfig struct {
+	mode   string
+	models map[string]store.BuilderModels
+}
+
+// builderRunConfig reads the Settings -> Tasks builder mode and per-SDK
+// default models for a view, nil when either cannot be read: the view then
+// shows only what each part saved.
+func (s *Server) builderRunConfig() *builderRunConfig {
 	mode, err := s.mgr.TaskBuilderSDK()
 	if err != nil {
 		log.Printf("tasks: builder mode unreadable, views show saved runs only: %v", err)
 		return nil
 	}
-	return &mode
-}
-
-// willRun is what part p starts with under mode if it starts now; nil for
-// a part not waiting to start, or when mode is unknown.
-func willRun(p store.Part, mode *string) *taskq.Run {
-	if p.Status != taskq.Pending || mode == nil {
+	models, err := s.mgr.TaskBuilderModels()
+	if err != nil {
+		log.Printf("tasks: builder models unreadable, views show saved runs only: %v", err)
 		return nil
 	}
-	run := taskq.RunFor(p, *mode)
+	return &builderRunConfig{mode: mode, models: models}
+}
+
+// willRun is what part p starts with under cfg if it starts now; nil for
+// a part not waiting to start, or when settings are unknown.
+func willRun(p store.Part, cfg *builderRunConfig) *taskq.Run {
+	if p.Status != taskq.Pending || cfg == nil {
+		return nil
+	}
+	run := taskq.RunForWithDefaults(p, cfg.mode, cfg.models)
 	return &run
 }
 
 func (s *Server) taskViewsOf(tasks []store.Task, parts []store.Part) []taskView {
 	out := make([]taskView, 0, len(tasks))
-	mode := s.builderMode()
+	cfg := s.builderRunConfig()
 	for _, t := range tasks {
 		queue := taskq.InWindow(tasks, t.WindowID)
 		v := taskView{
@@ -146,7 +157,7 @@ func (s *Server) taskViewsOf(tasks []store.Task, parts []store.Part) []taskView 
 			_, v.CanDown = taskq.Neighbour(queue, t.ID, false)
 		}
 		for _, p := range taskq.PartsOf(parts, t.ID) {
-			v.Parts = append(v.Parts, s.partViewOf(t, p, mode))
+			v.Parts = append(v.Parts, s.partViewOf(t, p, cfg))
 		}
 		out = append(out, v)
 	}
@@ -164,8 +175,8 @@ func (s *Server) mergeBlockOf(t store.Task) *taskq.MergeBlock {
 	return nil
 }
 
-func (s *Server) partViewOf(t store.Task, p store.Part, mode *string) partView {
-	v := partView{Part: p, Repo: filepath.Base(p.RepoPath), BusName: taskq.BusName(p.RepoPath, t.ID), WillRun: willRun(p, mode)}
+func (s *Server) partViewOf(t store.Task, p store.Part, cfg *builderRunConfig) partView {
+	v := partView{Part: p, Repo: filepath.Base(p.RepoPath), BusName: taskq.BusName(p.RepoPath, t.ID), WillRun: willRun(p, cfg)}
 	if p.PaneID != "" {
 		v.WorkspaceID = s.mgr.WorkspaceForPane(p.PaneID)
 		if info, ok := s.mgr.RunnerPane(p.PaneID); ok {

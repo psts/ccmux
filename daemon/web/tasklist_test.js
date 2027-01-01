@@ -87,6 +87,10 @@ test("a part says what it is built with, and one from before says nothing", () =
     "Antigravity · gemini-4-neon · medium effort");
   assert.strictEqual(L.builtWith({ repo: "app", sdk: "antigravity", model: "gemini-4-neon", effort: "high", willRun: { model: "fable", effort: "high" } }),
     "fable · high effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "opencode", effort: "medium" }), "OpenCode · medium effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "opencode", model: "openai/gpt-5", effort: "high" }), "OpenCode · openai/gpt-5 · high effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "codex", effort: "high" }), "Codex · high effort");
+  assert.strictEqual(L.builtWith({ repo: "app", sdk: "codex", model: "o3", effort: "high" }), "Codex · o3 · high effort");
 });
 
 test("done lists the latest finished first", () => {

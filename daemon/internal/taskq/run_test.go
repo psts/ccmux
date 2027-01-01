@@ -140,3 +140,47 @@ func TestRunFor_FollowsFiler(t *testing.T) {
 		t.Fatalf("claude-filed part under Always Antigravity = %+v, want %+v", got, AgyNormalRun)
 	}
 }
+
+func TestRunForWithDefaults_AllSDKsAndOverrides(t *testing.T) {
+	ocFiled := WithRun(store.Part{Plan: "p", FilerSDK: store.SDKOpenCode}, false)
+	if got := RunForWithDefaults(ocFiled, store.BuilderFiler, nil); got != (Run{SDK: store.SDKOpenCode, Effort: "medium"}) {
+		t.Fatalf("opencode-filed normal = %+v, want empty model + medium effort", got)
+	}
+	codexHard := WithRunSDK(store.Part{Plan: "p"}, true, store.SDKCodex)
+	if !IsHard(codexHard) {
+		t.Fatalf("IsHard(codexHard) = false, want true (part=%+v)", codexHard)
+	}
+	if got := RunForWithDefaults(codexHard, store.BuilderFiler, nil); got != (Run{SDK: store.SDKCodex, Effort: "high"}) {
+		t.Fatalf("codex hard without override = %+v, want empty model + high effort", got)
+	}
+	defaults := map[string]BuilderModels{
+		store.SDKClaude:      {Normal: "sonnet", Hard: "opus-max"},
+		store.SDKAntigravity: {Normal: "gemini-4-pro", Hard: "gemini-4-ultra"},
+		store.SDKOpenCode:    {Normal: "openai/gpt-5", Hard: "openai/o3"},
+		store.SDKCodex:       {Normal: "gpt-5-codex", Hard: "o3-codex"},
+	}
+	if got := RunForWithDefaults(WithRun(store.Part{Plan: "p"}, false), store.BuilderFiler, defaults); got != (Run{Model: "sonnet", Effort: "medium"}) {
+		t.Fatalf("claude normal override = %+v", got)
+	}
+	if got := RunForWithDefaults(WithRun(store.Part{Plan: "p"}, true), store.SDKClaude, defaults); got != (Run{Model: "opus-max", Effort: "high"}) {
+		t.Fatalf("claude hard override = %+v", got)
+	}
+	if got := RunForWithDefaults(WithRunSDK(store.Part{Plan: "p"}, true, store.SDKAntigravity), store.SDKClaude, defaults); got != (Run{SDK: store.SDKAntigravity, Model: "gemini-4-ultra", Effort: "high"}) {
+		t.Fatalf("antigravity hard override = %+v", got)
+	}
+	if got := RunForWithDefaults(ocFiled, store.BuilderFiler, defaults); got != (Run{SDK: store.SDKOpenCode, Model: "openai/gpt-5", Effort: "medium"}) {
+		t.Fatalf("opencode normal override = %+v", got)
+	}
+	if got := RunForWithDefaults(codexHard, store.BuilderFiler, defaults); got != (Run{SDK: store.SDKCodex, Model: "o3-codex", Effort: "high"}) {
+		t.Fatalf("codex hard override = %+v", got)
+	}
+	// Always OpenCode / Always Codex override filer.
+	if got := RunForWithDefaults(WithRun(store.Part{Plan: "p", FilerSDK: store.SDKClaude}, true), store.SDKOpenCode, defaults); got != (Run{SDK: store.SDKOpenCode, Model: "openai/o3", Effort: "high"}) {
+		t.Fatalf("always opencode hard = %+v", got)
+	}
+	// EditSDK accepts opencode and codex and preserves hard flag.
+	switched, err := EditSDK(store.Task{ID: 1, Status: Waiting}, codexHard, store.SDKOpenCode)
+	if err != nil || switched.SDK != store.SDKOpenCode || !IsHard(switched) {
+		t.Fatalf("EditSDK codex->opencode = %+v %v", switched, err)
+	}
+}

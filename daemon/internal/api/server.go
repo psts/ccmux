@@ -816,27 +816,15 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		// alone answer the question you'd read this for: is my lens aliased or not.
 		"identityAliasNames": aliasNames(s.mgr.IdentityAliases()),
 	}
-	// The most queued tasks built at once across every window, 0 for none.
-	// Strict like the harness list below: a picker that read 0 from a failed
-	// read and saved would quietly lift the cap.
-	taskCap, err := s.mgr.TaskSlotsTotal()
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
+	if !s.addTaskSettings(w, resp) {
 		return
 	}
-	resp["taskSlotsTotal"] = taskCap
 	shareSecret, err := s.mgr.PublicShareSecret()
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 	resp["publicShareClientSecretSet"] = shareSecret != ""
-	taskSDK, err := s.mgr.TaskBuilderSDK()
-	if err != nil {
-		writeError(w, http.StatusServiceUnavailable, err.Error())
-		return
-	}
-	resp["taskBuilderSdk"] = taskSDK
 	defaultSDK, err := s.mgr.DefaultSessionSDK()
 	if err != nil {
 		writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -847,6 +835,28 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) addTaskSettings(w http.ResponseWriter, resp map[string]any) bool {
+	taskCap, err := s.mgr.TaskSlotsTotal()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["taskSlotsTotal"] = taskCap
+	taskSDK, err := s.mgr.TaskBuilderSDK()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["taskBuilderSdk"] = taskSDK
+	taskModels, err := s.mgr.TaskBuilderModels()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["taskBuilderModels"] = taskModels
+	return true
 }
 
 func (s *Server) addHarnessSettings(w http.ResponseWriter, r *http.Request, resp map[string]any) bool {
@@ -919,9 +929,11 @@ type settingsRequest struct {
 	HarnessRules *[]harness.Rule `json:"harnessRules"`
 	// The most queued tasks built at once across every window; 0 for none.
 	TaskSlotsTotal *int `json:"taskSlotsTotal"`
-	// The task builder mode: "filer" (Same as the filer), "claude" (Always
-	// Claude) or "antigravity" (Always Antigravity).
+	// The task builder mode: "filer" (Same as the filer), "claude",
+	// "antigravity", "opencode" or "codex".
 	TaskBuilderSDK *string `json:"taskBuilderSdk"`
+	// Per-SDK default Normal and Hard builder models for Settings -> Tasks.
+	TaskBuilderModels *map[string]store.BuilderModels `json:"taskBuilderModels"`
 	// The default SDK for new repo main ("lead") sessions: "claude",
 	// "antigravity", "opencode" or "codex".
 	DefaultSessionSDK *string `json:"defaultSessionSdk"`
@@ -943,11 +955,7 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, msg)
 		return
 	}
-	if err := taskCapOf(req, manager.ValidateTaskSlotsTotal); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !s.validateTaskBuilderSDK(w, req) || !s.validateDefaultSessionSDK(w, req) {
+	if !s.validateExtraSettings(w, req) {
 		return
 	}
 	if err := s.applySettings(req); err != nil {
@@ -961,11 +969,26 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	s.getSettings(w, r)
 }
 
+func (s *Server) validateExtraSettings(w http.ResponseWriter, req settingsRequest) bool {
+	if err := taskCapOf(req, manager.ValidateTaskSlotsTotal); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	if err := taskModelsOf(req, manager.ValidateTaskBuilderModels); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return s.validateTaskBuilderSDK(w, req) && s.validateDefaultSessionSDK(w, req)
+}
+
 func (s *Server) applyExtraSettings(req settingsRequest) error {
 	if err := taskCapOf(req, s.mgr.SetTaskSlotsTotal); err != nil {
 		return err
 	}
 	if err := taskSDKOf(req, s.mgr.SetTaskBuilderSDK); err != nil {
+		return err
+	}
+	if err := taskModelsOf(req, s.mgr.SetTaskBuilderModels); err != nil {
 		return err
 	}
 	return defaultSessionSDKOf(req, s.mgr.SetDefaultSessionSDK)
@@ -987,6 +1010,13 @@ func taskSDKOf(req settingsRequest, do func(string) error) error {
 		return nil
 	}
 	return do(*req.TaskBuilderSDK)
+}
+
+func taskModelsOf(req settingsRequest, do func(map[string]store.BuilderModels) error) error {
+	if req.TaskBuilderModels == nil {
+		return nil
+	}
+	return do(*req.TaskBuilderModels)
 }
 
 func defaultSessionSDKOf(req settingsRequest, do func(string) error) error {

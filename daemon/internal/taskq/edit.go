@@ -94,12 +94,12 @@ func EditRun(t store.Task, p store.Part, hard bool) (store.Part, error) {
 	return WithRun(p, hard), nil
 }
 
-// EditSDK sets a part's builder SDK ("" for the queue's default, "claude", or
-// "antigravity") before its task starts or while the part is failed (before
+// EditSDK sets a part's builder SDK ("" for the queue's default, or any valid
+// runner SDK) before its task starts or while the part is failed (before
 // retry). A worker already running keeps the SDK it was started with.
 func EditSDK(t store.Task, p store.Part, sdk string) (store.Part, error) {
 	sdk = strings.TrimSpace(sdk)
-	if sdk != "" && sdk != store.SDKClaude && sdk != store.SDKAntigravity {
+	if sdk != "" && !store.ValidSDK(sdk) {
 		return p, fmt.Errorf("unsupported builder sdk: %s", sdk)
 	}
 	canRetry := p.Status == Failed && (t.Status == Running || t.Status == NeedsYou)

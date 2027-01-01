@@ -99,7 +99,7 @@ func (s *Server) toolShowsFor(who taskFiler, req paneTaskReq) (toolShows, int, e
 // Settings -> Tasks builder mode (willRun), so a session sees an
 // Antigravity-filed part as built on Antigravity; nil mode shows what the
 // part saved.
-func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows, mode *string) toolAnswer {
+func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows, cfg *builderRunConfig) toolAnswer {
 	listed, older := toolListed(mine, shows.only)
 	out := toolAnswer{Tasks: make([]toolTask, 0, len(listed)), Older: older}
 	for _, t := range listed {
@@ -109,7 +109,7 @@ func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows, mode *
 			v.ForYou = taskq.ForYouOf(t.ID, parts)
 		}
 		for _, p := range taskq.PartsOf(parts, t.ID) {
-			v.Parts = append(v.Parts, toolPartOf(t, p, shows, mode))
+			v.Parts = append(v.Parts, toolPartOf(t, p, shows, cfg))
 		}
 		out.Tasks = append(out.Tasks, v)
 	}
@@ -117,9 +117,9 @@ func toolAnswerOf(mine []store.Task, parts []store.Part, shows toolShows, mode *
 }
 
 // toolPartOf is part p of task t as the tool lists it.
-func toolPartOf(t store.Task, p store.Part, shows toolShows, mode *string) toolPart {
+func toolPartOf(t store.Task, p store.Part, shows toolShows, cfg *builderRunConfig) toolPart {
 	run := taskq.Run{SDK: p.SDK, Model: p.Model, Effort: p.Effort}
-	if next := willRun(p, mode); next != nil {
+	if next := willRun(p, cfg); next != nil {
 		run = *next
 	}
 	return toolPart{Repo: filepath.Base(p.RepoPath), Status: p.Status,

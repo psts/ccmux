@@ -54,12 +54,12 @@ func TestRunnerSessionSDK(t *testing.T) {
 		t.Fatalf("missing SetRunnerSessionSDK: got %v, want ErrNoSession", err)
 	}
 
-	// OpenCode is a valid runner SDK, while task builder modes stay Claude/Antigravity.
+	// OpenCode is a valid runner SDK and task builder mode.
 	if !ValidSDK(SDKOpenCode) {
 		t.Fatal("ValidSDK(SDKOpenCode) = false, want true")
 	}
-	if ValidBuilderMode(SDKOpenCode) {
-		t.Fatal("ValidBuilderMode(SDKOpenCode) = true, want false")
+	if !ValidBuilderMode(SDKOpenCode) {
+		t.Fatal("ValidBuilderMode(SDKOpenCode) = false, want true")
 	}
 	if err := st.SetRunnerSessionSDK("s1", SDKOpenCode, "opencode/deepseek-v4.1-flash-free", 5); err != nil {
 		t.Fatal(err)
@@ -69,12 +69,12 @@ func TestRunnerSessionSDK(t *testing.T) {
 		t.Fatalf("after OpenCode SetRunnerSessionSDK: sdk=%q model=%q", got.SDK, got.Model)
 	}
 
-	// Codex is a valid runner SDK, while task builder modes stay Claude/Antigravity.
+	// Codex is a valid runner SDK and task builder mode.
 	if !ValidSDK(SDKCodex) {
 		t.Fatal("ValidSDK(SDKCodex) = false, want true")
 	}
-	if ValidBuilderMode(SDKCodex) {
-		t.Fatal("ValidBuilderMode(SDKCodex) = true, want false")
+	if !ValidBuilderMode(SDKCodex) {
+		t.Fatal("ValidBuilderMode(SDKCodex) = false, want true")
 	}
 	if err := st.SetRunnerSessionSDK("s1", SDKCodex, "gpt-6-astra", 6); err != nil {
 		t.Fatal(err)

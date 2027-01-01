@@ -125,9 +125,17 @@ func (s *SQLite) SwitchConversationSDK(id string, left LeftConversation, convers
 }
 
 // BuilderFiler is the Settings -> Tasks mode where a part with no SDK of its
-// own builds on the SDK of the session that filed it. The other two modes
-// are SDKClaude and SDKAntigravity ("Always Claude", "Always Antigravity").
+// own builds on the SDK of the session that filed it. The other modes are
+// SDKClaude, SDKAntigravity, SDKOpenCode and SDKCodex ("Always ...").
 const BuilderFiler = "filer"
+
+// BuilderModels holds per-SDK default Normal and Hard model overrides from
+// Settings -> Tasks. Empty values fall back to the SDK's built-in default
+// (or the harness's own configured default for OpenCode / Codex).
+type BuilderModels struct {
+	Normal string `json:"normal,omitempty"`
+	Hard   string `json:"hard,omitempty"`
+}
 
 // NormalizeBuilderMode turns "" into BuilderFiler and returns every other
 // value as-is.
@@ -139,10 +147,10 @@ func NormalizeBuilderMode(mode string) string {
 }
 
 // ValidBuilderMode reports whether mode is a known Settings -> Tasks builder
-// mode: filer, claude or antigravity ("" counts as filer).
+// mode: filer, claude, antigravity, opencode or codex ("" counts as filer).
 func ValidBuilderMode(mode string) bool {
 	switch NormalizeBuilderMode(mode) {
-	case BuilderFiler, SDKClaude, SDKAntigravity:
+	case BuilderFiler, SDKClaude, SDKAntigravity, SDKOpenCode, SDKCodex:
 		return true
 	default:
 		return false

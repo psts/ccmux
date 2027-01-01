@@ -66,6 +66,8 @@ test("an opened task's part says what it is built with, and nothing where nothin
   assert.ok(box.innerHTML.includes(">fable · high effort</span>"), box.innerHTML.slice(0, 1200));
   assert.ok(box.innerHTML.includes('data-part="6"') && box.innerHTML.split("this part starts with").length === 2);
   assert.ok(box.innerHTML.includes('data-act="partsdk"'), "an editable part offers the Builder SDK picker");
+  assert.ok(box.innerHTML.includes('value="opencode"') && box.innerHTML.includes('value="codex"'),
+    "the Builder SDK picker offers OpenCode and Codex");
 });
 
 test("a part's SDK is picked on it, and a refusal puts the old one back", async () => {

@@ -67,11 +67,15 @@
   // (willRun: its own pick, the Settings -> Tasks mode, its filer);
   // otherwise the SDK, model and effort saved on the part. "" for a part
   // from before parts had them.
+  const SDK_LABELS = { antigravity: "Antigravity", opencode: "OpenCode", codex: "Codex" };
   function builtWith(part) {
     const run = part.willRun || part;
-    if (!run.model) return run.sdk === "antigravity" ? "Antigravity" : "";
-    const base = run.effort ? `${run.model} · ${run.effort} effort` : run.model;
-    return run.sdk === "antigravity" ? `Antigravity · ${base}` : base;
+    const sdkLabel = SDK_LABELS[run.sdk] || "";
+    const parts = [];
+    if (sdkLabel) parts.push(sdkLabel);
+    if (run.model) parts.push(run.model);
+    if (run.effort && (run.model || sdkLabel)) parts.push(`${run.effort} effort`);
+    return parts.join(" · ");
   }
 
   // summary is the sidebar row's line: what runs, merges, waits and

@@ -156,7 +156,7 @@ func (s *Server) paneTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	answer := toolAnswerOf(repoTasks(tasks, parts, who.repo), parts, shows, s.builderMode())
+	answer := toolAnswerOf(repoTasks(tasks, parts, who.repo), parts, shows, s.builderRunConfig())
 	writeJSON(w, http.StatusOK, map[string]any{"message": message, "tasks": answer.Tasks, "older": answer.Older})
 }
 
@@ -181,10 +181,10 @@ func (s *Server) taskFilerOfPane(paneID string) (taskFiler, int, string) {
 	return taskFiler{repo: ws.RepoPath, session: ws.Name, pane: paneID, window: window, sdk: sdk}, 0, ""
 }
 
-// filingSDK returns store.SDKAntigravity when paneID belongs to an Antigravity
-// runner session, and store.SDKClaude for every other filer (a Claude runner
-// session, a planner, a terminal Claude, a pane with no session row). A
-// database error is returned rather than silently defaulting to Claude.
+// filingSDK returns the filing session's runner SDK (claude, antigravity,
+// opencode or codex) when paneID belongs to a runner session, and
+// store.SDKClaude for every other filer (a terminal Claude or a pane with no
+// session row). A database error is returned rather than silently defaulting.
 func (s *Server) filingSDK(paneID string) (string, error) {
 	info, ok := s.mgr.RunnerPane(paneID)
 	if !ok || s.runnerRows == nil {
@@ -194,10 +194,10 @@ func (s *Server) filingSDK(paneID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if sess == nil || sess.SDKName() != store.SDKAntigravity {
+	if sess == nil {
 		return store.SDKClaude, nil
 	}
-	return store.SDKAntigravity, nil
+	return sess.SDKName(), nil
 }
 
 // filerPaneOf is the pane id stamped on a newly filed task so merged and
@@ -224,11 +224,8 @@ func (s *Server) checkPartSDK(sdk string) (string, int, error) {
 	if !store.ValidSDK(sdk) {
 		return "", http.StatusBadRequest, fmt.Errorf("unknown sdk: %s", sdk)
 	}
-	if sdk != store.SDKClaude && sdk != store.SDKAntigravity {
-		return "", http.StatusBadRequest, fmt.Errorf("%s is not supported for task builders yet; use claude or antigravity", sdk)
-	}
 	if !s.sdkAvailable(sdk) {
-		return "", http.StatusConflict, errAgyUnavailable
+		return "", http.StatusConflict, sdkUnavailableErr(sdk)
 	}
 	return sdk, 0, nil
 }

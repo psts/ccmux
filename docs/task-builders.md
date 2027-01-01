@@ -42,12 +42,19 @@ watchdog, reports, the merge and tidy-up jobs, send-back.
 - **The brief is the file beside the worktree** (`taskq.BriefFile`) and is
   the session's standing prompt at every start; a missing one fails the
   start. The tidy-up removes it after the session has ended.
-- **A builder runs with** its part's model and effort, `--permission-mode
-  auto`, the login shell's PATH, no loadout (it loads the person's whole
-  Claude setup, as it did in a pane, so the repo's gates and commit review
-  come along), and `--keep-out-files <repo>`: its file tools cannot write in
-  the repo's own folder, its shell is not judged (its brief tells it to `cp`
-  env files out of that folder).
+- **A builder runs with** its part's SDK (`claude`, `antigravity`, `opencode`,
+  or `codex`), model and effort, `--permission-mode auto`, the login shell's
+  PATH, no loadout (it loads the person's whole Claude setup, as it did in a
+  pane, so the repo's gates and commit review come along), and
+  `--keep-out-files <repo>`: its file tools cannot write in the repo's own
+  folder, its shell is not judged (its brief tells it to `cp` env files out
+  of that folder). A part with no explicit SDK follows the Settings -> Tasks
+  builder mode (`filer` follows the filing session's SDK; `claude`,
+  `antigravity`, `opencode`, or `codex` forces that SDK). Settings -> Tasks
+  also stores per-SDK default Normal and Hard builder models
+  (`task_builder_models` / `taskBuilderModels`), falling back to built-in
+  defaults for Claude (`opus` / `fable`) and Antigravity (`gemini-4-neon`),
+  and to an empty model (harness default) for OpenCode and Codex.
 - **A builder's commit reviews outlive its worktree** (task #204; the change
   is in the qa plugin, not in this repo). The plugin's commit-time hook keeps
   its marks and reports in the repo's shared `.git/qa/`, under the sha and

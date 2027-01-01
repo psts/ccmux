@@ -253,7 +253,13 @@
     function partSdkHtml(t, p) {
       if (!t.editable && !p.retryable) return "";
       const cur = p.sdk || "";
-      const opts = [["", "SDK: Default"], ["claude", "SDK: Claude"], ["antigravity", "SDK: Antigravity"]];
+      const opts = [
+        ["", "SDK: Default"],
+        ["claude", "SDK: Claude"],
+        ["antigravity", "SDK: Antigravity"],
+        ["opencode", "SDK: OpenCode"],
+        ["codex", "SDK: Codex"],
+      ];
       return `<select class="tq-sdk-pick" data-act="partsdk" aria-label="Builder SDK" title="Builder SDK for this part">` +
         opts.map(([v, label]) => `<option value="${v}"${v === cur ? " selected" : ""}>${label}</option>`).join("") + `</select>`;
     }

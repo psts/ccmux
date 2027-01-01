@@ -623,6 +623,33 @@ func TestRunner_BuilderSDKRoutesWaitingParts(t *testing.T) {
 	}
 }
 
+func TestRunner_BuilderModelsAppliedAndFailClosed(t *testing.T) {
+	g := newRig(t)
+	g.feature(1, 0, "app", "backend")
+	g.st.parts[0] = WithRun(g.st.parts[0], false)
+	g.st.parts[1] = WithRun(g.st.parts[1], true)
+	g.r.BuilderSDK = func() (string, error) { return store.SDKOpenCode, nil }
+	g.r.BuilderModels = func() (map[string]BuilderModels, error) { return nil, errors.New("db locked") }
+	g.r.Tick()
+	if len(g.host.started) != 0 {
+		t.Fatalf("unreadable BuilderModels still started %d builders", len(g.host.started))
+	}
+	g.r.BuilderModels = func() (map[string]BuilderModels, error) {
+		return map[string]BuilderModels{
+			store.SDKOpenCode: {Normal: "openai/gpt-5", Hard: "openai/o3"},
+		}, nil
+	}
+	g.r.Tick()
+	if len(g.host.started) != 2 {
+		t.Fatalf("started %d builders, want 2", len(g.host.started))
+	}
+	wantNormal := Run{SDK: store.SDKOpenCode, Model: "openai/gpt-5", Effort: "medium"}
+	wantHard := Run{SDK: store.SDKOpenCode, Model: "openai/o3", Effort: "high"}
+	if g.host.started[0].Run != wantNormal || g.host.started[1].Run != wantHard {
+		t.Fatalf("started runs = %+v %+v, want %+v / %+v", g.host.started[0].Run, g.host.started[1].Run, wantNormal, wantHard)
+	}
+}
+
 // A feature is ready to merge only when every part reported done; until
 // then it runs, and a part needing a person shows on the feature.
 func TestRunner_RollsUpParts(t *testing.T) {

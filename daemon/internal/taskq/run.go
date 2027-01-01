@@ -15,6 +15,10 @@ type Run struct {
 	Effort string `json:"effort,omitempty"`
 }
 
+// BuilderModels holds per-SDK default Normal and Hard model overrides from
+// Settings -> Tasks.
+type BuilderModels = store.BuilderModels
+
 // NormalRun builds a Claude part unless its planner called it hard.
 // HardRun is for the few that stay hard with the plan in hand.
 // AgyNormalRun and AgyHardRun are the matching defaults for Antigravity.
@@ -27,7 +31,7 @@ var (
 
 // IsHard reports whether p was filed or edited as a hard part.
 func IsHard(p store.Part) bool {
-	return p.Model != "" && p.Effort != "" && (p.Model == HardRun.Model || p.Effort == HardRun.Effort)
+	return p.Effort != "" && (p.Model == HardRun.Model || p.Effort == HardRun.Effort)
 }
 
 // WithRun returns p set to start as a hard part or a normal one, keeping p.SDK.
@@ -49,47 +53,90 @@ func WithRunSDK(p store.Part, hard bool, sdk string) store.Part {
 func RunOf(p store.Part) Run { return RunFor(p, "") }
 
 // ResolveSDK is the SDK a part builds on: its own pick (explicit) wins, then
-// an "Always" mode from Settings -> Tasks (claude or antigravity), then the
-// SDK of the session that filed it (filer), then Claude. Mode "" or
-// store.BuilderFiler follows the filer.
+// an "Always" mode from Settings -> Tasks (claude, antigravity, opencode or
+// codex), then the SDK of the session that filed it (filer), then Claude.
+// Mode "" or store.BuilderFiler follows the filer.
 func ResolveSDK(explicit, mode, filer string) string {
 	if sdk := strings.TrimSpace(explicit); sdk != "" {
 		return sdk
 	}
-	if m := strings.TrimSpace(mode); m == store.SDKClaude || m == store.SDKAntigravity {
+	if m := strings.TrimSpace(mode); m != "" && m != store.BuilderFiler && store.ValidSDK(m) {
 		return m
 	}
 	return store.NormalizeSDK(strings.TrimSpace(filer))
 }
 
 // RunFor resolves the SDK, model and effort part p starts with under mode,
-// the Settings -> Tasks builder mode (ResolveSDK has the order). A part's
-// saved model and effort apply only on its own SDK: one that resolves to
-// another SDK maps normal/hard to that SDK's models.
+// the Settings -> Tasks builder mode (ResolveSDK has the order), using
+// built-in model defaults.
 func RunFor(p store.Part, mode string) Run {
-	if ResolveSDK(p.SDK, mode, p.FilerSDK) == store.SDKAntigravity {
-		if p.SDK == store.SDKAntigravity && p.Model != "" && p.Effort != "" {
-			return Run{SDK: store.SDKAntigravity, Model: p.Model, Effort: p.Effort}
-		}
-		return defaultRun(store.SDKAntigravity, IsHard(p))
+	return RunForWithDefaults(p, mode, nil)
+}
+
+// RunForWithDefaults resolves the SDK, model and effort part p starts with
+// under mode and per-SDK default model overrides from Settings -> Tasks.
+// A configured override for the resolved SDK takes precedence; otherwise a
+// part's saved model and effort apply only on its own SDK, falling back to
+// built-in defaults (empty model for OpenCode and Codex so the harness uses
+// its own configured default).
+func RunForWithDefaults(p store.Part, mode string, defaults map[string]BuilderModels) Run {
+	sdk := ResolveSDK(p.SDK, mode, p.FilerSDK)
+	hard := IsHard(p)
+	rSDK := runSDK(sdk, p.SDK)
+	if m := defaultModelOverride(defaults, sdk, hard); m != "" {
+		return Run{SDK: rSDK, Model: m, Effort: effortFor(hard)}
 	}
-	if p.Model != "" && p.Effort != "" && p.SDK != store.SDKAntigravity {
-		return Run{SDK: p.SDK, Model: p.Model, Effort: p.Effort}
+	if p.SDK == sdk && p.Model != "" && p.Effort != "" {
+		return Run{SDK: sdk, Model: p.Model, Effort: p.Effort}
 	}
-	run := defaultRun(store.SDKClaude, IsHard(p))
-	run.SDK = p.SDK
-	return run
+	if sdk == store.SDKClaude && p.SDK == "" && p.Model != "" && p.Effort != "" {
+		return Run{SDK: "", Model: p.Model, Effort: p.Effort}
+	}
+	return defaultRun(rSDK, hard)
+}
+
+func runSDK(resolved, partSDK string) string {
+	if resolved == store.SDKClaude && strings.TrimSpace(partSDK) == "" {
+		return ""
+	}
+	return resolved
+}
+
+func effortFor(hard bool) string {
+	if hard {
+		return HardRun.Effort
+	}
+	return NormalRun.Effort
+}
+
+func defaultModelOverride(defaults map[string]BuilderModels, sdk string, hard bool) string {
+	if len(defaults) == 0 {
+		return ""
+	}
+	dm, ok := defaults[sdk]
+	if !ok {
+		return ""
+	}
+	if hard {
+		return strings.TrimSpace(dm.Hard)
+	}
+	return strings.TrimSpace(dm.Normal)
 }
 
 func defaultRun(sdk string, hard bool) Run {
-	if sdk == store.SDKAntigravity {
+	effort := effortFor(hard)
+	switch store.NormalizeSDK(sdk) {
+	case store.SDKAntigravity:
 		if hard {
 			return AgyHardRun
 		}
 		return AgyNormalRun
+	case store.SDKOpenCode, store.SDKCodex:
+		return Run{SDK: store.NormalizeSDK(sdk), Effort: effort}
+	default:
+		if hard {
+			return Run{SDK: sdk, Model: HardRun.Model, Effort: effort}
+		}
+		return Run{SDK: sdk, Model: NormalRun.Model, Effort: effort}
 	}
-	if hard {
-		return HardRun
-	}
-	return NormalRun
 }

@@ -40,16 +40,43 @@ test("a cap the daemon did not send gets no picker", () => {
   assert.deepStrictEqual(T.capChoices(null), []);
 });
 
-test("the builder mode picker offers the three modes and hides an unavailable Always", () => {
+test("the builder mode picker offers all five modes and hides an unavailable Always", () => {
   assert.deepStrictEqual(T.sdkChoices("filer", null).map((c) => [c.value, c.label, c.selected]), [
-    ["filer", "Same as the filer", true], ["claude", "Always Claude", false], ["antigravity", "Always Antigravity", false],
+    ["filer", "Same as the filer", true],
+    ["claude", "Always Claude", false],
+    ["antigravity", "Always Antigravity", false],
+    ["opencode", "Always OpenCode", false],
+    ["codex", "Always Codex", false],
   ]);
-  assert.deepStrictEqual(T.sdkChoices("antigravity", [{ id: "claude", available: true }, { id: "antigravity", available: true }]).map((c) => [c.value, c.selected]), [
-    ["filer", false], ["claude", false], ["antigravity", true],
+  assert.deepStrictEqual(T.sdkChoices("opencode", [
+    { id: "claude", available: true },
+    { id: "antigravity", available: true },
+    { id: "opencode", available: true },
+    { id: "codex", available: false },
+  ]).map((c) => [c.value, c.selected]), [
+    ["filer", false], ["claude", false], ["antigravity", false], ["opencode", true],
   ]);
   assert.deepStrictEqual(T.sdkChoices("claude", [{ id: "claude", available: true }, { id: "antigravity", available: false }]).map((c) => c.value), ["filer", "claude"]);
-  assert.deepStrictEqual(T.sdkChoices("antigravity", [{ id: "claude", available: true }, { id: "antigravity", available: false }]).map((c) => c.value), ["filer", "claude", "antigravity"]);
+  assert.deepStrictEqual(T.sdkChoices("codex", [{ id: "claude", available: true }, { id: "codex", available: false }]).map((c) => c.value), ["filer", "claude", "codex"]);
   assert.deepStrictEqual(T.sdkChoices(undefined, null), []);
+});
+
+test("modelRows is fail-closed when saved is missing and filters to available or saved SDKs", () => {
+  assert.deepStrictEqual(T.modelRows(undefined, null), []);
+  assert.deepStrictEqual(T.modelRows(null, []), []);
+  const sdks = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "antigravity", name: "Antigravity", available: false },
+    { id: "opencode", name: "OpenCode", available: true, models: [{ value: "openai/gpt-5", name: "GPT-5" }] },
+    { id: "codex", name: "Codex", available: false },
+  ];
+  const rows = T.modelRows({ codex: { hard: "o3" } }, sdks);
+  assert.deepStrictEqual(rows.map((r) => r.id), ["claude", "opencode", "codex"]);
+  assert.strictEqual(rows[0].normalPlaceholder, "opus");
+  assert.strictEqual(rows[0].hardPlaceholder, "fable");
+  assert.strictEqual(rows[1].normalPlaceholder, "harness default");
+  assert.deepStrictEqual(rows[1].suggestions, [{ value: "openai/gpt-5", name: "GPT-5" }]);
+  assert.strictEqual(rows[2].hard, "o3");
 });
 
 test("load disables the SDK picker when /v1/settings omits taskBuilderSdk", async () => {
@@ -115,4 +142,45 @@ test("saving taskBuilderSdk requires daemon confirmation and surfaces failure af
   await els["task-sdk"].listeners.change();
   assert.match(els["task-sdk"].innerHTML, /value="filer" selected>Same as the filer/);
   assert.match(els["task-sdk-state"].textContent, /session that filed it/);
+});
+
+test("default builder models render with datalist, fail closed when omitted, and auto-save on change", async () => {
+  let savedModels = { opencode: { normal: "openai/gpt-5" } };
+  let putBodies = [];
+  let putReply = () => ({ ok: true, status: 200, json: async () => ({ taskBuilderModels: savedModels }) });
+  const { els, open } = mountTaskSettings(async (url, opts) => {
+    if (opts && opts.method === "PUT") {
+      const body = JSON.parse(opts.body);
+      putBodies.push(body);
+      if (body.taskBuilderModels) savedModels = body.taskBuilderModels;
+      return putReply();
+    }
+    if (url === "/v1/settings") {
+      return { ok: true, status: 200, json: async () => ({ taskSlotsTotal: 1, taskBuilderSdk: "filer", taskBuilderModels: savedModels }) };
+    }
+    return {
+      ok: true, status: 200, json: async () => ({
+        sdks: [
+          { id: "claude", name: "Claude", available: true },
+          { id: "opencode", name: "OpenCode", available: true, models: [{ value: "openai/gpt-5", name: "GPT-5" }] },
+        ],
+      }),
+    };
+  });
+  await open();
+  assert.ok(els["task-models"].innerHTML.includes('datalist id="task-models-list-opencode"'));
+  assert.ok(els["task-models"].innerHTML.includes('value="openai/gpt-5"'));
+
+  await els["task-models"].listeners.change({ target: { dataset: { sdk: "opencode", tier: "hard" }, value: " openai/o3 " } });
+  assert.deepStrictEqual(putBodies[0], { taskBuilderModels: { opencode: { normal: "openai/gpt-5", hard: "openai/o3" } } });
+  assert.strictEqual(els["task-models-state"].textContent, "Saved.");
+
+  // Omitted taskBuilderModels fails closed (renders nothing).
+  const failClosed = mountTaskSettings(async (url) => {
+    if (url === "/v1/settings") return { ok: true, status: 200, json: async () => ({ taskSlotsTotal: 1, taskBuilderSdk: "filer" }) };
+    return { ok: true, status: 200, json: async () => ({ sdks: [{ id: "claude", available: true }] }) };
+  });
+  await failClosed.open();
+  assert.strictEqual(failClosed.els["task-models"].innerHTML, "");
+  assert.match(failClosed.els["task-models-state"].textContent, /did not report default builder models/);
 });

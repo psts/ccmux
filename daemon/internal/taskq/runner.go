@@ -105,10 +105,14 @@ type Runner struct {
 	TotalSlots func() (int, error)
 	// BuilderSDK returns the Settings -> Tasks builder mode for parts with
 	// no explicit SDK: "filer" (each part follows the session that filed
-	// it), "claude" or "antigravity" (always that one); RunFor resolves it.
-	// Nil means "filer". An error skips starting new parts on that pass
-	// rather than guessing the wrong SDK.
+	// it), "claude", "antigravity", "opencode" or "codex" (always that one);
+	// RunForWithDefaults resolves it. Nil means "filer". An error skips
+	// starting new parts on that pass rather than guessing the wrong SDK.
 	BuilderSDK func() (string, error)
+	// BuilderModels returns per-SDK default Normal and Hard model overrides
+	// from Settings -> Tasks. Nil means built-in defaults only. An error
+	// skips starting new parts on that pass rather than guessing models.
+	BuilderModels func() (map[string]BuilderModels, error)
 	// WindowPriorities returns the windows that have a task priority,
 	// window id -> 1 to 9, 1 served first (ByPriority). Nil, or an error,
 	// serves every window in queue order.
@@ -154,7 +158,13 @@ type job struct {
 	part       store.Part
 	mates      []store.Part
 	team       []string
-	defaultSDK string // the builder mode (Runner.BuilderSDK) RunFor resolves with
+	defaultSDK string                   // the builder mode (Runner.BuilderSDK) RunForWithDefaults resolves with
+	defaults   map[string]BuilderModels // per-SDK model overrides (Runner.BuilderModels)
+}
+
+type builderDefaults struct {
+	sdk    string
+	models map[string]BuilderModels
 }
 
 // Start ticks the runner every `every` for the life of ctx.
@@ -314,29 +324,39 @@ func (r *Runner) claim(tasks []store.Task, parts []store.Part) ([]job, bool) {
 	}
 	book := r.slotBook(tasks, parts)
 	sent := r.claimFixes(tasks, parts, book)
-	defaultSDK, ok := r.defaultBuilderSDK()
+	cfg, ok := r.readBuilderDefaults()
 	if !ok {
 		return nil, sent
 	}
-	jobs := r.claimStarted(tasks, parts, book, defaultSDK)
+	jobs := r.claimStarted(tasks, parts, book, cfg)
 	if book == nil {
 		return jobs, sent
 	}
-	return append(jobs, r.claimNew(tasks, parts, book, defaultSDK)...), sent
+	return append(jobs, r.claimNew(tasks, parts, book, cfg)...), sent
 }
 
-// defaultBuilderSDK reads the queue's builder mode (Runner.BuilderSDK).
-// False on a read error so the pass starts nothing new with a guessed SDK.
-func (r *Runner) defaultBuilderSDK() (string, bool) {
-	if r.BuilderSDK == nil {
-		return "", true
+// readBuilderDefaults reads the queue's builder mode (Runner.BuilderSDK) and
+// per-SDK default model overrides (Runner.BuilderModels). False on a read
+// error so the pass starts nothing new with guessed settings.
+func (r *Runner) readBuilderDefaults() (builderDefaults, bool) {
+	var cfg builderDefaults
+	if r.BuilderSDK != nil {
+		sdk, err := r.BuilderSDK()
+		if err != nil {
+			log.Printf("tasks: builder sdk unreadable, starting nothing new this pass: %v", err)
+			return cfg, false
+		}
+		cfg.sdk = sdk
 	}
-	sdk, err := r.BuilderSDK()
-	if err != nil {
-		log.Printf("tasks: builder sdk unreadable, starting nothing new this pass: %v", err)
-		return "", false
+	if r.BuilderModels != nil {
+		models, err := r.BuilderModels()
+		if err != nil {
+			log.Printf("tasks: builder models unreadable, starting nothing new this pass: %v", err)
+			return cfg, false
+		}
+		cfg.models = models
 	}
-	return sdk, true
+	return cfg, true
 }
 
 // noteNoBuilders is a waiting task's note on a daemon that starts no
@@ -362,7 +382,7 @@ func (r *Runner) waitForBuilders(tasks []store.Task, parts []store.Part) bool {
 // claimStarted starts the pending parts of running and needs-you tasks: at
 // once for a task already at work, else only into a free slot (none while
 // book is nil, the numbers being unreadable). It counts what it takes.
-func (r *Runner) claimStarted(tasks []store.Task, parts []store.Part, book *slotBook, defaultSDK string) []job {
+func (r *Runner) claimStarted(tasks []store.Task, parts []store.Part, book *slotBook, cfg builderDefaults) []job {
 	working := Working(parts)
 	var jobs []job
 	for _, t := range tasks {
@@ -370,13 +390,13 @@ func (r *Runner) claimStarted(tasks []store.Task, parts []store.Part, book *slot
 			continue
 		}
 		if working[t.ID] {
-			jobs = append(jobs, r.claimParts(t, parts, defaultSDK)...)
+			jobs = append(jobs, r.claimParts(t, parts, cfg)...)
 			continue
 		}
 		if !book.free(t.WindowID) {
 			continue
 		}
-		if mine := r.claimParts(t, parts, defaultSDK); len(mine) > 0 {
+		if mine := r.claimParts(t, parts, cfg); len(mine) > 0 {
 			jobs = append(jobs, mine...)
 			book.take(t.WindowID)
 		}
@@ -386,7 +406,7 @@ func (r *Runner) claimStarted(tasks []store.Task, parts []store.Part, book *slot
 
 // claimNew starts each next ready task, with every one of its parts, while
 // its window and the daemon have a slot free.
-func (r *Runner) claimNew(tasks []store.Task, parts []store.Part, book *slotBook, defaultSDK string) []job {
+func (r *Runner) claimNew(tasks []store.Task, parts []store.Part, book *slotBook, cfg builderDefaults) []job {
 	var jobs []job
 	for _, t := range Startable(tasks, parts) {
 		if !book.free(t.WindowID) {
@@ -396,14 +416,14 @@ func (r *Runner) claimNew(tasks []store.Task, parts []store.Part, book *slotBook
 		if !r.saveTask(t) {
 			continue
 		}
-		jobs = append(jobs, r.claimParts(t, parts, defaultSDK)...)
+		jobs = append(jobs, r.claimParts(t, parts, cfg)...)
 		book.take(t.WindowID)
 	}
 	return jobs
 }
 
 // claimParts marks a task's pending parts running and returns them as jobs.
-func (r *Runner) claimParts(t store.Task, parts []store.Part, defaultSDK string) []job {
+func (r *Runner) claimParts(t store.Task, parts []store.Part, cfg builderDefaults) []job {
 	mine := PartsOf(parts, t.ID)
 	var jobs []job
 	for _, p := range mine {
@@ -414,7 +434,7 @@ func (r *Runner) claimParts(t store.Task, parts []store.Part, defaultSDK string)
 		p.StartedAt, p.FinishedAt = r.Now().UnixMilli(), 0
 		if r.savePart(p) {
 			mates := matesOf(p, mine)
-			jobs = append(jobs, job{task: t, part: p, mates: mates, team: teamOf(t.ID, mates), defaultSDK: defaultSDK})
+			jobs = append(jobs, job{task: t, part: p, mates: mates, team: teamOf(t.ID, mates), defaultSDK: cfg.sdk, defaults: cfg.models})
 		}
 	}
 	return jobs
@@ -444,7 +464,7 @@ func teamOf(taskID int64, mates []store.Part) []string {
 // where it runs, or fails the part with the reason.
 func (r *Runner) start(j job) {
 	l := layoutOf(r.Root, j.task, j.part)
-	run := RunFor(j.part, j.defaultSDK)
+	run := RunForWithDefaults(j.part, j.defaultSDK, j.defaults)
 	paneID, err := r.prepareAndStart(j, l, run)
 	r.Lock.Lock()
 	defer r.Lock.Unlock()

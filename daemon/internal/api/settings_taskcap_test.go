@@ -227,3 +227,106 @@ func TestSettings_AnUnreadableTaskBuilderSDKIsAnError(t *testing.T) {
 		t.Fatalf("settings with garbled builder sdk = %d, want 503", rec.Code)
 	}
 }
+
+func readTaskModels(t *testing.T, s *Server) map[string]store.BuilderModels {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	s.getSettings(rec, httptest.NewRequest("GET", "/v1/settings", nil))
+	if rec.Code != 200 {
+		t.Fatalf("GET /v1/settings = %d %s", rec.Code, rec.Body)
+	}
+	var got struct {
+		Models map[string]store.BuilderModels `json:"taskBuilderModels"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.Models == nil {
+		t.Fatalf("settings carry no taskBuilderModels: %v %s", err, rec.Body)
+	}
+	return got.Models
+}
+
+func TestSettings_TaskBuilderSDKOpenCodeAndCodex(t *testing.T) {
+	s := settingsServer(t)
+	for _, sdk := range []string{store.SDKOpenCode, store.SDKCodex} {
+		if code := putTaskCap(s, `{"taskBuilderSdk":"`+sdk+`"}`); code != 409 {
+			t.Fatalf("%s without host catalog = %d, want 409", sdk, code)
+		}
+	}
+	s.SetSDKCatalog(stubSDKCatalog{opencode: true, codex: true})
+	for _, sdk := range []string{store.SDKOpenCode, store.SDKCodex} {
+		if code := putTaskCap(s, `{"taskBuilderSdk":"`+sdk+`"}`); code != 200 || readTaskSDK(t, s) != sdk {
+			t.Fatalf("put %s = %d, read %q", sdk, code, readTaskSDK(t, s))
+		}
+	}
+}
+
+func TestSettings_TaskBuilderModels(t *testing.T) {
+	s := settingsServer(t)
+	if got := readTaskModels(t, s); len(got) != 0 {
+		t.Fatalf("fresh daemon taskBuilderModels = %+v, want empty", got)
+	}
+	body := `{"taskBuilderModels":{"opencode":{"normal":" openai/gpt-5 ","hard":"openai/o3"},"codex":{"normal":"  ","hard":""}}}`
+	if code := putTaskCap(s, body); code != 200 {
+		t.Fatalf("put taskBuilderModels = %d", code)
+	}
+	got := readTaskModels(t, s)
+	if len(got) != 1 || got[store.SDKOpenCode] != (store.BuilderModels{Normal: "openai/gpt-5", Hard: "openai/o3"}) {
+		t.Fatalf("saved taskBuilderModels = %+v", got)
+	}
+	if code := putTaskCap(s, `{"owner":""}`); code != 200 || len(readTaskModels(t, s)) != 1 {
+		t.Fatalf("unrelated put changed taskBuilderModels: %+v", readTaskModels(t, s))
+	}
+	for _, bad := range []string{`{"taskBuilderModels":{"bogus":{"normal":"x"}}}`, `{"taskBuilderModels":{"":{"normal":"x"}}}`} {
+		if code := putTaskCap(s, bad); code != 400 {
+			t.Fatalf("%s = %d, want 400", bad, code)
+		}
+	}
+	if code := putTaskCap(s, `{"taskBuilderModels":{}}`); code != 200 || len(readTaskModels(t, s)) != 0 {
+		t.Fatalf("clearing taskBuilderModels = %d, got %+v", code, readTaskModels(t, s))
+	}
+}
+
+type brokenTaskModels struct{ store.Store }
+
+func (b brokenTaskModels) GetSetting(key string) (string, error) {
+	if key == "task_builder_models" {
+		return "", errors.New("database is locked")
+	}
+	return b.Store.GetSetting(key)
+}
+
+func TestSettings_AnUnreadableTaskBuilderModelsIsAnError(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "reg.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	serverOn := func(s store.Store) *Server {
+		mgr := manager.New(context.Background(), &tmux.Server{Socket: "unused"}, s)
+		mgr.Harnesses = harness.New(st)
+		return &Server{mgr: mgr}
+	}
+	get := func(s *Server) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.getSettings(rec, httptest.NewRequest("GET", "/v1/settings", nil))
+		return rec
+	}
+
+	broken := serverOn(brokenTaskModels{Store: st})
+	if m, err := broken.mgr.TaskBuilderModels(); err == nil {
+		t.Fatalf("unreadable builder models read as %+v with no error", m)
+	}
+	if rec := get(broken); rec.Code != 503 || strings.Contains(rec.Body.String(), "taskBuilderModels") {
+		t.Fatalf("settings with unreadable builder models = %d %s, want 503", rec.Code, rec.Body)
+	}
+
+	if err := st.SetSetting("task_builder_models", "{not-json"); err != nil {
+		t.Fatal(err)
+	}
+	garbled := serverOn(st)
+	if m, err := garbled.mgr.TaskBuilderModels(); err == nil {
+		t.Fatalf("garbled builder models read as %+v with no error", m)
+	}
+	if rec := get(garbled); rec.Code != 503 {
+		t.Fatalf("settings with garbled builder models = %d, want 503", rec.Code)
+	}
+}

@@ -872,7 +872,9 @@ func TestTasks_FilingSDKDetection(t *testing.T) {
 
 	agySess := store.RunnerSession{ID: "s-agy", PaneID: "pane-agy", WorkspaceID: ws.ID, Name: "app-agy", Cwd: repoDir, Wanted: store.SessionRunning, SDK: store.SDKAntigravity}
 	claudeSess := store.RunnerSession{ID: "s-cl", PaneID: "pane-cl", WorkspaceID: ws.ID, Name: "app-cl", Cwd: repoDir, Wanted: store.SessionRunning, SDK: store.SDKClaude}
-	for _, sess := range []store.RunnerSession{agySess, claudeSess} {
+	ocSess := store.RunnerSession{ID: "s-oc", PaneID: "pane-oc", WorkspaceID: ws.ID, Name: "app-oc", Cwd: repoDir, Wanted: store.SessionRunning, SDK: store.SDKOpenCode}
+	codexSess := store.RunnerSession{ID: "s-cx", PaneID: "pane-cx", WorkspaceID: ws.ID, Name: "app-cx", Cwd: repoDir, Wanted: store.SessionRunning, SDK: store.SDKCodex}
+	for _, sess := range []store.RunnerSession{agySess, claudeSess, ocSess, codexSess} {
 		if err := st.AddRunnerSession(sess); err != nil {
 			t.Fatal(err)
 		}
@@ -886,6 +888,14 @@ func TestTasks_FilingSDKDetection(t *testing.T) {
 	whoCl, status, msg := s.taskFilerOfPane("pane-cl")
 	if msg != "" || status != 0 || whoCl.sdk != store.SDKClaude {
 		t.Fatalf("claude pane filer = %+v (%d %q), want claude", whoCl, status, msg)
+	}
+	whoOC, status, msg := s.taskFilerOfPane("pane-oc")
+	if msg != "" || status != 0 || whoOC.sdk != store.SDKOpenCode {
+		t.Fatalf("opencode pane filer = %+v (%d %q), want opencode", whoOC, status, msg)
+	}
+	whoCX, status, msg := s.taskFilerOfPane("pane-cx")
+	if msg != "" || status != 0 || whoCX.sdk != store.SDKCodex {
+		t.Fatalf("codex pane filer = %+v (%d %q), want codex", whoCX, status, msg)
 	}
 	if sdk, err := s.filingSDK("non-runner-pane"); err != nil || sdk != store.SDKClaude {
 		t.Fatalf("non-runner pane sdk = %q %v, want claude", sdk, err)
@@ -922,21 +932,17 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	filerApp := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1", sdk: store.SDKClaude}
 	agyFiler := taskFiler{repo: appDir, session: "app", pane: "pane-app", window: "w1", sdk: store.SDKAntigravity}
 
-	// Refusal of an explicit Antigravity pick when the host lacks it (409)
-	// and of an unknown SDK (400).
-	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "no agy", Plan: "p", SDK: strp(store.SDKAntigravity)}); status != 409 {
-		t.Fatalf("filing an antigravity part when unavailable = %d, want 409", status)
+	// Refusal of unavailable non-Claude SDKs (409) and unknown SDKs (400).
+	for _, unavailable := range []string{store.SDKAntigravity, store.SDKOpenCode, store.SDKCodex} {
+		if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "no " + unavailable, Plan: "p", SDK: strp(unavailable)}); status != 409 {
+			t.Fatalf("filing a %s part when unavailable = %d, want 409", unavailable, status)
+		}
 	}
 	if _, status, _ := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "bad sdk", Plan: "p", SDK: strp("bogus")}); status != 400 {
 		t.Fatalf("filing with unknown sdk = %d, want 400", status)
 	}
-	for _, unsupported := range []string{store.SDKCodex, store.SDKOpenCode} {
-		if _, status, err := s.applyPaneTask(filerApp, paneTaskReq{Action: "file", Title: "no " + unsupported, Plan: "p", SDK: strp(unsupported)}); status != 400 || err == nil || !strings.Contains(err.Error(), "not supported for task builders") {
-			t.Fatalf("filing with %s sdk = %d %v, want 400", unsupported, status, err)
-		}
-	}
 
-	s.SetSDKCatalog(stubSDKCatalog{agy: true})
+	s.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
 	call(t, s, agyFiler, paneTaskReq{Action: "file", Title: "from agy", Plan: "p"})
 	call(t, s, filerApp, paneTaskReq{Action: "file", Title: "from claude", Plan: "p", Hard: boolp(true)})
 	// Explicit sdk: "" is no pick (follows the filer); sdk: "claude" is saved
@@ -995,7 +1001,7 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 			if cur := tasksOf(t, s).Tasks[1].Parts[0]; cur.Status != taskq.Failed || cur.SDK != "" {
 				t.Fatalf("failed sdk+retry mutated part: %+v", cur.Part)
 			}
-			s.SetSDKCatalog(stubSDKCatalog{agy: true})
+			s.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
 			rec := do(t, s, "PATCH", fmt.Sprintf("/v1/tasks/2/parts/%d", p.ID), `{"sdk":"antigravity","retry":true}`)
 			if rec.Code != 200 {
 				t.Fatalf("patch sdk+retry = %d %s", rec.Code, rec.Body)
@@ -1004,6 +1010,22 @@ func TestTasks_SDKOnFilingEditAndRetry(t *testing.T) {
 	}
 	if p := tasksOf(t, s).Tasks[1].Parts[0]; p.Status != taskq.Pending || p.SDK != store.SDKAntigravity || p.Model != taskq.AgyHardRun.Model {
 		t.Fatalf("after sdk+retry = %+v", p.Part)
+	}
+
+	// OpenCode and Codex parts use configured default models in WillRun.
+	if err := s.mgr.SetTaskBuilderModels(map[string]store.BuilderModels{
+		store.SDKOpenCode: {Normal: "openai/gpt-5", Hard: "openai/o3"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	call(t, s, filerApp, paneTaskReq{Action: "file", Title: "oc task", Plan: "p", SDK: strp(store.SDKOpenCode)})
+	call(t, s, filerApp, paneTaskReq{Action: "file", Title: "cx task", Plan: "p", Hard: boolp(true), SDK: strp(store.SDKCodex)})
+	all := tasksOf(t, s).Tasks
+	if p := all[len(all)-2].Parts[0]; p.WillRun == nil || *p.WillRun != (taskq.Run{SDK: store.SDKOpenCode, Model: "openai/gpt-5", Effort: "medium"}) {
+		t.Fatalf("opencode part WillRun = %+v", p.WillRun)
+	}
+	if p := all[len(all)-1].Parts[0]; p.WillRun == nil || *p.WillRun != (taskq.Run{SDK: store.SDKCodex, Effort: "high"}) {
+		t.Fatalf("codex part WillRun = %+v", p.WillRun)
 	}
 }
 
