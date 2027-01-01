@@ -139,3 +139,84 @@ func newTestLLMSvc(t *testing.T, accs []llmproxy.Account, route string) *llmprox
 	}
 	return svc
 }
+
+type fakeTidySettings struct {
+	sdk, model, defSDK       string
+	sdkErr, modelErr, defErr error
+}
+
+func (f fakeTidySettings) MemoryTidySDK() (string, error)     { return f.sdk, f.sdkErr }
+func (f fakeTidySettings) MemoryTidyModel() (string, error)   { return f.model, f.modelErr }
+func (f fakeTidySettings) DefaultSessionSDK() (string, error) { return f.defSDK, f.defErr }
+
+func TestAnyTidyRunnerInstalled(t *testing.T) {
+	none := func(string) (string, error) { return "", errors.New("not found") }
+	if anyTidyRunnerInstalled(none) {
+		t.Fatal("expected false when no runner binary is installed")
+	}
+	for _, bin := range []string{"claude", "agy", "opencode", "codex"} {
+		only := func(name string) (string, error) {
+			if name == bin {
+				return "/usr/bin/" + bin, nil
+			}
+			return "", errors.New("not found")
+		}
+		if !anyTidyRunnerInstalled(only) {
+			t.Fatalf("expected true when %s is installed", bin)
+		}
+	}
+}
+
+func TestResolveTidyRunner(t *testing.T) {
+	have := func(bins ...string) func(string) (string, error) {
+		return func(name string) (string, error) {
+			if slices.Contains(bins, name) {
+				return "/bin/" + name, nil
+			}
+			return "", errors.New("not found")
+		}
+	}
+
+	// Auto mode follows defaultSessionSdk when its binary is installed.
+	sdk, bin, model, err := resolveTidyRunner(fakeTidySettings{defSDK: store.SDKAntigravity, model: "gemini-4-neon"}, have("agy", "claude"))
+	if err != nil || sdk != store.SDKAntigravity || bin != "/bin/agy" || model != "gemini-4-neon" {
+		t.Fatalf("auto agy: (%q, %q, %q, %v)", sdk, bin, model, err)
+	}
+
+	// Auto mode falls back to claude when defaultSessionSdk's binary is missing.
+	sdk, bin, _, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKCodex}, have("claude"))
+	if err != nil || sdk != store.SDKClaude || bin != "/bin/claude" {
+		t.Fatalf("auto fallback: (%q, %q, %v)", sdk, bin, err)
+	}
+
+	// Explicit SDK does not fall back to claude when missing.
+	if _, _, _, err := resolveTidyRunner(fakeTidySettings{sdk: store.SDKOpenCode}, have("claude")); err == nil {
+		t.Fatal("explicit missing opencode should fail rather than fall back")
+	}
+
+	// Explicit SDK succeeds when installed.
+	sdk, bin, model, err = resolveTidyRunner(fakeTidySettings{sdk: store.SDKCodex, model: "gpt-6-astra"}, have("codex"))
+	if err != nil || sdk != store.SDKCodex || bin != "/bin/codex" || model != "gpt-6-astra" {
+		t.Fatalf("explicit codex: (%q, %q, %q, %v)", sdk, bin, model, err)
+	}
+
+	// DB read errors fail closed.
+	if _, _, _, err := resolveTidyRunner(fakeTidySettings{sdkErr: errors.New("db locked")}, have("claude")); err == nil {
+		t.Fatal("sdk read error must fail closed")
+	}
+	if _, _, _, err := resolveTidyRunner(fakeTidySettings{modelErr: errors.New("db locked")}, have("claude")); err == nil {
+		t.Fatal("model read error must fail closed")
+	}
+	if _, _, _, err := resolveTidyRunner(fakeTidySettings{defErr: errors.New("db locked")}, have("claude")); err == nil {
+		t.Fatal("defaultSessionSdk read error must fail closed")
+	}
+}
+
+func TestMemoryTidySrtFailClosedWhenNilSandbox(t *testing.T) {
+	if err := memoryTidySrtReady(nil)(); err == nil {
+		t.Fatal("nil sandbox SrtReady must fail closed")
+	}
+	if _, _, err := memoryTidySrtWrap(nil)(); err == nil {
+		t.Fatal("nil sandbox SrtWrap must fail closed")
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/memtidy"
 	"ccmux.dev/ccmuxd/internal/store"
 	"ccmux.dev/ccmuxd/internal/todos"
+	"ccmux.dev/ccmuxd/internal/walls"
 )
 
 // tokenWarn says once that the API token is not checked for.
@@ -37,53 +39,234 @@ func proxyBaseURL(llmProxyURL, localURL string) string {
 	return localURL
 }
 
-// startMemoryTidy runs the nightly tidy-up of each repo's Claude Code
-// memory (internal/memtidy). A scratch daemon runs none unless
-// -memory-tidy-hour is given: a test must not rewrite the person's memory.
-// The per-repo switches are served either way; where none runs, the
-// lens is told so.
-func startMemoryTidy(ctx context.Context, st *store.SQLite, srv *api.Server, hour int, model, proxyBase string, holdsAuth func() bool) {
+type memoryTidyDeps struct {
+	st        *store.SQLite
+	mgr       *manager.Manager
+	srv       *api.Server
+	sb        *sandbox
+	hour      int
+	model     string
+	proxyBase string
+	holdsAuth func() bool
+}
+
+type tidySettingsReader interface {
+	MemoryTidySDK() (string, error)
+	MemoryTidyModel() (string, error)
+	DefaultSessionSDK() (string, error)
+}
+
+func tidyBinary(sdk string) string {
+	switch sdk {
+	case store.SDKAntigravity:
+		return "agy"
+	case store.SDKOpenCode:
+		return "opencode"
+	case store.SDKCodex:
+		return "codex"
+	default:
+		return "claude"
+	}
+}
+
+func anyTidyRunnerInstalled(lookPath func(string) (string, error)) bool {
+	for _, bin := range []string{"claude", "agy", "opencode", "codex"} {
+		if _, err := lookPath(bin); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveTidyRunner resolves the runner SDK, executable path, and optional
+// model override for a single nightly pass. Settings read errors fail closed
+// rather than guessing a runner.
+func resolveTidyRunner(rd tidySettingsReader, lookPath func(string) (string, error)) (sdk, bin, model string, err error) {
+	if rd == nil {
+		return "", "", "", errors.New("memory tidy settings reader is not configured")
+	}
+	cfgSDK, err := rd.MemoryTidySDK()
+	if err != nil {
+		return "", "", "", fmt.Errorf("reading memory tidy sdk setting: %w", err)
+	}
+	cfgModel, err := rd.MemoryTidyModel()
+	if err != nil {
+		return "", "", "", fmt.Errorf("reading memory tidy model setting: %w", err)
+	}
+	if cfgSDK != "" {
+		bin, err = lookPath(tidyBinary(cfgSDK))
+		if err != nil {
+			return "", "", "", fmt.Errorf("memory tidy runner %s (%s) is not installed: %w", cfgSDK, tidyBinary(cfgSDK), err)
+		}
+		return cfgSDK, bin, cfgModel, nil
+	}
+	return resolveAutoTidyRunner(rd, cfgModel, lookPath)
+}
+
+func resolveAutoTidyRunner(rd tidySettingsReader, cfgModel string, lookPath func(string) (string, error)) (sdk, bin, model string, err error) {
+	defSDK, err := rd.DefaultSessionSDK()
+	if err != nil {
+		return "", "", "", fmt.Errorf("reading default session sdk for auto memory tidy: %w", err)
+	}
+	if bin, err = lookPath(tidyBinary(defSDK)); err == nil {
+		return defSDK, bin, cfgModel, nil
+	}
+	if defSDK != store.SDKClaude {
+		if bin, err = lookPath("claude"); err == nil {
+			return store.SDKClaude, bin, cfgModel, nil
+		}
+	}
+	return "", "", "", fmt.Errorf("no memory tidy runner binary installed (tried default sdk %q and fallback claude)", defSDK)
+}
+
+// startMemoryTidy runs the nightly tidy-up of each repo's memory
+// (internal/memtidy). A scratch daemon runs none unless -memory-tidy-hour is
+// given: a test must not rewrite the person's memory. The per-repo switches
+// are served either way; where none runs, the lens is told so.
+func startMemoryTidy(ctx context.Context, d memoryTidyDeps) {
 	home, _ := os.UserHomeDir()
 	stateDir := filepath.Join(filepath.Dir(runnerStateDir()), "memory-tidy")
 	repos := &todos.Keys{}
-	sw := &memtidy.Switches{Settings: st, Key: repos.Of, StateDir: stateDir}
+	sw := &memtidy.Switches{Settings: d.st, Key: repos.Of, StateDir: stateDir}
+	hour := d.hour
 	if scratchRoot() != "" && !flagGiven("memory-tidy-hour") {
 		hour = -1
 	}
 	if hour < 0 || hour > 23 {
-		srv.SetMemoryTidy(sw, false)
+		d.srv.SetMemoryTidy(sw, false)
 		log.Printf("memory tidy: off")
 		return
 	}
-	claude, err := harness.LookPath("claude")
-	if err != nil {
-		srv.SetMemoryTidy(sw, false)
-		log.Printf("memory tidy: off, no claude on this host: %v", err)
+	if !anyTidyRunnerInstalled(harness.LookPath) {
+		d.srv.SetMemoryTidy(sw, false)
+		log.Printf("memory tidy: off, none of claude, agy, opencode, or codex is installed on this host")
 		return
 	}
-	srv.SetMemoryTidy(sw, true)
+	d.srv.SetMemoryTidy(sw, true)
 	t := &memtidy.Tidier{
-		Sessions:    st.RunnerSessions,
+		Sessions:    d.st.RunnerSessions,
 		Projects:    filepath.Join(home, ".claude", "projects"),
 		SessionsDir: runnerStateDir(),
 		StateDir:    stateDir,
 		Hour:        hour,
-		Claude: func(ctx context.Context, dir, prompt string) (memtidy.Answer, error) {
-			holds := holdsAuth != nil && holdsAuth()
-			env := memoryTidyEnv(runnerEnv(), proxyBase, holds)
-			return memtidy.Headless(claude, model, env, memoryTidyLimit)(ctx, dir, prompt)
-		},
-		Enabled: sw.Enabled,
+		Claude:      memoryTidyRunner(d, home, stateDir),
+		Enabled:     sw.Enabled,
 		Todo: func(repo, text, urgency string) error {
-			return srv.AddTodo(repo, text, urgency, "memory tidy-up")
+			return d.srv.AddTodo(repo, text, urgency, "memory tidy-up")
 		},
 		DreamOn: func() bool {
 			return memtidy.DreamLive(filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude", "settings.json"))
 		},
-		Secrets: func() ([]string, error) { return memoryTidySecrets(st) },
+		Secrets: func() ([]string, error) { return memoryTidySecrets(d.st) },
 	}
-	log.Printf("memory tidy: nightly from %02d:00 on %s", hour, model)
+	log.Printf("memory tidy: nightly from %02d:00 (default claude model %s)", hour, d.model)
 	go t.Run(ctx)
+}
+
+func memoryTidyRunner(d memoryTidyDeps, home, stateDir string) func(ctx context.Context, dir, prompt string) (memtidy.Answer, error) {
+	return func(ctx context.Context, dir, prompt string) (memtidy.Answer, error) {
+		sdk, bin, cfgModel, err := resolveTidyRunner(d.mgr, harness.LookPath)
+		if err != nil {
+			return memtidy.Answer{}, err
+		}
+		if sdk == store.SDKClaude {
+			effectiveModel := cfgModel
+			if effectiveModel == "" {
+				effectiveModel = d.model
+			}
+			holds := d.holdsAuth != nil && d.holdsAuth()
+			env := memoryTidyEnv(runnerEnv(), d.proxyBase, holds)
+			return memtidy.Headless(bin, effectiveModel, env, memoryTidyLimit)(ctx, dir, prompt)
+		}
+		return memtidy.HeadlessWalled(memtidy.WalledRunnerConfig{
+			SDK:         sdk,
+			Binary:      bin,
+			Model:       cfgModel,
+			Home:        home,
+			Env:         runnerEnv(),
+			Limit:       memoryTidyLimit,
+			SrtReady:    memoryTidySrtReady(d.sb),
+			SrtWrap:     memoryTidySrtWrap(d.sb),
+			DenyRead:    memoryTidyDenyRead(home, stateDir, d.sb, d.mgr),
+			CheckHidden: memoryTidyHiddenChecks(home),
+		})(ctx, dir, prompt)
+	}
+}
+
+func memoryTidySrtReady(sb *sandbox) func() error {
+	return func() error {
+		if sb == nil || sb.host == nil {
+			return errors.New("srt sandbox prober is not available on this host")
+		}
+		return sb.host.SrtReady()
+	}
+}
+
+func memoryTidySrtWrap(sb *sandbox) func() (string, string, error) {
+	return func() (string, string, error) {
+		if sb == nil || sb.srtWrap == nil {
+			return "", "", errors.New("srtwrap launcher is not available on this host")
+		}
+		return sb.srtWrap()
+	}
+}
+
+func memoryTidyDenyRead(home, stateDir string, sb *sandbox, mgr *manager.Manager) []string {
+	opts := walls.StrictDenyReadOpts{
+		Home:       home,
+		UID:        os.Getuid(),
+		PrivateDir: privateDir(),
+		ConfigDir:  configDir(),
+		RuntimeDir: runtimeDir(),
+	}
+	if sb != nil {
+		opts.SessionsDir = sb.sessions
+		opts.SocketsDir = sb.sockets
+		opts.JobsDir = sb.jobs
+	}
+	deny := append(walls.SrtStrictDenyRead(opts), secrets()...)
+	if sb != nil {
+		for _, p := range []string{sb.paneStateDir(), sb.paneRunDir()} {
+			if p != "" {
+				deny = append(deny, p)
+			}
+		}
+		deny = append(deny, walls.SrtSSHAuthSockPaths(sb.hostSSHAuthSock())...)
+	}
+	if stateDir != "" {
+		deny = append(deny,
+			filepath.Join(stateDir, "backups"),
+			filepath.Join(stateDir, "log.jsonl"),
+			filepath.Join(stateDir, "state.json"),
+		)
+	}
+	if mgr != nil {
+		for _, ws := range mgr.List() {
+			if ws.RepoPath != "" {
+				deny = append(deny, ws.RepoPath)
+			}
+		}
+	}
+	return deny
+}
+
+func memoryTidyHiddenChecks(home string) []string {
+	uid := os.Getuid()
+	checks := []string{
+		privateDir(),
+		configDir(),
+		filepath.Join("/tmp", fmt.Sprintf("tmux-%d", uid)),
+		fmt.Sprintf("/run/user/%d/bus", uid),
+	}
+	if home != "" {
+		checks = append(checks,
+			filepath.Join(home, ".ssh"),
+			filepath.Join(home, ".claude", ".credentials.json"),
+			filepath.Join(home, ".claude.json"),
+			filepath.Join(home, ".claude", "settings.json"),
+		)
+	}
+	return checks
 }
 
 // memoryTidyEnv prepares the environment for a single nightly tidy-up run.

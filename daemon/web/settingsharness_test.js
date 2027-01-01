@@ -92,3 +92,27 @@ test("defaultSdkChoices fails closed on missing current and filters by host avai
     ["claude", false], ["antigravity", false], ["opencode", true],
   ]);
 });
+
+test("memoryTidySdkChoices fails closed on missing current, keeps Auto, and filters by host availability", () => {
+  assert.deepEqual(H.memoryTidySdkChoices(undefined, []), []);
+  assert.deepEqual(H.memoryTidySdkChoices(null, []), []);
+
+  // Empty string ("") is valid Auto and selects the Auto option.
+  const allAuto = H.memoryTidySdkChoices("", null);
+  assert.deepEqual(allAuto.map((c) => [c.value, c.selected]), [
+    ["", true], ["claude", false], ["antigravity", false], ["opencode", false], ["codex", false],
+  ]);
+
+  const host = [
+    { id: "claude", available: true },
+    { id: "antigravity", available: true },
+    { id: "opencode", available: false },
+    { id: "codex", available: false },
+  ];
+  assert.deepEqual(H.memoryTidySdkChoices("", host).map((c) => [c.value, c.selected]), [
+    ["", true], ["claude", false], ["antigravity", false],
+  ]);
+  assert.deepEqual(H.memoryTidySdkChoices("codex", host).map((c) => [c.value, c.selected]), [
+    ["", false], ["claude", false], ["antigravity", false], ["codex", true],
+  ]);
+});

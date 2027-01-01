@@ -15,6 +15,7 @@
   const S = window.ccmuxSettings, H = window.ccmuxSettingsHarness;
 
   const DEFAULT_SDK_HINT = "Used for new repo main sessions and automatic starts when another session contacts a repo.";
+  const MEMORY_TIDY_HINT = "Non-Claude runners run behind host srt walls.";
 
   S.addTab({
     page: "harnesses", label: "Harnesses", opened: load,
@@ -22,6 +23,12 @@
       `<label class="setting-label" for="default-session-sdk">Default main session SDK</label>` +
       `<select id="default-session-sdk" class="setting-input"></select>` +
       `<p id="default-session-sdk-state" class="hint setting-hint"></p>` +
+      `<label class="setting-label" for="memory-tidy-sdk">Nightly memory tidy-up</label>` +
+      `<div class="entry-line">` +
+      `<select id="memory-tidy-sdk" class="setting-input"></select>` +
+      `<input id="memory-tidy-model" class="setting-input grow" type="text" spellcheck="false" placeholder="default">` +
+      `</div>` +
+      `<p id="memory-tidy-state" class="hint setting-hint"></p>` +
       `<div id="harness-list" class="rules-list"></div>` +
       `<button id="harness-add" class="rule-add" type="button">+ Add harness</button>` +
       `<p id="harness-state" class="hint setting-hint"></p>` +
@@ -31,6 +38,7 @@
       `<p id="harness-rules-state" class="hint setting-hint"></p>`,
   });
   const defaultSel = $("default-session-sdk"), defaultNote = $("default-session-sdk-state");
+  const tidySdkSel = $("memory-tidy-sdk"), tidyModelInput = $("memory-tidy-model"), tidyNote = $("memory-tidy-state");
   const box = $("harness-list");
   const say = (text) => { $("harness-state").textContent = text; };
   const rules = () => window.ccmuxHarnessRules;
@@ -44,6 +52,14 @@
     const choices = H.defaultSdkChoices(sdk, hostSDKs);
     defaultSel.innerHTML = choices.map((c) => `<option value="${esc(c.value)}"${c.selected ? " selected" : ""}>${esc(c.label)}</option>`).join("");
     defaultSel.disabled = choices.length < 2;
+  }
+
+  function drawMemoryTidy(sdk, model) {
+    const choices = H.memoryTidySdkChoices(sdk, hostSDKs);
+    tidySdkSel.innerHTML = choices.map((c) => `<option value="${esc(c.value)}"${c.selected ? " selected" : ""}>${esc(c.label)}</option>`).join("");
+    tidySdkSel.disabled = choices.length < 2;
+    tidyModelInput.value = typeof model === "string" ? model : "";
+    tidyModelInput.disabled = choices.length === 0;
   }
 
   async function readHostSDKs(kr) {
@@ -225,6 +241,13 @@
       defaultNote.textContent = !cfg.defaultSessionSdk
         ? "This daemon did not report a default main session SDK."
         : DEFAULT_SDK_HINT + (sdksOk ? "" : " (Host SDK list could not be read.)");
+      if (typeof cfg.memoryTidySdk === "string") {
+        drawMemoryTidy(cfg.memoryTidySdk, cfg.memoryTidyModel || "");
+        tidyNote.textContent = MEMORY_TIDY_HINT + (sdksOk ? "" : " (Host SDK list could not be read.)");
+      } else {
+        drawMemoryTidy(undefined, "");
+        tidyNote.textContent = "This daemon did not report nightly memory tidy-up settings.";
+      }
       accounts = cfg.llmAccounts || []; // before the rows: they render from it
       box.innerHTML = "";
       for (const h of cfg.harnesses || []) box.appendChild(harnessRow(h, wasCustom.has(h.name)));
@@ -234,6 +257,8 @@
       console.error("harness settings load failed", e);
       drawDefaultSDK(undefined);
       defaultNote.textContent = "Couldn't read the setting: " + e.message;
+      drawMemoryTidy(undefined, "");
+      tidyNote.textContent = "Couldn't read the setting: " + e.message;
       say("Couldn't load harnesses: " + e.message);
     }
   }
@@ -258,6 +283,27 @@
   }
 
   defaultSel.addEventListener("change", saveDefaultSDK);
+
+  async function saveMemoryTidy() {
+    try {
+      const cfg = await S.put({
+        memoryTidySdk: tidySdkSel.value,
+        memoryTidyModel: tidyModelInput.value.trim(),
+      });
+      if (!cfg || typeof cfg.memoryTidySdk !== "string") {
+        throw new Error("daemon did not confirm memoryTidySdk");
+      }
+      drawMemoryTidy(cfg.memoryTidySdk, cfg.memoryTidyModel || "");
+      tidyNote.textContent = "Saved. " + MEMORY_TIDY_HINT;
+    } catch (e) {
+      await load();
+      tidyNote.textContent = "Couldn't save: " + e.message;
+    }
+  }
+
+  tidySdkSel.addEventListener("change", saveMemoryTidy);
+  tidyModelInput.addEventListener("change", saveMemoryTidy);
+  tidyModelInput.addEventListener("keydown", (e) => { if (e.key === "Enter") tidyModelInput.blur(); });
 
   async function save() {
     try {

@@ -13,12 +13,23 @@ SDK's bare prompt and was never told how to save memory.
   and its folder path in their prompt so they can follow linked notes. The
   builder brief asks for lessons to be saved.
 - **The nightly tidy-up** (`internal/memtidy`, `cmd/ccmuxd/memtidy.go`,
-  from `-memory-tidy-hour`, 3 by default, on `-memory-tidy-model`, sonnet):
+  from `-memory-tidy-hour`, 3 by default, on `-memory-tidy-model`, sonnet for
+  Claude):
   per repo with new conversations since its bookmark (the session rows
   give the folders, worktrees included, across Claude `.jsonl` and all ACP
-  `.transcript.json` caches for Antigravity, OpenCode, and Codex), a headless `claude -p` with file
-  tools only and none of the person's settings edits a copy of the memory
-  in `~/.local/state/ccmux/memory-tidy/work/`. The daemon then refuses a
+  `.transcript.json` caches for Antigravity, OpenCode, and Codex), a headless
+  runner edits a copy of the memory in `~/.local/state/ccmux/memory-tidy/work/`.
+  The daemon enables nightly tidy-up whenever `-memory-tidy-hour` is in
+  `0..23` and at least one of `claude`, `agy`, `opencode`, or `codex` is
+  installed on the host. Settings -> Harnesses (`memoryTidySdk`,
+  `memoryTidyModel` on `GET/PUT /v1/settings`, stored in `settings` as
+  `memory_tidy_sdk` / `memory_tidy_model`, `manager/memtidysettings.go`)
+  picks the runner: `""` (Auto: follows `defaultSessionSdk` if its binary is
+  installed, else falls back to `claude`) or an explicit `claude`,
+  `antigravity`, `opencode`, or `codex`, plus an optional model override
+  (empty uses `-memory-tidy-model` for Claude or the harness default for
+  non-Claude runners). Settings read errors fail closed and never guess.
+  The daemon then refuses a
   copy with no index, an index past Claude Code's load limit (200 lines,
   25,000 bytes, read in its code), half the notes removed, or a new
   secret; skips it if a session wrote the memory meanwhile; and otherwise
@@ -33,6 +44,21 @@ SDK's bare prompt and was never told how to save memory.
   anything outside asks, which `-p` refuses (tested: Read, Grep, Glob of
   home and a sibling folder). It has no walls; never list a tool there.
   It cannot delete, so a note it empties is removed.
+- **Non-Claude tidy-up runners always run behind host `srt` walls**
+  (`memtidy/headless_acp.go`, `HeadlessWalled`): because `agy -p`,
+  `codex exec`, and `opencode run` do not share Claude Code's unlisted-tool
+  workdir confinement, every non-Claude tidy-up pass runs wrapped inside
+  `srtwrap` (bubblewrap) with `allowWrite` restricted strictly to the work
+  folder (`dir`) and a per-run temp state subdir (opened via
+  `OpenDaemonDirs` and removed after the run), `denyRead` hiding host
+  secrets (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/ccmux`, daemon API
+  token, keys DB, `~/.claude`, `~/.claude.json`, `~/.claude/settings.json`,
+  other memory-tidy backups/logs, sibling repos, `/ext/projects`, and `/tmp`),
+  and `allowPublicInternet: false` with only that harness's HTTPS (`:443`)
+  LLM API domains allowed (no loopback ports, no local daemon API, no
+  chrome-pool). If host `srt` / bubblewrap is not ready, the run fails
+  closed and records the error in `log.jsonl`; it never falls back to
+  running unsandboxed.
 - **It runs in the daemon, not as a job**: a deploy cuts it, nothing is
   applied, and the next quarter hour runs it again. On a host that never
   ran one, the first pass waits for the next night.

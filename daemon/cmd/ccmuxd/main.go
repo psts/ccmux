@@ -269,8 +269,17 @@ func runDaemon() {
 	mgr.OnMembershipChange = apiSrv.WindowNotice
 	apiSrv.StartScheduler(ctx, 30*time.Second)
 	startSDKUpdate(ctx, agentStore, *sdkUpdateEvery)
-	startMemoryTidy(ctx, st, apiSrv, *memoryTidyHour, *memoryTidyModel, proxyBaseURL(mgr.LLMProxyURL, mgr.LocalURL), func() bool {
-		return proxyHoldsAuth(llmSvc, nil, memoryTidyPaneID, "")
+	startMemoryTidy(ctx, memoryTidyDeps{
+		st:        st,
+		mgr:       mgr,
+		srv:       apiSrv,
+		sb:        jobWires.sb,
+		hour:      *memoryTidyHour,
+		model:     *memoryTidyModel,
+		proxyBase: proxyBaseURL(mgr.LLMProxyURL, mgr.LocalURL),
+		holdsAuth: func() bool {
+			return proxyHoldsAuth(llmSvc, nil, memoryTidyPaneID, "")
+		},
 	})
 	apiSrv.SetClipboardToken(clipToken) // "" (mint failure) keeps the endpoint 503
 	// The token a caller on this machine must show (apitoken.go). Fatal when

@@ -110,6 +110,7 @@ type jobWiring struct {
 	mgr  *jobs.Manager
 	off  string
 	team *threads.Service
+	sb   *sandbox
 }
 
 // forQueue is the manager as the task queue takes it: a nil manager must

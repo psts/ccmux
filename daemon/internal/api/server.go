@@ -825,7 +825,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		// alone answer the question you'd read this for: is my lens aliased or not.
 		"identityAliasNames": aliasNames(s.mgr.IdentityAliases()),
 	}
-	if !s.addTaskSettings(w, resp) {
+	if !s.addTaskSettings(w, resp) || !s.addMemoryTidySettings(w, resp) {
 		return
 	}
 	shareSecret, err := s.mgr.PublicShareSecret()
@@ -865,6 +865,22 @@ func (s *Server) addTaskSettings(w http.ResponseWriter, resp map[string]any) boo
 		return false
 	}
 	resp["taskBuilderModels"] = taskModels
+	return true
+}
+
+func (s *Server) addMemoryTidySettings(w http.ResponseWriter, resp map[string]any) bool {
+	sdk, err := s.mgr.MemoryTidySDK()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["memoryTidySdk"] = sdk
+	model, err := s.mgr.MemoryTidyModel()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["memoryTidyModel"] = model
 	return true
 }
 
@@ -946,6 +962,10 @@ type settingsRequest struct {
 	// The default SDK for new repo main ("lead") sessions: "claude",
 	// "antigravity", "opencode" or "codex".
 	DefaultSessionSDK *string `json:"defaultSessionSdk"`
+	// Nightly memory tidy-up runner SDK ("" for auto, or "claude",
+	// "antigravity", "opencode", "codex") and optional model override.
+	MemoryTidySDK   *string `json:"memoryTidySdk"`
+	MemoryTidyModel *string `json:"memoryTidyModel"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -987,7 +1007,7 @@ func (s *Server) validateExtraSettings(w http.ResponseWriter, req settingsReques
 		writeError(w, http.StatusBadRequest, err.Error())
 		return false
 	}
-	return s.validateTaskBuilderSDK(w, req) && s.validateDefaultSessionSDK(w, req)
+	return s.validateTaskBuilderSDK(w, req) && s.validateDefaultSessionSDK(w, req) && s.validateMemoryTidySettings(w, req)
 }
 
 func (s *Server) applyExtraSettings(req settingsRequest) error {
@@ -1000,7 +1020,10 @@ func (s *Server) applyExtraSettings(req settingsRequest) error {
 	if err := taskModelsOf(req, s.mgr.SetTaskBuilderModels); err != nil {
 		return err
 	}
-	return defaultSessionSDKOf(req, s.mgr.SetDefaultSessionSDK)
+	if err := defaultSessionSDKOf(req, s.mgr.SetDefaultSessionSDK); err != nil {
+		return err
+	}
+	return s.applyMemoryTidySettings(req)
 }
 
 // taskCapOf hands the request's cap across windows to do (validate, then
@@ -1058,6 +1081,38 @@ func (s *Server) validateDefaultSessionSDK(w http.ResponseWriter, req settingsRe
 		return false
 	}
 	return s.sdkTaken(w, store.NormalizeSDK(strings.TrimSpace(*req.DefaultSessionSDK)))
+}
+
+func (s *Server) validateMemoryTidySettings(w http.ResponseWriter, req settingsRequest) bool {
+	if req.MemoryTidyModel != nil {
+		if err := manager.ValidateMemoryTidyModel(*req.MemoryTidyModel); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return false
+		}
+	}
+	if req.MemoryTidySDK == nil {
+		return true
+	}
+	sdk := strings.TrimSpace(*req.MemoryTidySDK)
+	if err := manager.ValidateMemoryTidySDK(sdk); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return sdk == "" || s.sdkTaken(w, sdk)
+}
+
+func (s *Server) applyMemoryTidySettings(req settingsRequest) error {
+	if req.MemoryTidySDK != nil {
+		if err := s.mgr.SetMemoryTidySDK(*req.MemoryTidySDK); err != nil {
+			return err
+		}
+	}
+	if req.MemoryTidyModel != nil {
+		if err := s.mgr.SetMemoryTidyModel(*req.MemoryTidyModel); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // rejectSettings validates the request against the state it would produce,

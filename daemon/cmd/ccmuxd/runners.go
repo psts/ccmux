@@ -213,7 +213,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	w.mgr.SleepAgentSession = w.api.SleepAgentSession
 	w.api.SetRunnerDoors(runnerDoors(w.agents.Root, agy, opencode, codexAcp, paths, sup))
 	go sup.Run(ctx)
-	return jobWiring{mgr: jobMgr, off: jobsOff, team: team}
+	return jobWiring{mgr: jobMgr, off: jobsOff, team: team, sb: sb}
 }
 
 // docPlaces is where the thread page's reader finds what sessions write

@@ -439,6 +439,20 @@ shows what this host allows with the command that fixes what it lacks.
     unauthenticated `chrome-pool` is never bridged. Its `sandboxMode` reports
     `strict` so in-chat violation cards offer `[Allow once]` and `[Ignore]`
     without per-repo persistence.
+  - **Walled non-Claude nightly memory tidy-up (task #410,
+    `memtidy/headless_acp.go` `HeadlessWalled`, `cmd/ccmuxd/memtidy.go`):**
+    When nightly memory tidy-up runs on `antigravity` (`agy -p`), `codex`
+    (`codex exec`), or `opencode` (`opencode run`), it always runs behind
+    `srtwrap` regardless of the global Sandbox switch and fails closed if host
+    `srt` / bubblewrap is unavailable (never falling back to unsandboxed).
+    `allowWrite` is limited to the run's temp work directory (`dir`) and a
+    per-run private state subdir (removed afterwards); `denyRead` masks host
+    secrets (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/ccmux`, daemon API
+    token, keys DB, `~/.claude`, `~/.claude.json`, `~/.claude/settings.json`,
+    other memory-tidy backups/logs, sibling repos, `/ext/projects`, and `/tmp`);
+    `allowPublicInternet` is `false` with only that harness's `:443` LLM API
+    domains allowed and zero loopback bridges (no daemon API, no LLM proxy, no
+    chrome-pool). Claude's own `memtidy.Headless` stays unchanged.
   - **API-token-only workspace routes (`api/reposandbox.go`):**
     - `GET /v1/workspaces/{id}/sandbox` -> `{policy, defaults, globalOn, hostReady}`
     - `PUT /v1/workspaces/{id}/sandbox` -> validates and saves `RepoPolicy`,
