@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -104,6 +105,9 @@ type devHost struct {
 	// answer on this host through the relay, and their hostnames route
 	// through the unit's dev-mux socket.
 	walled map[string]bool
+	// relayed is whose server each relayed port leads into: port -> repo
+	// id. A port has one owner, and keeps it while its server answers.
+	relayed map[int]string
 }
 
 func (h *devHost) Repo(id string) (devserver.Repo, bool) {
@@ -226,29 +230,64 @@ func (h *devHost) devMuxSockets(wsID string) []string {
 // syncRelay makes 127.0.0.1:<port> on this host lead into each walled dev
 // server, for every port its repo maps a hostname to and that answers
 // inside: the port then answers here as an open server's does.
+//
+// A port has one owner. Two repos that map the same port cannot both have
+// it: the one whose server holds it keeps it for as long as that server
+// answers, and among newcomers the order is the repos' ids, never a map's.
+// The other repo's start is refused by name (heldPort).
 func (h *devHost) syncRelay() {
 	h.mu.Lock()
 	ids := make([]string, 0, len(h.walled))
 	for id := range h.walled {
 		ids = append(ids, id)
 	}
+	held := h.relayed
 	h.mu.Unlock()
-	want := map[int]string{}
+	sort.Strings(ids)
+	answering := map[string][]int{}
 	for _, id := range ids {
-		dp, ok := h.mgr.DevPorts(id)
-		if !ok {
-			continue
-		}
-		socket := h.devMuxOf(id)
-		for _, hn := range dp.Hostnames {
-			// Only a port that answers inside: a listener here takes every
-			// connection, and would read as a server that is up.
-			if hn.HeldBy == "" && devhost.ProbeTarget(devhost.Target{UnixSocket: socket, TargetPort: hn.Port}) {
-				want[hn.Port] = socket
+		answering[id] = h.answeringPorts(id)
+	}
+	want, owner := map[int]string{}, map[int]string{}
+	for _, keep := range []bool{true, false} {
+		for _, id := range ids {
+			for _, port := range answering[id] {
+				if _, taken := owner[port]; !taken && (held[port] == id) == keep {
+					owner[port], want[port] = id, h.devMuxOf(id)
+				}
 			}
 		}
 	}
+	h.mu.Lock()
+	h.relayed = owner
+	h.mu.Unlock()
 	h.relay.Reconcile(want)
+}
+
+// answeringPorts is the mapped ports of a repo that answer inside its
+// walled dev server. Only those get a listener here: one takes every
+// connection, and would read as a server that is up.
+func (h *devHost) answeringPorts(id string) []int {
+	dp, ok := h.mgr.DevPorts(id)
+	if !ok {
+		return nil
+	}
+	socket := h.devMuxOf(id)
+	var out []int
+	for _, hn := range dp.Hostnames {
+		if hn.HeldBy == "" && devhost.ProbeTarget(devhost.Target{UnixSocket: socket, TargetPort: hn.Port}) {
+			out = append(out, hn.Port)
+		}
+	}
+	return out
+}
+
+// relayOwner is the repo whose walled server a relayed port leads into,
+// "" for a port the relay does not hold.
+func (h *devHost) relayOwner(port int) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.relayed[port]
 }
 
 // bridges reports whether the sandbox whose dev-mux socket this is carries

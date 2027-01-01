@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/devserver"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/model"
@@ -397,4 +398,77 @@ func TestAScratchDaemonRunsNoDevServersUnlessItNamesItsOwnPrefix(t *testing.T) {
 	if p, _ := devPrefix("", ""); p != devserver.DefaultPrefix {
 		t.Errorf("the installed daemon = %q", p)
 	}
+}
+
+// Two repos that map the same port cannot both have it on this host. The
+// one whose walled server answers there keeps it, and the other's start is
+// refused by name: the listener scan sees neither a walled server nor the
+// relay, so nothing else would say so.
+func TestARelayedPortHasOneOwner(t *testing.T) {
+	r := newDevRig(t)
+	h := r.host(t)
+	h.relay = devhost.NewRelay()
+	t.Cleanup(func() { _ = h.relay.Close() })
+	port := freePort(t)
+	for id, name := range map[string]string{"ws-app": "app", "ws-api": "api"} {
+		if _, err := r.mgr.SetHostnames(id, []model.Hostname{{Name: name, Port: port}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dp := func(id string) manager.DevPorts {
+		ports, _ := r.mgr.DevPorts(id)
+		return ports
+	}
+	// app's walled server is up and answers on the port.
+	fakeDevMux(t, h.devMuxOf("ws-app"), port)
+	h.walled["ws-app"] = true
+	h.syncRelay()
+	if got := h.relayOwner(port); got != "ws-app" {
+		t.Fatalf("the port's owner = %q, want ws-app", got)
+	}
+	// api maps the same port: its start must be refused, naming app.
+	held, err := h.heldPort("ws-api", dp("ws-api"))
+	if err != nil || held == nil || held.By != "repo" || held.Name != "app" || held.Port != port {
+		t.Fatalf("api's view of the port = %+v, %v", held, err)
+	}
+	// app itself is not refused by its own relay.
+	if held, err := h.heldPort("ws-app", dp("ws-app")); held != nil || err != nil {
+		t.Errorf("the owner reads its own port as held: %+v, %v", held, err)
+	}
+	// Were api's server to come up walled on the same port all the same,
+	// the owner stays: "ws-api" sorts first, but app held the port first.
+	fakeDevMux(t, h.devMuxOf("ws-api"), port)
+	h.walled["ws-api"] = true
+	for i := 0; i < 5; i++ {
+		h.syncRelay()
+		if got := h.relayOwner(port); got != "ws-app" {
+			t.Fatalf("sync %d handed the port to %q", i, got)
+		}
+	}
+	// The owner's server goes: the one that is left takes the port.
+	delete(h.walled, "ws-app")
+	h.syncRelay()
+	if got := h.relayOwner(port); got != "ws-api" {
+		t.Errorf("after the owner stopped the port is %q's, want ws-api", got)
+	}
+	// Nobody walled: the port is nobody's, and nobody is refused.
+	delete(h.walled, "ws-api")
+	h.syncRelay()
+	if got := h.relayOwner(port); got != "" {
+		t.Errorf("a stopped server still owns the port: %q", got)
+	}
+	if held, _ := h.heldPort("ws-app", dp("ws-app")); held != nil {
+		t.Errorf("a port nobody relays reads held: %+v", held)
+	}
+}
+
+// freePort is a loopback port nothing listens on right now.
+func freePort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	return ln.Addr().(*net.TCPAddr).Port
 }

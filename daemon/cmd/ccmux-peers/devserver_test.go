@@ -123,3 +123,26 @@ func TestDevStateWordsAndAges(t *testing.T) {
 		t.Errorf("unknown = %q", got)
 	}
 }
+
+// A stop waits for the unit, which may take longer than the shim's usual
+// ten seconds: the dev server's calls get their own limit, and the shim's
+// other calls keep theirs.
+func TestDevServerCallsOutlastASlowStop(t *testing.T) {
+	a := &app{paneID: "pane-1", name: "app"}
+	a.daemon = newDaemonClient("http://127.0.0.1:1", "tok")
+	d := a.devClient()
+	if d.http.Timeout < 45*time.Second {
+		t.Errorf("a dev server call gives up after %s: a unit gets 15 s to stop before it is killed", d.http.Timeout)
+	}
+	if url, token := d.target(); url != "http://127.0.0.1:1" || token != "tok" {
+		t.Errorf("the call goes to %q with %q", url, token)
+	}
+	if a.daemon.http.Timeout != 10*time.Second {
+		t.Errorf("the shim's other calls now wait %s", a.daemon.http.Timeout)
+	}
+	// A pane on a member host asks its own daemon, not the hub's bus.
+	a.localURL, a.localToken = "http://127.0.0.1:2", "local"
+	if url, token := a.devClient().target(); url != "http://127.0.0.1:2" || token != "local" {
+		t.Errorf("with a daemon of its own the call goes to %q with %q", url, token)
+	}
+}

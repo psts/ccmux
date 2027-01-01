@@ -13,7 +13,7 @@
   const el = (tag, cls, text) => window.ccmuxThreadView.el(tag, cls, text);
   const add = (parent, ...kids) => { for (const k of kids) if (k) parent.appendChild(k); return parent; };
   const enc = encodeURIComponent;
-  const LOG_MS = 2000, LOG_LINES = 300;
+  const LOG_MS = 2000, LOG_LINES = 300, RETRY_MS = 5000;
 
   function button(label, cls, onclick, title) {
     const b = el("button", cls, label);
@@ -33,7 +33,7 @@
     const log = { ws: null, lines: null, error: "", gen: 0 };
 
     const entry = (ws) => {
-      if (!seen.has(ws.id)) seen.set(ws.id, { st: null, stamp: "", busy: false, said: "" });
+      if (!seen.has(ws.id)) seen.set(ws.id, { st: null, stamp: "", busy: false, said: "", retry: null });
       return seen.get(ws.id);
     };
     const path = (ws) => `/v1/workspaces/${enc(ws.id)}/dev-server`;
@@ -69,6 +69,10 @@
       const e = entry(ws);
       const stamp = D.stamp(ws);
       if (e.stamp !== stamp) { e.stamp = stamp; read(ws); }
+      // A read that failed is tried again while the line is on screen: the
+      // lists' stamp does not move for a server whose state is steady, so
+      // without this one dropped answer would stay "could not be read".
+      if (e.st && e.st.error && !e.retry) e.retry = d.later(() => { e.retry = null; read(ws); }, RETRY_MS);
       const v = D.view(e.st, ws, d.now());
       box.textContent = "";
       const head = add(el("div", "dev-head"),

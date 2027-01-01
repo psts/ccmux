@@ -133,7 +133,8 @@ func (s *Server) devServerLog(w http.ResponseWriter, r *http.Request) {
 }
 
 // paneDevReq is what a session may send: the action, its own name on the
-// bus, and how much of the log it wants. Nothing else.
+// bus (used only when the daemon has no name for it), and how much of the
+// log it wants. Nothing else.
 type paneDevReq struct {
 	Action string `json:"action"`
 	By     string `json:"by"`
@@ -159,8 +160,10 @@ func (s *Server) paneDevServer(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusForbidden, "not-for-you", why)
 		return
 	}
-	if by := strings.TrimSpace(req.By); by != "" {
-		name = by
+	// The name is the one the daemon knows the session by. What the caller
+	// says of itself only fills in for a session that has none.
+	if name == "" {
+		name = strings.TrimSpace(req.By)
 	}
 	body, err := s.paneDevAct(wsID, req, devserver.Who{Name: name, Kind: devserver.Session})
 	if err != nil {

@@ -53,12 +53,18 @@ func (h *devHost) ownPorts(id string, dp manager.DevPorts, walled bool) []int {
 }
 
 // heldPort is a mapped port of the repo that somebody else serves: another
-// repo, an open session of this one, or a walled session of this one.
+// repo (open, or walled and answering through the relay), an open session
+// of this one, or a walled session of this one.
 func (h *devHost) heldPort(id string, dp manager.DevPorts) (*devserver.Holder, error) {
 	mapped := map[int]bool{}
 	for _, hn := range dp.Hostnames {
 		if hn.HeldBy != "" {
 			return &devserver.Holder{By: "repo", Name: hn.HeldBy, Port: hn.Port}, nil
+		}
+		// Another repo's walled server: the scan sees neither it nor the
+		// relay that answers for it on this host.
+		if owner := h.relayOwner(hn.Port); owner != "" && owner != id {
+			return &devserver.Holder{By: "repo", Name: h.repoName(owner), Port: hn.Port}, nil
 		}
 		mapped[hn.Port] = true
 		if hn.LivePort != 0 {
@@ -71,6 +77,14 @@ func (h *devHost) heldPort(id string, dp manager.DevPorts) (*devserver.Holder, e
 		}
 	}
 	return h.heldInWalledSession(id, dp)
+}
+
+// repoName is a repo's name, its id when it is gone.
+func (h *devHost) repoName(id string) string {
+	if ws := h.mgr.Workspace(id); ws != nil {
+		return ws.Name
+	}
+	return id
 }
 
 // paneName is what to call the session behind a pane.

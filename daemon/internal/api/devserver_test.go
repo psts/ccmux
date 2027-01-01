@@ -123,11 +123,17 @@ func TestDevServerRequestThatCarriesACommandIsRefused(t *testing.T) {
 
 func TestDevServerSessionDoorActsOnItsOwnRepoOnly(t *testing.T) {
 	k, dev := devRig(t)
+	// The name recorded is the one the daemon knows the session by, whatever
+	// the caller says of itself: "Pat" in the body does not make it a person.
+	name := func(pane string) string { info, _ := k.mgr.RunnerPane(pane); return info.Name }
 	cases := []struct{ pane, body, want string }{
-		{"dp-main", `{"action":"restart","by":"app"}`, "restart ws-app by app (session)"},
-		{"dp-co", `{"action":"start","by":"app-agy"}`, "start ws-app by app-agy (session)"},
-		{"dp-help", `{"action":"stop","by":"blog-for-app"}`, "stop ws-blog by blog-for-app (session)"},
+		{"dp-main", `{"action":"restart","by":"Pat"}`, "restart ws-app by " + name("dp-main") + " (session)"},
+		{"dp-co", `{"action":"start","by":"app-agy"}`, "start ws-app by " + name("dp-co") + " (session)"},
+		{"dp-help", `{"action":"stop"}`, "stop ws-blog by " + name("dp-help") + " (session)"},
 		{"dp-main", `{"action":"status"}`, "status ws-app"},
+	}
+	if name("dp-main") == "" || name("dp-main") == "Pat" || name("dp-main") == name("dp-co") {
+		t.Fatalf("the sessions' own names = %q, %q", name("dp-main"), name("dp-co"))
 	}
 	for _, c := range cases {
 		dev.calls = nil

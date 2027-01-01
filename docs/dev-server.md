@@ -88,9 +88,13 @@ it: the person's page and the repo's sessions call the same actions.
   - a task builder (it has ports of its own), a role agent and a planner are
     refused with a sentence, and so is a caller whose session row cannot be
     read;
+  - who did it is the name the daemon knows the session by, not the `by`
+    the caller sends (that only fills in for a session with no name);
   - in a repo with walls the server runs behind the same walls (below).
 - The tool is `dev_server` in the bus shim (`cmd/ccmux-peers/devserver.go`).
   The shim sends the action, the line count and its bus name, nothing else.
+  Its calls may take 60 seconds, not the shim's usual 10: a stop waits for
+  the unit, which gets 15 seconds before it is killed.
 - **Sessions are told** in the bus context (`buscontext/devserver.go`,
   `Reader.DevServer`): ccmux runs this repo's dev server, use the tool, never
   start your own in the background. It is in every form `Fit` sends, the
@@ -115,6 +119,10 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
 - **Open only where its repo's sessions are open:** global Sandbox off, or the
   repo's mode Off. Settings or a repo policy that cannot be read refuse the
   start, and so does a host that cannot wall. "Open" is never guessed.
+- **It follows the repo's policy as it is now, not the caller's own walls.**
+  A session that still runs walled in a repo a person has since switched to
+  Off starts the server open. That is the person's switch taking effect; the
+  session's own next start is open too.
 - **The walls are a state, not a check at the start.** The boot's restore and
   a restart go through the same gate. A server that runs open in a repo whose
   sandbox is then switched on is stopped by the watch (walls that cannot be
@@ -129,6 +137,11 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
     port answers on this host as an open server's does. A port that does not
     answer inside gets no listener: one would take every connection and read
     as a server that is up.
+  - **A relayed port has one owner** (`devHost.relayed`). The listener scan
+    sees neither a walled server nor the relay, so a second repo that maps
+    the same port is refused by name from the relay's own record
+    (`heldPort`), and the port stays with the server that holds it for as
+    long as that one answers.
   - The repo's own ports are never in the server's own
     `AllowedLoopbackPorts`: the bridge would take the port inside and the
     server could not bind it.
@@ -164,7 +177,8 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
   stamp moved, the repo's state. Nothing on the page polls a unit. A server a
   session runs by hand reads `stopped` in the short form: only the full read
   looks into the sessions.
-- A state that could not be read is drawn as that, never as Stopped.
+- A state that could not be read is drawn as that, never as Stopped, and is
+  asked for again every five seconds while the line is on screen.
 
 ## Removing a repo
 

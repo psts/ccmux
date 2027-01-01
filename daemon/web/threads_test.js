@@ -5771,14 +5771,32 @@ test("a refused start says why on the line, and a repo with no command links to 
   assert.equal(none.$("hosts-sheet").querySelector(".sheet-title").textContent, "app · hostnames");
 });
 
-test("a dev server state that cannot be read is not drawn as stopped", async () => {
+test("a dev server state that cannot be read is not drawn as stopped, and is read again", async () => {
+  let down = true;
   const p = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
-    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => ({ fail: 500, error: "database is locked" })],
+    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => (down ? { fail: 500, error: "database is locked" } : devRunning)],
   ] });
-  const line = p.$("repo-dash").querySelector(".dash-dev");
-  assert.equal(line.querySelector(".dev-state").textContent, "Could not be read");
-  assert.match(line.querySelector(".dev-sub").textContent, /database is locked/);
-  assert.deepEqual(line.querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent), []);
+  const line = () => p.$("repo-dash").querySelector(".dash-dev");
+  assert.equal(line().querySelector(".dev-state").textContent, "Could not be read");
+  assert.match(line().querySelector(".dev-sub").textContent, /database is locked/);
+  assert.deepEqual(line().querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent), []);
+  const reads = () => p.book.calls.filter((c) => c.method === "GET" && c.url === "/v1/workspaces/ws1/dev-server").length;
+  const retries = () => p.book.timers.filter((t) => t.ms === 5000);
+  assert.equal(retries().length, 1, "one retry is waiting, however often the page draws");
+  // Still down: it asks again, once, and waits again.
+  retries().pop().fn();
+  await p.settle();
+  assert.equal(reads(), 2);
+  assert.equal(line().querySelector(".dev-state").textContent, "Could not be read");
+  // The daemon answers: the line is right, and nothing asks any more.
+  down = false;
+  retries().pop().fn();
+  await p.settle();
+  assert.equal(line().querySelector(".dev-state").textContent, "Running");
+  const after = retries().length;
+  await p.settle();
+  assert.equal(retries().length, after, "a state that was read is not asked for again");
+  assert.equal(reads(), 3);
 });
 
 test("Log opens the end of the dev server's output and reads it again while open", async () => {

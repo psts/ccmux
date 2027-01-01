@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 )
@@ -86,10 +87,29 @@ func (a *app) toolDevServer(args json.RawMessage) any {
 		DevServer devState `json:"devServer"`
 		Log       []string `json:"log"`
 	}
-	if err := a.daemon.post("/v1/panes/"+a.paneID+"/dev-server", body, &resp); err != nil {
+	if err := a.devClient().post("/v1/panes/"+a.paneID+"/dev-server", body, &resp); err != nil {
 		return toolText("Dev server: "+err.Error(), true)
 	}
 	return toolText(devServerText(in.Action, resp.Message, resp.DevServer, resp.Log, time.Now()), false)
+}
+
+// devCallWithin is the longest one call may take. A stop waits for the
+// unit, which gets 15 seconds before it is killed; a restart stops and then
+// starts, and asks every walled session of the repo about its ports on the
+// way. The shim's usual ten seconds would give up on a stop that worked.
+const devCallWithin = 60 * time.Second
+
+// devClient is the daemon client for the dev server's calls: the pane's
+// own daemon, which is the one that runs its repo's units, with the longer
+// limit.
+func (a *app) devClient() *daemonClient {
+	url, token := a.localURL, a.localToken
+	if url == "" {
+		url, token = a.daemon.target()
+	}
+	d := newDaemonClient(url, token)
+	d.http = &http.Client{Timeout: devCallWithin}
+	return d
 }
 
 // devServerText is the answer: what the action did, the state in a few
