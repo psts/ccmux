@@ -1,0 +1,198 @@
+package devserver
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// startGrace is how long a unit that runs with no port seen reads
+// "starting". After it the unit reads running, with no port: a server
+// whose port ccmux cannot see is still a running server.
+const startGrace = 90 * time.Second
+
+// tailLines is how much of the log a failed server's state carries.
+const tailLines = 15
+
+// Status reads a repo's dev server now: the unit from systemd, the ports
+// from the host, the record from the daemon's own store.
+func (s *Service) Status(id string) (Status, error) {
+	repo, err := s.repo(id)
+	if err != nil {
+		return Status{}, err
+	}
+	return s.status(repo), nil
+}
+
+// status never fails: what could not be read is in Why, and a unit that
+// could not be read is Unknown.
+func (s *Service) status(repo Repo) Status {
+	st := Status{State: Stopped}
+	var cmdErr error
+	st.Command, st.Source, cmdErr = s.host.Command(repo.ID)
+	if rec, err := s.store.Load(repo.ID); err == nil {
+		st.Wanted, st.Last = rec.Wanted, rec.Last
+	}
+	if s.units == nil {
+		st.Why = "this daemon runs no dev servers: " + s.paths.Off
+		return st
+	}
+	unit, err := s.units.State(s.paths.Unit(repo.ID))
+	if err != nil {
+		st.State, st.Why = Unknown, "systemd did not say whether it runs: "+err.Error()
+		return st
+	}
+	if unit.Dead() {
+		s.deadStatus(repo, unit, &st)
+		if cmdErr != nil {
+			st.Why = "its dev command could not be read: " + cmdErr.Error()
+		}
+		return st
+	}
+	s.liveStatus(repo, unit, &st)
+	return st
+}
+
+// liveStatus fills in a unit that runs, or is on its way up or down.
+func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
+	spec, _ := s.readSpec(repo.ID)
+	st.Walls = spec.Walls
+	if !unit.Since.IsZero() {
+		st.Since = unit.Since.UnixMilli()
+	}
+	ports, err := s.host.Ports(repo.ID, spec.Walls != "")
+	if err != nil {
+		st.Why = "its ports could not be read: " + err.Error()
+	}
+	st.Ports = ports.Own
+	st.State = stateOf(unit, ports.Own, s.now())
+	if _, sig, err := s.host.Mode(repo); err == nil && sig != spec.WallsSig {
+		st.Stale = true
+	}
+}
+
+// deadStatus fills in a unit that does not run: how it ended, who holds
+// its ports instead, and what stands in the way of a start.
+func (s *Service) deadStatus(repo Repo, unit UnitState, st *Status) {
+	if unit.Active == "failed" {
+		st.State, st.Result, st.ExitCode = Failed, unit.Result, unit.ExitStatus
+		st.Tail, _ = tail(s.paths.Log(repo.ID), tailLines)
+	}
+	if ports, err := s.host.Ports(repo.ID, false); err == nil && ports.Held != nil {
+		st.Held = ports.Held
+		if ports.Held.By == Session {
+			st.State = External
+		}
+	}
+	switch {
+	case st.Command == "":
+		st.Why = "No dev command: none is saved and none was found in the repo's files."
+	case st.Held != nil:
+	default:
+		if _, _, err := s.host.Mode(repo); err != nil {
+			st.Why = err.Error()
+		}
+	}
+}
+
+// stateOf is the state of a unit that is not dead.
+func stateOf(unit UnitState, ports []int, now time.Time) string {
+	switch {
+	case unit.Active == "deactivating":
+		return Stopping
+	case unit.Active == "activating" || unit.Active == "reloading":
+		return Starting
+	case len(ports) > 0:
+		return Running
+	case !unit.Since.IsZero() && now.Sub(unit.Since) < startGrace:
+		return Starting
+	}
+	return Running
+}
+
+// listed is the part of a state the lists carry for every repo: enough for
+// a dot and a menu entry. Nil for a repo with nothing to show.
+func listed(st Status) *Status {
+	if st.State == Stopped && !st.Wanted && st.Last == nil {
+		return nil
+	}
+	return &Status{State: st.State, Ports: st.Ports, Wanted: st.Wanted, Last: st.Last, ExitCode: st.ExitCode, Held: st.Held, Stale: st.Stale}
+}
+
+// publish reads a repo's state and hands it to the lists when it differs
+// from what they were last given.
+func (s *Service) publish(repo Repo) Status {
+	st := s.status(repo)
+	short := listed(st)
+	sig, _ := json.Marshal(short)
+	s.mu.Lock()
+	changed := s.seen[repo.ID] != string(sig)
+	s.seen[repo.ID] = string(sig)
+	s.mu.Unlock()
+	if changed {
+		s.host.Changed(repo.ID, short)
+	}
+	return st
+}
+
+// Log is the end of a repo's dev server log, at most lines lines.
+func (s *Service) Log(id string, lines int) ([]string, error) {
+	repo, err := s.repo(id)
+	if err != nil {
+		return nil, err
+	}
+	if lines <= 0 || lines > 1000 {
+		lines = 200
+	}
+	out, err := tail(s.paths.Log(repo.ID), lines)
+	if os.IsNotExist(err) {
+		return []string{}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%s's dev server log could not be read: %w", repo.Name, err)
+	}
+	return out, nil
+}
+
+// tailBytes is how far back from the end of a log a tail reads.
+const tailBytes = 256 << 10
+
+// ansi matches the colour and cursor codes a server prints for a terminal.
+var ansi = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07|\x1b[@-Z\\-_]`)
+
+// tail reads the last lines of a log, without its terminal codes.
+func tail(path string, lines int) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	from := info.Size() - tailBytes
+	if from < 0 {
+		from = 0
+	}
+	data, err := io.ReadAll(io.NewSectionReader(f, from, info.Size()-from))
+	if err != nil {
+		return nil, err
+	}
+	text := strings.ReplaceAll(ansi.ReplaceAllString(string(data), ""), "\r", "")
+	all := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if from > 0 && len(all) > 1 {
+		all = all[1:] // the first line is cut somewhere in its middle
+	}
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	if len(all) == 1 && all[0] == "" {
+		return []string{}, nil
+	}
+	return all, nil
+}
