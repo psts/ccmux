@@ -83,15 +83,6 @@ type Holder struct {
 	Port int    `json:"port"`
 }
 
-// Ports is what is known of a repo's ports right now.
-type Ports struct {
-	// Own are the ports the repo's dev server unit holds.
-	Own []int
-	// Held is a mapped port that is not the unit's to take: a session of
-	// the repo serves it, or another repo does. Nil when none is.
-	Held *Holder
-}
-
 // Walls is how a repo's dev server must run. Mode "" is open; any other
 // mode runs the command through Argv (the sandbox launcher and its spec)
 // with Env added. Sig changes when the walls a start would build change.
@@ -110,9 +101,16 @@ type Host interface {
 	// Command is what starts the repo's dev server: the saved command, else
 	// the one found in the repo's files; "" when there is none.
 	Command(id string) (command, source string, err error)
-	// Ports reads who holds the repo's ports. walled says the unit runs
-	// behind walls, where its ports are seen another way.
-	Ports(id string, walled bool) (Ports, error)
+	// Own is the ports the repo's dev server unit holds. walled says the
+	// unit runs behind walls, where its ports are seen another way. It is
+	// asked every few seconds while a server runs, so it asks only the unit.
+	Own(id string, walled bool) []int
+	// Held is a mapped port of the repo that is not the unit's to take: a
+	// session of the repo serves it, or another repo does. Nil when none
+	// is. It may ask every session of the repo, so it is asked only before
+	// a start and for a full read of a server that is off. An error is
+	// "could not tell", which is never "nobody".
+	Held(id string) (*Holder, error)
 	// Mode reads how the repo's server must run now, and changes nothing:
 	// its sandbox mode ("" is open) and a mark of what its walls would be
 	// built from. An error is "could not tell", which is never "open".
@@ -320,11 +318,11 @@ func (s *Service) start(repo Repo, who Who) (string, error) {
 }
 
 func (s *Service) alreadyRunning(repo Repo, unit UnitState) string {
-	ports, _ := s.host.Ports(repo.ID, s.runningWalls(repo.ID) != "")
-	if len(ports.Own) == 0 {
+	own := s.host.Own(repo.ID, s.runningWalls(repo.ID) != "")
+	if len(own) == 0 {
 		return fmt.Sprintf("%s's dev server is already %s", repo.Name, stateOf(unit, nil, s.now()))
 	}
-	return fmt.Sprintf("%s's dev server is already running (%s)", repo.Name, portsText(ports.Own))
+	return fmt.Sprintf("%s's dev server is already running (%s)", repo.Name, portsText(own))
 }
 
 // next is what a start would run, once every gate has said yes.
@@ -348,12 +346,12 @@ func (s *Service) gate(repo Repo, action string) (next, error) {
 	if err != nil {
 		return next{}, refuse(Walled, "%s's dev server was not started: %v", repo.Name, err)
 	}
-	ports, err := s.host.Ports(repo.ID, walls.Mode != "")
+	held, err := s.host.Held(repo.ID)
 	if err != nil {
 		return next{}, refuse(NotRead, "who holds %s's ports could not be read, so no second server is risked: %v", repo.Name, err)
 	}
-	if ports.Held != nil {
-		return next{}, heldRefusal(repo, *ports.Held, action)
+	if held != nil {
+		return next{}, heldRefusal(repo, *held, action)
 	}
 	return next{command: command, walls: walls}, nil
 }
@@ -419,11 +417,11 @@ func (s *Service) stop(repo Repo, who Who) (string, error) {
 }
 
 func (s *Service) heldBySession(repo Repo) *Holder {
-	ports, err := s.host.Ports(repo.ID, false)
-	if err != nil || ports.Held == nil || ports.Held.By != Session {
+	held, err := s.host.Held(repo.ID)
+	if err != nil || held == nil || held.By != Session {
 		return nil
 	}
-	return ports.Held
+	return held
 }
 
 // restart stops the unit's server and starts it again. Every gate is

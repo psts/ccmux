@@ -140,7 +140,7 @@ shows what this host allows with the command that fixes what it lacks.
   - **A repo's dev server runs behind its repo's walls (task #402,
     `cmd/ccmuxd/devsandbox.go`, [dev-server.md](dev-server.md)):** it is its
     own unit, walled as a session of the repo that is nobody's (the repo's
-    mode, no GitHub push, no ssh, no Claude login), through a pane-style spec
+    mode, no GitHub push, no ssh, no Claude login, no chrome-pool), through a pane-style spec
     (`<state>/pane-sandbox/dev-<hash>.sandbox.json`). Its `dev-mux.sock`
     comes first in the repo's dev-mux list, and a `devhost.Relay` of its own
     makes each mapped port that answers inside answer on `127.0.0.1:<port>`

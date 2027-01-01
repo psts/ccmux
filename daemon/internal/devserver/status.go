@@ -76,12 +76,8 @@ func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
 	if !unit.Since.IsZero() {
 		st.Since = unit.Since.UnixMilli()
 	}
-	ports, err := s.host.Ports(repo.ID, spec.Walls != "")
-	if err != nil {
-		st.Why = "its ports could not be read: " + err.Error()
-	}
-	st.Ports = ports.Own
-	st.State = stateOf(unit, ports.Own, s.now())
+	st.Ports = s.host.Own(repo.ID, spec.Walls != "")
+	st.State = stateOf(unit, st.Ports, s.now())
 	if _, sig, err := s.host.Mode(repo); err == nil && sig != spec.WallsSig {
 		st.Stale = true
 	}
@@ -97,9 +93,9 @@ func (s *Service) deadStatus(repo Repo, unit UnitState, held bool, st *Status) {
 	if !held {
 		return
 	}
-	if ports, err := s.host.Ports(repo.ID, false); err == nil && ports.Held != nil {
-		st.Held = ports.Held
-		if ports.Held.By == Session {
+	if held, err := s.host.Held(repo.ID); err == nil && held != nil {
+		st.Held = held
+		if held.By == Session {
 			st.State = External
 		}
 	}

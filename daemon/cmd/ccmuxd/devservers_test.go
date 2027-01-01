@@ -107,7 +107,18 @@ func TestADevServerRunsBehindItsReposWalls(t *testing.T) {
 	if !r.sb.host.Last().SrtReady() {
 		t.Skip("host lacks bwrap or socat")
 	}
+	r.sb.chromePoolURL = "http://127.0.0.1:8930"
 	r.policy(t, walls.RepoPolicy{Mode: walls.RepoModeStandard, AllowedPorts: []int{3000, 5432}, SSHOptIn: walls.SSHOptInAgent})
+	// A session of the same repo is bridged to chrome-pool: the server's
+	// sandbox is built from the same plan and must still leave it out.
+	res, _, err := r.sb.devPolicy(r.app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := r.sb.loopbackPlan(devSession(r.app), res)
+	if err != nil || !slices.Contains(plan.ports, 8930) {
+		t.Fatalf("the repo's sessions are not bridged to chrome-pool in this rig: %v, %v", plan.ports, err)
+	}
 
 	mode, sig, err := r.sb.devMode(r.app)
 	if err != nil || mode != "standard" || sig == "" {
@@ -130,6 +141,9 @@ func TestADevServerRunsBehindItsReposWalls(t *testing.T) {
 	// the repo's other allowed port, the daemon and the sibling repo's are.
 	if slices.Contains(spec.AllowedLoopbackPorts, 3000) {
 		t.Errorf("its own port 3000 is bridged: %v", spec.AllowedLoopbackPorts)
+	}
+	if slices.Contains(spec.AllowedLoopbackPorts, 8930) {
+		t.Errorf("chrome-pool's port is bridged into a dev server: %v", spec.AllowedLoopbackPorts)
 	}
 	for _, port := range []int{5432, 7900, 8000} {
 		if !slices.Contains(spec.AllowedLoopbackPorts, port) {
@@ -324,7 +338,23 @@ func TestAWalledSessionsOwnServerIsFound(t *testing.T) {
 	if own := h.ownPorts("ws-app", dp, true); !slices.Equal(own, []int{3000}) {
 		t.Errorf("a walled unit's ports = %v", own)
 	}
-	// Sessions that cannot be read: an error, never "nobody".
+	// A session whose spec is there and cannot be read: an error, since
+	// which ports it carries out is unknown. One whose spec is gone is on
+	// its way down and serves nothing.
+	r.session(t, h, store.RunnerSession{ID: "s-a-broken", PaneID: "p-broken", Kind: store.SessionCoworker, Title: "app-broken"}, true)
+	if err := os.WriteFile(h.paths.SandboxFile("s-a-broken"), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := h.heldPort("ws-app", dp); err == nil {
+		t.Errorf("a sandbox spec that cannot be read passed as %+v", held)
+	}
+	if err := os.Remove(h.paths.SandboxFile("s-a-broken")); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := h.heldPort("ws-app", dp); err != nil || held == nil || held.Name != "app-codex" {
+		t.Errorf("with that session gone: %+v, %v", held, err)
+	}
+	// Sessions that cannot be read at all: an error, never "nobody".
 	h.sessionMux = func(string) (string, bool, error) { return "", false, errors.New("stat: permission denied") }
 	if _, err := h.heldPort("ws-app", dp); err == nil {
 		t.Error("sessions that could not be read passed as nobody holding the port")

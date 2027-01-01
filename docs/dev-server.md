@@ -63,7 +63,10 @@ it: the person's page and the repo's sessions call the same actions.
   listens in its sandbox's own network, which the scan never sees, so each is
   asked through its `dev-mux.sock` (`cmd/ccmuxd/devports.go`). A port that
   session's sandbox carries out to the host is skipped: what answers there is
-  not the session's own server. Sessions that cannot be read refuse the start.
+  not the session's own server. Sessions that cannot be read refuse the start,
+  and so does a session's sandbox spec that is there and cannot be read. The
+  sessions are asked before a start and for a full read of a server that is
+  off, never by the watch's passes.
 - **Its ports are the repo's.** The unit carries `CCMUX_PANE_ID=dev-<repo id>`
   and the listener scan files what it holds under the repo
   (`manager.fileListenersLocked`), so hostnames route to it, a port it moved
@@ -114,8 +117,10 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
   (`resolveSessionPolicy`, `buildPaneSrtSpec`), for a session of the repo that
   is nobody's: no role, no kind, the repo's own mode (Standard or Strict). The
   command runs through `srtwrap`, as a walled pane's does.
-- **Never wider than a session's:** no GitHub push, no ssh whatever the repo's
-  `sshOptIn` says, no Claude login.
+- **Never wider than a session's, and narrower where a server has no use for
+  what a session has:** no GitHub push, no ssh whatever the repo's `sshOptIn`
+  says, no Claude login, and no bridge to chrome-pool's port (whoever reaches
+  that can run code on the host, outside every wall).
 - **Open only where its repo's sessions are open:** global Sandbox off, or the
   repo's mode Off. Settings or a repo policy that cannot be read refuse the
   start, and so does a host that cannot wall. "Open" is never guessed.

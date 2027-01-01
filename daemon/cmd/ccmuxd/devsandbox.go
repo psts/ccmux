@@ -21,7 +21,8 @@ import (
 // walls, the server runs behind the same ones: its sandbox is built by the
 // functions that build a session's, for a session of the repo that is
 // nobody's (no role, no kind), with the repo's own mode. It is never wider
-// than a session's: no GitHub push, no ssh, no Claude login.
+// than a session's, and narrower where a server has no use for what a
+// session has: no GitHub push, no ssh, no Claude login, no chrome-pool.
 //
 // Its files live with the pane sandboxes' (panesandbox.go), which every
 // walled unit is already kept out of. Its own loopback is reached through
@@ -140,20 +141,26 @@ func (s *sandbox) devSrtSpec(repo devserver.Repo) (*walls.SrtSpec, map[string]st
 }
 
 // narrowDevSpec turns a session's sandbox into a dev server's: the socket
-// the host reaches its loopback through, no GitHub push, and none of the
-// repo's own ports carried out to the host. A bridged port is taken inside
+// the host reaches its loopback through, no GitHub push, no way to
+// chrome-pool, and none of the repo's own ports carried out to the host. A bridged port is taken inside
 // the sandbox by the bridge, so the server could not bind it; and what it
 // would reach on the host is the relay back into this same sandbox.
 func (s *sandbox) narrowDevSpec(spec *walls.SrtSpec, dp devSandboxPaths, wsID string) error {
 	spec.GitHubPush = false
-	own := map[int]bool{}
+	drop := map[int]bool{}
 	if ports, ok := s.mgr.DevPorts(wsID); ok {
 		for _, h := range ports.Hostnames {
-			own[h.Port] = true
+			drop[h.Port] = true
 		}
 	}
-	spec.AllowedLoopbackPorts = slices.DeleteFunc(spec.AllowedLoopbackPorts, func(p int) bool { return own[p] })
-	spec.LoopbackPortMaps = slices.DeleteFunc(spec.LoopbackPortMaps, func(m walls.LoopbackPortMap) bool { return own[m.LocalPort] })
+	// chrome-pool's port, which a Standard session is bridged to: whoever
+	// reaches it can run code on the host, outside every wall, and a dev
+	// server drives no browser.
+	if p, ok := walls.LoopbackPort(s.chromePoolURL); ok {
+		drop[p] = true
+	}
+	spec.AllowedLoopbackPorts = slices.DeleteFunc(spec.AllowedLoopbackPorts, func(p int) bool { return drop[p] })
+	spec.LoopbackPortMaps = slices.DeleteFunc(spec.LoopbackPortMaps, func(m walls.LoopbackPortMap) bool { return drop[m.LocalPort] || drop[m.HostPort] })
 	if err := spec.OpenDaemonDirs(dp.sockDir); err != nil {
 		return err
 	}

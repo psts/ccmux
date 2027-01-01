@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"os"
 
 	"ccmux.dev/ccmuxd/internal/devhost"
 	"ccmux.dev/ccmuxd/internal/devserver"
@@ -19,16 +20,22 @@ import (
 // network, which the scan never sees: it is asked through its dev-mux
 // socket, port by port.
 
-func (h *devHost) Ports(id string, walled bool) (devserver.Ports, error) {
+// Own is devserver.Host.Own: the unit's ports, asked of the unit alone.
+func (h *devHost) Own(id string, walled bool) []int {
 	dp, ok := h.mgr.DevPorts(id)
 	if !ok {
-		return devserver.Ports{}, errors.New("unknown repo")
+		return nil
 	}
-	held, err := h.heldPort(id, dp)
-	if err != nil {
-		return devserver.Ports{}, err
+	return h.ownPorts(id, dp, walled)
+}
+
+// Held is devserver.Host.Held.
+func (h *devHost) Held(id string) (*devserver.Holder, error) {
+	dp, ok := h.mgr.DevPorts(id)
+	if !ok {
+		return nil, errors.New("unknown repo")
 	}
-	return devserver.Ports{Own: h.ownPorts(id, dp, walled), Held: held}, nil
+	return h.heldPort(id, dp)
 }
 
 // ownPorts is what the repo's dev server unit listens on: every port of
@@ -115,7 +122,11 @@ func (h *devHost) heldInWalledSession(id string, dp manager.DevPorts) (*devserve
 		if !walled {
 			continue
 		}
-		if port := h.answersIn(sess, socket, dp); port != 0 {
+		port, err := h.answersIn(sess, socket, dp)
+		if err != nil {
+			return nil, fmt.Errorf("session %s's sandbox spec: %w", sess.ID, err)
+		}
+		if port != 0 {
 			return &devserver.Holder{By: devserver.Session, Name: sessionName(sess), Port: port}, nil
 		}
 	}
@@ -123,18 +134,23 @@ func (h *devHost) heldInWalledSession(id string, dp manager.DevPorts) (*devserve
 }
 
 // answersIn is the first mapped port a walled session serves itself, 0 for
-// none.
-func (h *devHost) answersIn(sess store.RunnerSession, socket string, dp manager.DevPorts) int {
+// none. A spec that is gone is a session on its way down, which serves
+// nothing; one that is there and cannot be read is an error: which ports
+// it carries out to the host is then unknown, and so is who answers.
+func (h *devHost) answersIn(sess store.RunnerSession, socket string, dp manager.DevPorts) (int, error) {
 	bridged, err := bridgedPorts(h.paths.SandboxFile(sess.ID))
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
 	if err != nil {
-		return 0 // no spec to read: the session is on its way down
+		return 0, err
 	}
 	for _, hn := range dp.Hostnames {
 		if !bridged[hn.Port] && devhost.ProbeTarget(devhost.Target{UnixSocket: socket, TargetPort: hn.Port}) {
-			return hn.Port
+			return hn.Port, nil
 		}
 	}
-	return 0
+	return 0, nil
 }
 
 func sessionName(sess store.RunnerSession) string {

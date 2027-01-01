@@ -103,18 +103,27 @@ func (f *fakeUnits) count(m map[string]int, unit string) int {
 	return m[unit]
 }
 
+// fakePorts is what a test says of a repo's ports: the unit's own, and a
+// mapped port somebody else holds.
+type fakePorts struct {
+	Own  []int
+	Held *Holder
+}
+
 // fakeHost is the daemon around the service.
 type fakeHost struct {
 	mu       sync.Mutex
 	repos    map[string]Repo
 	command  string
-	ports    Ports
+	ports    fakePorts
 	portsErr error
-	mode     string
-	sig      string
-	wallsErr error
-	changed  map[string][]*Status
-	told     []string
+	// ownAsked and heldAsked count the reads of the ports.
+	ownAsked, heldAsked int
+	mode                string
+	sig                 string
+	wallsErr            error
+	changed             map[string][]*Status
+	told                []string
 }
 
 func (h *fakeHost) Repo(id string) (Repo, bool) { r, ok := h.repos[id]; return r, ok }
@@ -128,10 +137,17 @@ func (h *fakeHost) Repos() []Repo {
 func (h *fakeHost) Command(string) (string, string, error) {
 	return h.command, "package.json", nil
 }
-func (h *fakeHost) Ports(string, bool) (Ports, error) {
+func (h *fakeHost) Own(string, bool) []int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.ports, h.portsErr
+	h.ownAsked++
+	return h.ports.Own
+}
+func (h *fakeHost) Held(string) (*Holder, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.heldAsked++
+	return h.ports.Held, h.portsErr
 }
 func (h *fakeHost) Mode(Repo) (string, string, error) {
 	h.mu.Lock()
@@ -273,7 +289,7 @@ func TestStartWritesSpecAndStartsTheUnit(t *testing.T) {
 func TestRunningShowsItsPorts(t *testing.T) {
 	r := newRig(t)
 	r.do(t, "start", pat)
-	r.host.ports = Ports{Own: []int{3000}}
+	r.host.ports = fakePorts{Own: []int{3000}}
 	st, err := r.svc.Status(repoA)
 	if err != nil || st.State != Running || len(st.Ports) != 1 || st.Ports[0] != 3000 {
 		t.Errorf("status = %+v, %v", st, err)
@@ -388,7 +404,7 @@ func TestUnreadableSystemctlIsUnknownAndChangesNothing(t *testing.T) {
 func TestDaemonRestartLeavesALiveUnitAlone(t *testing.T) {
 	r := newRig(t)
 	r.do(t, "start", pat)
-	r.host.ports = Ports{Own: []int{3000}}
+	r.host.ports = fakePorts{Own: []int{3000}}
 	// A new daemon: a new service over the same store, units and files.
 	again := New(Config{
 		Paths: r.svc.paths, Units: r.units, Host: r.host, Store: r.store, Exe: "/bin/ccmuxd",
@@ -430,7 +446,7 @@ func TestRebootBringsBackWhatWasOn(t *testing.T) {
 
 func TestPortHeldByASessionStartsNoSecondServer(t *testing.T) {
 	r := newRig(t)
-	r.host.ports = Ports{Held: &Holder{By: Session, Name: "app-s-1", Port: 3000}}
+	r.host.ports = fakePorts{Held: &Holder{By: Session, Name: "app-s-1", Port: 3000}}
 	_, _, err := r.svc.Do(repoA, "start", pat)
 	if refusalCode(err) != PortHeld || !strings.Contains(err.Error(), "already running in app-s-1 (port 3000)") {
 		t.Errorf("start = %v", err)
@@ -453,7 +469,7 @@ func TestPortHeldByASessionStartsNoSecondServer(t *testing.T) {
 
 func TestPortHeldByAnotherRepoIsNamed(t *testing.T) {
 	r := newRig(t)
-	r.host.ports = Ports{Held: &Holder{By: "repo", Name: "backend", Port: 8000}}
+	r.host.ports = fakePorts{Held: &Holder{By: "repo", Name: "backend", Port: 8000}}
 	_, _, err := r.svc.Do(repoA, "start", pat)
 	if refusalCode(err) != PortHeld || !strings.Contains(err.Error(), "port 8000") || !strings.Contains(err.Error(), "held by backend") {
 		t.Errorf("start = %v", err)
@@ -775,5 +791,34 @@ func TestPortsSeenAtTheStartAreNotTrustedYet(t *testing.T) {
 	}
 	if got := stateOf(UnitState{Active: "deactivating", Since: now.Add(-time.Hour)}, []int{3000}, now); got != Stopping {
 		t.Errorf("on its way down: %s", got)
+	}
+}
+
+// While a server runs its state is read every few seconds: that asks the
+// unit for its ports and nobody else. Who else holds a port is a question
+// for a start, and for a full read of a server that is off.
+func TestARunningServersStateAsksOnlyTheUnit(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.host.ports = fakePorts{Own: []int{3000}}
+	r.host.heldAsked, r.host.ownAsked = 0, 0
+	for i := 0; i < 3; i++ {
+		r.svc.pass(false)
+	}
+	if st, _ := r.svc.Status(repoA); st.State != Running {
+		t.Fatalf("state = %s", st.State)
+	}
+	if r.host.heldAsked != 0 || r.host.ownAsked == 0 {
+		t.Errorf("reading a running server asked who else holds its ports %d times (its own: %d)", r.host.heldAsked, r.host.ownAsked)
+	}
+	// Off: the passes still ask nobody, a full read does.
+	r.do(t, "stop", pat)
+	r.host.heldAsked = 0
+	r.svc.pass(true)
+	if r.host.heldAsked != 0 {
+		t.Errorf("a pass over a stopped server asked the sessions %d times", r.host.heldAsked)
+	}
+	if _, err := r.svc.Status(repoA); err != nil || r.host.heldAsked != 1 {
+		t.Errorf("a full read of a stopped server asked %d times, want 1 (%v)", r.host.heldAsked, err)
 	}
 }
