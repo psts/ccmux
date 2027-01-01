@@ -66,7 +66,9 @@ it: the person's page and the repo's sessions call the same actions.
   not the session's own server. Sessions that cannot be read refuse the start,
   and so does a session's sandbox spec that is there and cannot be read. The
   sessions are asked before a start and for a full read of a server that is
-  off, never by the watch's passes.
+  off, never by the watch's passes. When they cannot be asked, a stopped
+  server's state says so, and a stop answers that it could not tell instead
+  of "was not running".
 - **Its ports are the repo's.** The unit carries `CCMUX_PANE_ID=dev-<repo id>`
   and the listener scan files what it holds under the repo
   (`manager.fileListenersLocked`), so hostnames route to it, a port it moved

@@ -405,10 +405,7 @@ func (s *Service) stop(repo Repo, who Who) (string, error) {
 		return "", err
 	}
 	if unit.Dead() {
-		if held := s.heldBySession(repo); held != nil {
-			return "", refuse(PortHeld, "%s's dev server runs in %s (port %d), not under ccmux: stop it there.", repo.Name, held.Name, held.Port)
-		}
-		return fmt.Sprintf("%s's dev server was not running", repo.Name), s.saveWanted(repo.ID, false, "stop", who, false)
+		return s.stopDead(repo, who)
 	}
 	if err := s.halt(repo); err != nil {
 		return "", err
@@ -416,12 +413,19 @@ func (s *Service) stop(repo Repo, who Who) (string, error) {
 	return fmt.Sprintf("Stopped %s's dev server", repo.Name), s.saveWanted(repo.ID, false, "stop", who, true)
 }
 
-func (s *Service) heldBySession(repo Repo) *Holder {
+// stopDead answers a stop of a repo whose own unit does not run. A server
+// one of its sessions runs by hand is not ccmux's to stop, and when the
+// sessions cannot be asked nothing is said to be off: "could not tell" is
+// never "was not running".
+func (s *Service) stopDead(repo Repo, who Who) (string, error) {
 	held, err := s.host.Held(repo.ID)
-	if err != nil || held == nil || held.By != Session {
-		return nil
+	if err != nil {
+		return "", refuse(NotRead, "%s's own dev server unit is not running. Whether one of its sessions runs one by hand could not be read (%v), so nothing was changed.", repo.Name, err)
 	}
-	return held
+	if held != nil && held.By == Session {
+		return "", refuse(PortHeld, "%s's dev server runs in %s (port %d), not under ccmux: stop it there.", repo.Name, held.Name, held.Port)
+	}
+	return fmt.Sprintf("%s's dev server was not running", repo.Name), s.saveWanted(repo.ID, false, "stop", who, false)
 }
 
 // restart stops the unit's server and starts it again. Every gate is

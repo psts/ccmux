@@ -84,16 +84,24 @@ func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
 }
 
 // deadStatus fills in a unit that does not run: how it ended, who holds
-// its ports instead, and what stands in the way of a start.
-func (s *Service) deadStatus(repo Repo, unit UnitState, held bool, st *Status) {
+// its ports instead, and what stands in the way of a start. What could not
+// be read is said in Why.
+func (s *Service) deadStatus(repo Repo, unit UnitState, full bool, st *Status) {
 	if unit.Active == "failed" {
 		st.State, st.Result, st.ExitCode = Failed, unit.Result, unit.ExitStatus
 		st.Tail, _ = tail(s.paths.Log(repo.ID), tailLines)
 	}
-	if !held {
+	if !full {
 		return
 	}
-	if held, err := s.host.Held(repo.ID); err == nil && held != nil {
+	held, err := s.host.Held(repo.ID)
+	if err != nil {
+		// The unit is off, which systemd says. Whether a session serves the
+		// port by hand is not known, and that is said, not passed over.
+		st.Why = "Its own unit is not running. Whether one of the repo's sessions runs a dev server by hand could not be read: " + err.Error()
+		return
+	}
+	if held != nil {
 		st.Held = held
 		if held.By == Session {
 			st.State = External

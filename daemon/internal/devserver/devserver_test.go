@@ -822,3 +822,48 @@ func TestARunningServersStateAsksOnlyTheUnit(t *testing.T) {
 		t.Errorf("a full read of a stopped server asked %d times, want 1 (%v)", r.host.heldAsked, err)
 	}
 }
+
+// Who else holds the repo's ports cannot always be read (a session's
+// sandbox spec that is broken). A stopped server then says so: it is not
+// shown as plainly stopped, a stop does not answer "was not running", and
+// nothing is recorded. With the read working again the same calls go back
+// to their plain answers.
+func TestHoldersThatCannotBeReadAreNotNobody(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.do(t, "stop", pat)
+	r.do(t, "start", lead) // wanted again, by the session
+	r.units.set(r.unit, UnitState{Active: "inactive"})
+	r.host.portsErr = errors.New("session s-1's sandbox spec: unexpected end of JSON input")
+
+	st, err := r.svc.Status(repoA)
+	if err != nil || st.State != Stopped || !strings.Contains(st.Why, "could not be read") || !strings.Contains(st.Why, "unexpected end of JSON") {
+		t.Errorf("status = %+v, %v", st, err)
+	}
+	if _, _, err := r.svc.Do(repoA, "stop", pat); refusalCode(err) != NotRead || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Errorf("stop = %v", err)
+	}
+	if rec := r.store.rows[repoA]; !rec.Wanted || rec.Last == nil || rec.Last.By != "app" {
+		t.Errorf("a stop that could not tell changed the record: %+v (last %+v)", rec, rec.Last)
+	}
+	if _, _, err := r.svc.Do(repoA, "start", pat); refusalCode(err) != NotRead {
+		t.Errorf("start = %v", err)
+	}
+	// A failed unit keeps its own word, with the reason beside it.
+	r.units.set(r.unit, UnitState{Active: "failed", Result: "exit-code", ExitStatus: 2})
+	if st, _ := r.svc.Status(repoA); st.State != Failed || st.ExitCode != 2 || !strings.Contains(st.Why, "could not be read") {
+		t.Errorf("failed with unreadable holders = %+v", st)
+	}
+
+	r.host.portsErr = nil
+	r.units.set(r.unit, UnitState{Active: "inactive"})
+	if st, _ := r.svc.Status(repoA); st.State != Stopped || strings.Contains(st.Why, "could not be read") {
+		t.Errorf("once it reads again: %+v", st)
+	}
+	if msg, _, err := r.svc.Do(repoA, "stop", pat); err != nil || !strings.Contains(msg, "was not running") {
+		t.Errorf("stop once it reads again = %q, %v", msg, err)
+	}
+	if r.store.rows[repoA].Wanted {
+		t.Error("the stop that could tell did not record it")
+	}
+}
