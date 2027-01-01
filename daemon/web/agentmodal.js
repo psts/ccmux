@@ -12,6 +12,7 @@
   const q = (sel) => modal().querySelector(sel);
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   const PERMS = ["read", "edit", "bash", "webfetch"];
+  const RUNNER_SDKS = ["claude", "antigravity", "opencode", "codex"];
   let onChange = () => {};
 
   function build() {
@@ -31,8 +32,9 @@
         `<div class="entry-line am-perms">` + PERMS.map((p) => `<label class="am-lbl">${p}</label>${sel("am-perm-" + p, ["allow", "ask", "deny"])}`).join("") + `</div>` +
         `<textarea class="setting-input am-bashallow" rows="2" spellcheck="false" placeholder="bash patterns always allowed, one per line, e.g.  git log *"></textarea>` +
         // Walls: writes only in its home and shared/<name>/, any other write
-        // refused (claude harness only). Same field as the Mac editor.
-        `<div class="entry-line"><label class="hx-confirm"><input type="checkbox" class="am-walls"> walls: writes only its own folders (claude harness; shell commands not covered)</label></div>`) +
+        // refused (claude: in-process file walls; antigravity/opencode/codex:
+        // srt sandbox walls).
+        `<div class="entry-line"><label class="hx-confirm"><input type="checkbox" class="am-walls"> walls: writes only its own folders (claude: in-process file walls; antigravity, opencode, codex: srt sandbox walls)</label></div>`) +
       section("Skills",
         `<div class="am-skills rules-list"></div>` +
         `<div class="entry-line"><input class="setting-input am-skill-url grow" spellcheck="false" placeholder="https://github.com/owner/repo/tree/main/skills/name"><button class="rule-add am-skill-add" type="button">Add from URL</button></div>` +
@@ -42,7 +44,7 @@
         `<div class="am-mcp rules-list"></div>` +
         `<textarea class="setting-input am-mcp-paste" rows="3" spellcheck="false" placeholder='Paste the snippet from the server&#39;s readme: {"mcpServers": {"name": {"command": "...", "args": [...]}}} or a remote one: {"name": {"type": "http", "url": "\${MY_URL}"}}'></textarea>` +
         `<div class="entry-line"><button class="rule-add am-mcp-add" type="button">Add servers</button><span class="hint am-mcp-state"></span></div>`) +
-      section("Capabilities (claude)", `<div class="am-caps"></div>`) +
+      section("Capabilities", `<div class="am-caps"></div>`) +
       section("opencode plugins", `<textarea class="setting-input am-plugins" rows="2" spellcheck="false" placeholder="plugin packages, one per line"></textarea>`) +
       section("Lifecycle",
         `<div class="entry-line"><label class="am-lbl">start</label>${sel("am-start", ["fresh", "continue"])}<label class="am-lbl">idle</label><input class="setting-input agent-num am-idle" type="number" min="0"><span class="am-lbl">min, 0 = never sleeps</span>` +
@@ -72,7 +74,7 @@
     onChange = changed || (() => {});
     cur = { name: a ? a.name : "", isNew: !a, cfg };
     q("#agent-modal-title").textContent = a ? `⚙ ${a.name}` : "New agent";
-    fillOptions(cfg);
+    fillOptions(cfg, []);
     fillForm(a || {});
     for (const s of [".am-skills", ".am-mcp", ".am-instances"]) q(s).innerHTML = "";
     q(".am-skills-state").textContent = a ? "" : "Save the agent first, then add skills.";
@@ -81,15 +83,48 @@
     q("#agent-modal-state").textContent = "";
     modal().classList.remove("hidden");
     (a ? q(".am-desc") : q(".am-name")).focus();
-    if (a) await Promise.all([loadSkills(), loadMCP(), loadInstances(), window.ccmuxAgentCaps.fill(a)]);
-    else await window.ccmuxAgentCaps.fill({});
+    const tasks = [loadSDKs(cfg)];
+    if (a) tasks.push(loadSkills(), loadMCP(), loadInstances(), window.ccmuxAgentCaps.fill(a));
+    else tasks.push(window.ccmuxAgentCaps.fill({}));
+    await Promise.all(tasks);
   }
 
   function close() { modal().classList.add("hidden"); cur = null; }
 
-  function fillOptions(cfg) {
-    const names = [""].concat((cfg.harnesses || []).map((h) => h.name));
-    q(".am-harness").innerHTML = names.map((h) => `<option value="${esc(h)}">${h ? esc(h) : "default harness"}</option>`).join("");
+  async function loadSDKs(cfg) {
+    const opened = cur;
+    try {
+      const r = await fetch("/v1/sdks");
+      if (!r.ok || cur !== opened) return;
+      const body = await r.json();
+      if (cur !== opened) return;
+      const hs = q(".am-harness");
+      const selected = hs.value;
+      fillHarnessOptions(cfg, body.sdks || []);
+      if (selected && ![...hs.options].some((o) => o.value === selected)) hs.add(new Option(selected, selected));
+      hs.value = selected;
+    } catch (_) { /* keep default runner SDK options */ }
+  }
+
+  function fillHarnessOptions(cfg, sdks) {
+    const byID = new Map((sdks || []).map((s) => [s.id, s]));
+    const opts = [{ value: "", label: "default harness" }];
+    for (const id of RUNNER_SDKS) {
+      const info = byID.get(id);
+      const label = info && info.available === false ? `${id} (unavailable)` : id;
+      opts.push({ value: id, label });
+    }
+    const seen = new Set(RUNNER_SDKS);
+    for (const h of (cfg.harnesses || [])) {
+      if (!h.name || seen.has(h.name)) continue;
+      seen.add(h.name);
+      opts.push({ value: h.name, label: h.name });
+    }
+    q(".am-harness").innerHTML = opts.map((o) => `<option value="${esc(o.value)}">${esc(o.label)}</option>`).join("");
+  }
+
+  function fillOptions(cfg, sdks) {
+    fillHarnessOptions(cfg, sdks);
     q("#am-accounts").innerHTML = (cfg.llmAccounts || []).map((a) => `<option value="${esc(a.name)}">`).join("");
   }
 

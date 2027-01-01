@@ -335,12 +335,9 @@ func launchOpts(d agent.Definition, harnessName, home string, dirs []string, sha
 // ccmuxd env-exec (instance last, so it wins). wsID is the instance's existing session when
 // it has one (its chat port is reused), "" for a fresh add.
 func (s *Server) resolveAgentLaunch(d agent.Definition, dir string, dirs []string, shared, wsID, prompt string, resume *bool) (manager.AgentLaunch, int, string) {
-	if s.mgr.Harnesses == nil {
-		return manager.AgentLaunch{}, http.StatusServiceUnavailable, agentsUnavailable
-	}
-	h, err := s.mgr.Harnesses.Resolve(d.Harness)
-	if err != nil {
-		return manager.AgentLaunch{}, http.StatusBadRequest, "agent harness: " + err.Error()
+	h, status, msg := s.resolvePaneAgentHarness(d)
+	if msg != "" {
+		return manager.AgentLaunch{}, status, msg
 	}
 	route, status, msg := s.agentRoute(d, h)
 	if msg != "" {
@@ -371,6 +368,20 @@ func (s *Server) resolveAgentLaunch(d agent.Definition, dir string, dirs []strin
 	}
 	l := agent.LaunchCommand(d, h, s.agents.Dir(d.Name), opts)
 	return manager.AgentLaunch{Name: d.Name, Version: d.Version, Harness: h, Persist: l.Persist, Deliver: l.Deliver, CWD: dir, RouteAccount: route, Prompt: prompt, Port: port}, 0, ""
+}
+
+func (s *Server) resolvePaneAgentHarness(d agent.Definition) (harness.Harness, int, string) {
+	if s.mgr.Harnesses == nil {
+		return harness.Harness{}, http.StatusServiceUnavailable, agentsUnavailable
+	}
+	h, err := s.mgr.Harnesses.Resolve(d.Harness)
+	if err != nil {
+		return harness.Harness{}, http.StatusBadRequest, "agent harness: " + err.Error()
+	}
+	if d.Walls && h.Name != harness.Builtin {
+		return harness.Harness{}, http.StatusBadRequest, "walls on " + h.Name + " require session runners (systemd)"
+	}
+	return h, 0, ""
 }
 
 // claudeStart fills a claude start's sidecar (sidecarFor) and, for an

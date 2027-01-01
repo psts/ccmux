@@ -49,7 +49,7 @@ func (r *rowSup) Create(n runner.NewSession) (store.RunnerSession, error) {
 	}
 	r.made++
 	row := store.RunnerSession{ID: fmt.Sprintf("sess-%d", r.made), Name: n.Name, Cwd: n.Cwd, Model: n.Model, Wanted: store.SessionRunning,
-		WorkspaceID: n.WorkspaceID, Kind: n.Kind, Title: n.Title, PermissionMode: n.PermissionMode, PaneID: n.PaneID, Conversation: n.Conversation, CreatedAt: int64(r.made)}
+		WorkspaceID: n.WorkspaceID, Kind: n.Kind, Title: n.Title, PermissionMode: n.PermissionMode, PaneID: n.PaneID, Conversation: n.Conversation, SDK: n.SDK, CreatedAt: int64(r.made)}
 	if row.PaneID == "" {
 		row.PaneID = "pane-" + row.ID
 	}
@@ -69,6 +69,11 @@ func (r *rowSup) Sleep(id string, fresh bool) error {
 
 func (r *rowSup) SetFresh(id string, fresh bool) error {
 	return r.st.SetRunnerSessionFresh(id, fresh, 1)
+}
+
+func (r *rowSup) SetSDK(id, sdk, model string) error {
+	defer r.sync(id)
+	return r.st.SetRunnerSessionSDK(id, sdk, model, 1)
 }
 
 func (r *rowSup) SetWanted(id, wanted string) error {
@@ -644,5 +649,123 @@ func TestAgentStartReturnsRouteWithoutMutatingPaneRoutes(t *testing.T) {
 	}
 	if routes, _ := llm.PaneRoutes(); routes[row.PaneID] != "zai" {
 		t.Fatalf("AgentStart mutated existing pane route before WriteSpec: %v", routes)
+	}
+}
+
+func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
+	f := newAgentSessionFixture(t)
+	f.srv.ensureAgySidecar = func() (string, string, error) { return "/a/serve.mjs", "/n/node", nil }
+	llm := llmproxy.New(f.st)
+	accs := []llmproxy.Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or"},
+	}
+	if err := llm.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.SetLLMProxy(llm)
+
+	// Unavailable SDK fails preflight cleanly before any workspace/session is made.
+	f.srv.SetSDKCatalog(stubSDKCatalog{agy: false, opencode: false, codex: false})
+	f.put(t, "/v1/agents/agy-bot", `{"description":"Agy agent.","harness":"antigravity","model":"gemini-4-neon","walls":true,"instructions":"# Agy Role\n"}`, 200)
+	if code, _ := f.post(t, "agy-bot", `{"prompt":"go"}`); code != 503 || f.sup.made != 0 {
+		t.Fatalf("unavailable antigravity preflight = %d, made=%d, want 503/0", code, f.sup.made)
+	}
+
+	// Enable all three non-Claude SDKs and wire offline conversation lookup.
+	f.srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
+	var askedSDKs []string
+	f.srv.SetRunnerDoors(RunnerDoors{
+		Conversations: func(_ context.Context, sess store.RunnerSession) ([]agent.OpencodeSession, error) {
+			askedSDKs = append(askedSDKs, sess.SDKName())
+			return []agent.OpencodeSession{{ID: "conv-" + sess.SDKName(), Directory: sess.Cwd}}, nil
+		},
+	})
+
+	// Add an MCP server on agy-bot and verify AgentStart carries Brief, Loadout, AddDirs, Walls, WriteRoots.
+	if _, err := f.srv.agents.AddMCP("agy-bot", []byte(`{"docs":{"type":"http","url":"http://127.0.0.1:8888/mcp"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "/v1/agents/agy-bot", `{"start":"continue","addDirs":["/srv/extra"]}`, 200)
+	// Corrupt claudeConfig to prove non-Claude SDKs skip ApproveClaudeProject.
+	if err := os.WriteFile(f.srv.claudeConfig, []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, pane := f.post(t, "agy-bot", `{"prompt":"morning","createdBy":"tester"}`)
+	if code != 201 || pane.Runtime != model.RuntimeRunner || pane.SessionID != "sess-1" {
+		t.Fatalf("add agy-bot = %d %+v", code, pane)
+	}
+	row, _ := f.st.RunnerSession("sess-1")
+	if row.SDK != store.SDKAntigravity || row.Conversation != "conv-antigravity" {
+		t.Fatalf("agy-bot row = %+v, want sdk=antigravity conv=conv-antigravity", row)
+	}
+	if _, err := os.Stat(filepath.Join(row.Cwd, agent.InstanceConfigFile)); !os.IsNotExist(err) {
+		t.Fatalf("non-claude runner agent should not write legacy opencode.jsonc: %v", err)
+	}
+	os.WriteFile(filepath.Join(row.Cwd, agent.EnvFile), []byte("API_TOKEN=secret123\n"), 0o600)
+	start, err := f.srv.AgentStart(*row)
+	if err != nil {
+		t.Fatalf("AgentStart(agy-bot): %v", err)
+	}
+	if start.SDK != store.SDKAntigravity || start.Model != "gemini-4-neon" || start.Route != "" || !start.Walls {
+		t.Fatalf("AgentStart(agy-bot) = %+v", start)
+	}
+	if start.Brief != "# Agy Role\n" || start.Env["API_TOKEN"] != "secret123" {
+		t.Fatalf("brief/env = %q / %+v", start.Brief, start.Env)
+	}
+	if !slices.Contains(start.AddDirs, "/tmp") || !slices.Contains(start.AddDirs, "/srv/extra") {
+		t.Fatalf("AddDirs missing window/base dirs: %v", start.AddDirs)
+	}
+	if len(start.WriteRoots) != 2 || start.WriteRoots[0] != row.Cwd || !strings.HasSuffix(start.WriteRoots[1], "/shared/agy-bot") {
+		t.Fatalf("WriteRoots = %v", start.WriteRoots)
+	}
+	var lo agent.Loadout
+	if err := json.Unmarshal(start.Loadout, &lo); err != nil || lo.MCP["docs"].URL != "http://127.0.0.1:8888/mcp" {
+		t.Fatalf("Loadout = %s (%v)", start.Loadout, err)
+	}
+
+	// OpenCode and Codex agents run as sessions and propagate pinned keyed accounts.
+	for _, tc := range []struct {
+		name, sdk, model string
+	}{
+		{"oc-bot", store.SDKOpenCode, "openai/gpt-5"},
+		{"cx-bot", store.SDKCodex, "gpt-5.3-codex"},
+	} {
+		body := fmt.Sprintf(`{"description":"%s agent.","harness":"%s","account":"openrouter","model":"%s","walls":true,"start":"continue","instructions":"# %s\n"}`, tc.sdk, tc.sdk, tc.model, tc.sdk)
+		f.put(t, "/v1/agents/"+tc.name, body, 200)
+		code, p := f.post(t, tc.name, `{"createdBy":"tester"}`)
+		if code != 201 || p.Runtime != model.RuntimeRunner {
+			t.Fatalf("add %s = %d %+v", tc.name, code, p)
+		}
+		r, _ := f.st.RunnerSession(p.SessionID)
+		if r.SDK != tc.sdk || r.Conversation != "conv-"+tc.sdk {
+			t.Fatalf("%s row = %+v", tc.name, r)
+		}
+		st, err := f.srv.AgentStart(*r)
+		if err != nil {
+			t.Fatalf("AgentStart(%s): %v", tc.name, err)
+		}
+		if st.SDK != tc.sdk || st.Route != "openrouter" || !st.Walls {
+			t.Fatalf("AgentStart(%s) = %+v", tc.name, st)
+		}
+	}
+	if !slices.Equal(askedSDKs, []string{store.SDKAntigravity, store.SDKOpenCode, store.SDKCodex}) {
+		t.Fatalf("offline conversation lookups = %v", askedSDKs)
+	}
+
+	// Switching an asleep agent's harness updates sess.SDK on wake and preflights the new SDK.
+	if err := f.srv.SleepAgentSession("sess-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.put(t, "/v1/agents/agy-bot", `{"harness":"codex","model":"gpt-5.3-codex"}`, 200)
+	f.srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: false})
+	if code, _ := f.post(t, "agy-bot", `{"prompt":"wake"}`); code != 503 {
+		t.Fatalf("wake after switching to unavailable codex = %d, want 503", code)
+	}
+	f.srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
+	if code, _ := f.post(t, "agy-bot", `{"prompt":"wake"}`); code != 200 {
+		t.Fatalf("wake after switching to available codex = %d, want 200", code)
+	}
+	if r, _ := f.st.RunnerSession("sess-1"); r.SDK != store.SDKCodex {
+		t.Fatalf("sess-1 SDK after wake = %q, want codex", r.SDK)
 	}
 }

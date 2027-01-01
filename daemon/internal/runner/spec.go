@@ -209,6 +209,10 @@ type Config struct {
 	// SrtSpec builds the srt sandbox spec for a walled session. Nil (the func
 	// or its answer) runs the session open; an error fails the start.
 	SrtSpec func(sess store.RunnerSession, paths Paths) (*walls.SrtSpec, error)
+	// AgentSrtSpec builds the srt sandbox spec for a walled non-Claude role
+	// agent (Definition.Walls on antigravity/opencode/codex). Nil fails closed
+	// when a non-Claude role agent requests Walls.
+	AgentSrtSpec func(sess store.RunnerSession, paths Paths, writeRoots []string) (*walls.SrtSpec, error)
 	// SandboxMeta returns the effective sandbox mode ("strict", "standard",
 	// or "off") and policy signature recorded on Spec for staleness tracking.
 	// Nil leaves both empty.
@@ -337,8 +341,13 @@ func WithSrtMark(mark, srtCode string) string {
 // choose.
 const settingSources = "user,project,local"
 
-// BuildSpec makes the spec for one session, dispatching by sess.SDKName().
+// BuildSpec makes the spec for one session. Role agents dispatch through
+// Config.Agent first so the base is always the source of truth for which SDK
+// the agent wakes on; every other session dispatches by sess.SDKName().
 func (c Config) BuildSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
+	if sess.Kind == store.SessionAgent {
+		return c.buildAgentSpec(sess, paths)
+	}
 	switch sess.SDKName() {
 	case store.SDKAntigravity:
 		return c.buildAgySpec(sess, paths)
@@ -355,9 +364,6 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	script, node, err := c.Sidecar()
 	if err != nil {
 		return Spec{}, fmt.Errorf("session runner: %w", err)
-	}
-	if sess.Kind == store.SessionAgent {
-		return c.agentSpec(sess, paths, script, node)
 	}
 	env, err := c.claudeCompatEnv(sess, c.env(sess))
 	if err != nil {

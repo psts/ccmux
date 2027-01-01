@@ -97,18 +97,25 @@ func TestSendNotice_GrantsARepoJoinOnly(t *testing.T) {
 	}
 }
 
-// Walls are a claude-harness field, kept across a save that does not name
-// them; on any other harness the save is refused.
-func TestAgents_WallsOnlyOnClaude(t *testing.T) {
+// Walls work on all four runner SDK harnesses (claude, antigravity, opencode,
+// codex) and are preserved across a save that omits them; on a legacy
+// non-runner harness the save is refused.
+func TestAgents_WallsOnRunnerSDKs(t *testing.T) {
 	s := agentsServer(t)
-	if rec := do(t, s, "PUT", "/v1/agents/radar-seo", `{"description":"d","harness":"claude","walls":true}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"walls":true`) {
-		t.Fatalf("walls on claude = %d %s", rec.Code, rec.Body)
+	if rec := do(t, s, "PUT", "/v1/settings", `{"harnesses":[{"name":"legacy","icon":"·","command":"sleep 1"}]}`); rec.Code != 200 {
+		t.Fatalf("settings = %d %s", rec.Code, rec.Body)
 	}
-	if rec := do(t, s, "PUT", "/v1/agents/radar-seo", `{"description":"a lens save that does not know walls"}`); !strings.Contains(rec.Body.String(), `"walls":true`) {
+	for _, h := range []string{"claude", "antigravity", "opencode", "codex"} {
+		name := "ag-" + h
+		if rec := do(t, s, "PUT", "/v1/agents/"+name, `{"description":"d","harness":"`+h+`","walls":true}`); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"walls":true`) {
+			t.Fatalf("walls on %s = %d %s", h, rec.Code, rec.Body)
+		}
+	}
+	if rec := do(t, s, "PUT", "/v1/agents/ag-claude", `{"description":"a lens save that does not know walls"}`); !strings.Contains(rec.Body.String(), `"walls":true`) {
 		t.Fatalf("a save without the field dropped walls: %s", rec.Body)
 	}
-	if rec := do(t, s, "PUT", "/v1/agents/x-poster", `{"description":"d","walls":true}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "claude harness") {
-		t.Fatalf("walls on the default harness = %d %s, want 400", rec.Code, rec.Body)
+	if rec := do(t, s, "PUT", "/v1/agents/x-legacy", `{"description":"d","harness":"legacy","walls":true}`); rec.Code != 400 || !strings.Contains(rec.Body.String(), "walls") {
+		t.Fatalf("walls on legacy harness = %d %s, want 400", rec.Code, rec.Body)
 	}
 }
 
@@ -116,11 +123,21 @@ func TestWallRoots_HomeAndOwnSharedFolder(t *testing.T) {
 	shared, config := t.TempDir(), t.TempDir()
 	t.Setenv("CLAUDE_CONFIG_DIR", config) // never the real ~/.claude
 
-	if roots, err := wallRoots(agent.Definition{Name: "radar-seo"}, "opencode", "/w/agents/radar-seo", shared); roots != nil || err != nil {
+	if roots, err := wallRoots(agent.Definition{Name: "radar-seo"}, "legacy", "/w/agents/radar-seo", shared); roots != nil || err != nil {
 		t.Fatalf("no walls = %v %v", roots, err)
 	}
-	if _, err := wallRoots(agent.Definition{Name: "radar-seo", Walls: true}, "opencode", "/w/agents/radar-seo", shared); err == nil {
-		t.Fatal("walls on opencode must refuse the start: nothing would hold them")
+	if _, err := wallRoots(agent.Definition{Name: "radar-seo", Walls: true}, "legacy", "/w/agents/radar-seo", shared); err == nil {
+		t.Fatal("walls on legacy harness must refuse the start: nothing would hold them")
+	}
+	for _, sdk := range []string{"antigravity", "opencode", "codex"} {
+		roots, err := wallRoots(agent.Definition{Name: "radar-" + sdk, Walls: true}, sdk, "/w/agents/radar-"+sdk, shared)
+		own := filepath.Join(shared, "radar-"+sdk)
+		if err != nil || len(roots) != 2 || roots[0] != "/w/agents/radar-"+sdk || roots[1] != own {
+			t.Fatalf("wallRoots(%s) = %v %v, want [home, shared/<name>]", sdk, roots, err)
+		}
+		if fi, err := os.Stat(own); err != nil || !fi.IsDir() {
+			t.Fatalf("%s not made: %v", own, err)
+		}
 	}
 	roots, err := wallRoots(agent.Definition{Name: "radar-seo", Walls: true}, "claude", "/w/agents/radar-seo", shared)
 	own := filepath.Join(shared, "radar-seo")
@@ -164,7 +181,7 @@ func TestLaunchOpts_WallsReachTheLaunchLine(t *testing.T) {
 		t.Fatalf("unwalled line has roots: %s", l)
 	}
 	d.Walls = true
-	if _, err := launchOpts(d, "opencode", home, nil, shared, "", 0); err == nil || !strings.Contains(err.Error(), "walls:") {
-		t.Fatalf("walls on opencode = %v, want the start refused", err)
+	if _, err := launchOpts(d, "legacy", home, nil, shared, "", 0); err == nil || !strings.Contains(err.Error(), "walls:") {
+		t.Fatalf("walls on legacy = %v, want the start refused", err)
 	}
 }

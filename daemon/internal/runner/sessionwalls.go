@@ -72,7 +72,31 @@ func (c Config) srtSpec(sess store.RunnerSession, paths Paths, sp Spec) (*walls.
 	if err != nil || spec == nil {
 		return nil, err
 	}
-	id := sess.ID
+	return finalizeSrtSpec(spec, paths, sess.ID, sp)
+}
+
+// applyAgentWalls wraps a walled non-Claude role agent in srt via
+// Config.AgentSrtSpec, failing closed if srt is unconfigured or unavailable.
+func (c Config) applyAgentWalls(sp *Spec, sess store.RunnerSession, paths Paths, writeRoots []string) error {
+	if c.AgentSrtSpec == nil {
+		return fmt.Errorf("session runner: agent %s has walls enabled, but srt sandbox is not available on this daemon", sessionLabel(sess))
+	}
+	raw, err := c.AgentSrtSpec(sess, paths, writeRoots)
+	if err != nil {
+		return err
+	}
+	if raw == nil {
+		return fmt.Errorf("session runner: agent %s has walls enabled, but no srt sandbox spec was built", sessionLabel(sess))
+	}
+	spec, err := finalizeSrtSpec(raw, paths, sess.ID, *sp)
+	if err != nil {
+		return err
+	}
+	sp.SandboxMode = string(walls.RepoModeStrict)
+	return c.attachSrt(sp, sess, paths, spec)
+}
+
+func finalizeSrtSpec(spec *walls.SrtSpec, paths Paths, id string, sp Spec) (*walls.SrtSpec, error) {
 	if err := openOwnDirs(spec, paths, id); err != nil {
 		return nil, err
 	}

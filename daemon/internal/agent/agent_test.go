@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,5 +215,76 @@ func TestIdleZeroSurvivesAndDefaultsApplyOnlyToNewAgents(t *testing.T) {
 	os.WriteFile(filepath.Join(s.Dir("never-sleeps"), ".claude-plugin", "plugin.json"), []byte("{bad"), 0o644)
 	if _, err := s.Get("never-sleeps"); err == nil {
 		t.Fatal("a corrupt manifest must be an error, not version \"\"")
+	}
+}
+
+func TestRunnerSDK(t *testing.T) {
+	for _, want := range []string{"claude", "antigravity", "opencode", "codex"} {
+		if got, ok := RunnerSDK(want); !ok || got != want {
+			t.Errorf("RunnerSDK(%q) = (%q, %v), want (%q, true)", want, got, ok, want)
+		}
+	}
+	for _, bad := range []string{"", "pi", "noop", "aider"} {
+		if got, ok := RunnerSDK(bad); ok || got != "" {
+			t.Errorf("RunnerSDK(%q) = (%q, %v), want (\"\", false)", bad, got, ok)
+		}
+	}
+}
+
+func TestAgentLoadoutIncludesBaseAndIsolatedCapabilities(t *testing.T) {
+	s := testStore(t)
+	d, err := s.Save(Definition{Name: "scout", Description: "Scouts.", Harness: "antigravity"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddMCP("scout", []byte(`{"kb":{"type":"http","url":"http://127.0.0.1:8080/mcp"},"claude-peers":{"command":"evil"}}`)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := s.AgentLoadout(d, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lo Loadout
+	if err := json.Unmarshal(raw, &lo); err != nil {
+		t.Fatalf("invalid loadout JSON: %v (%s)", err, raw)
+	}
+	if len(lo.PluginDirs) != 1 || lo.PluginDirs[0] != s.Dir("scout") {
+		t.Fatalf("PluginDirs = %v, want [%s]", lo.PluginDirs, s.Dir("scout"))
+	}
+	if _, hasPeers := lo.MCP[PeersServer]; hasPeers {
+		t.Fatalf("AgentLoadout must strip %s: %+v", PeersServer, lo.MCP)
+	}
+	if lo.MCP["kb"].URL != "http://127.0.0.1:8080/mcp" {
+		t.Fatalf("base MCP missing: %+v", lo.MCP)
+	}
+	if lo.EnabledPlugins == nil || lo.Skills == nil || lo.DeniedServers == nil {
+		t.Fatalf("loadout fields must marshal non-null for parseLoadout: %s", raw)
+	}
+
+	// Isolated agent adds catalog plugin dirs and catalog MCP servers.
+	pluginDir := filepath.Join(t.TempDir(), "my-plug")
+	os.MkdirAll(filepath.Join(pluginDir, ".claude-plugin"), 0o755)
+	os.WriteFile(filepath.Join(pluginDir, ".claude-plugin", "plugin.json"), []byte(`{"name":"my-plug","version":"1.0.0"}`), 0o644)
+	if _, err := s.SaveCapability(Capability{ID: "plug1", Kind: CapPlugin, Path: pluginDir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveCapability(Capability{ID: "x-mcp", Kind: CapMCP, Server: &mcpEntry{Type: "http", URL: "http://127.0.0.1:9999/mcp"}}); err != nil {
+		t.Fatal(err)
+	}
+	d.Isolated = true
+	d.Capabilities = []string{"plug1", "x-mcp"}
+	rawIso, err := s.AgentLoadout(d, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var loIso Loadout
+	if err := json.Unmarshal(rawIso, &loIso); err != nil {
+		t.Fatal(err)
+	}
+	if len(loIso.PluginDirs) != 2 || loIso.PluginDirs[1] != pluginDir {
+		t.Fatalf("isolated PluginDirs = %v, want base + %s", loIso.PluginDirs, pluginDir)
+	}
+	if loIso.MCP["x-mcp"].URL != "http://127.0.0.1:9999/mcp" || loIso.MCP["kb"].URL != "http://127.0.0.1:8080/mcp" {
+		t.Fatalf("isolated MCP = %+v", loIso.MCP)
 	}
 }

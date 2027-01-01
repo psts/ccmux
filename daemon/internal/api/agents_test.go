@@ -59,6 +59,11 @@ func TestAgents_CRUDAndValidation(t *testing.T) {
 	if rec := do(t, s, "PUT", "/v1/agents/x-poster", `{"description":"d","harness":"claude"}`); rec.Code != 200 {
 		t.Fatalf("builtin harness should be accepted, got %d %s", rec.Code, rec.Body)
 	}
+	for _, h := range []string{"antigravity", "opencode", "codex"} {
+		if rec := do(t, s, "PUT", "/v1/agents/x-poster", `{"description":"d","harness":"`+h+`","walls":true}`); rec.Code != 200 {
+			t.Fatalf("runner SDK harness %q with walls should be accepted even outside legacy harnesses table, got %d %s", h, rec.Code, rec.Body)
+		}
+	}
 	if rec := do(t, s, "GET", "/v1/agents", ""); !strings.Contains(rec.Body.String(), `"name":"x-poster"`) {
 		t.Fatalf("list after put: %s", rec.Body)
 	}

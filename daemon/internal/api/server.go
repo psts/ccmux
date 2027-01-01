@@ -257,7 +257,8 @@ type Server struct {
 	// ensureSidecar lands the claude sidecar under the agents root and names
 	// its script and node (Store.EnsureClaudeServe); tests substitute one
 	// that needs neither node nor npm.
-	ensureSidecar func() (script, node string, err error)
+	ensureSidecar    func() (script, node string, err error)
+	ensureAgySidecar func() (script, node string, err error)
 	// claudeConfig is the user's ~/.claude.json, where a claude start marks
 	// its instance folder trusted (agent.ApproveClaudeProject); tests point
 	// it at a temp file. "" when home is unknown, and then a claude start
@@ -282,6 +283,7 @@ func NewServer(mgr *manager.Manager) *Server {
 	s.offlineSessions = s.offlineSessionsFor
 	s.offlineTranscript = s.offlineTranscriptFor
 	s.ensureSidecar = s.ensureSidecarFor
+	s.ensureAgySidecar = s.ensureAgySidecarFor
 	if path, err := agent.ClaudeConfigPath(); err == nil {
 		s.claudeConfig = path
 	} else {
@@ -295,6 +297,13 @@ func (s *Server) ensureSidecarFor() (string, string, error) {
 		return "", "", errors.New(agentsUnavailable)
 	}
 	return s.agents.EnsureClaudeServe()
+}
+
+func (s *Server) ensureAgySidecarFor() (string, string, error) {
+	if s.agents == nil {
+		return "", "", errors.New(agentsUnavailable)
+	}
+	return s.agents.EnsureAgyServe()
 }
 
 // agentsRoot is the agents folder the claude sidecar lives under; "" until

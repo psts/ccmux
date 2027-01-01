@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/store"
+	"ccmux.dev/ccmuxd/internal/walls"
 )
 
 // agentRig is a rig whose daemon starts role agents: every start asks the
@@ -455,5 +456,239 @@ func TestAnAgentWakeAfterClearingRouteClearsCompatEnv(t *testing.T) {
 	}
 	if !slices.Equal(synced, []string{"pane-radar=zai", "pane-radar="}) {
 		t.Fatalf("SyncPaneRoute calls = %v, want [pane-radar=zai pane-radar=]", synced)
+	}
+}
+
+func TestAgentBuildSpecAllFourSDKs(t *testing.T) {
+	a := newAgentRig(t)
+	a.sup.cfg.AgySidecar = func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil }
+	a.sup.cfg.Agy = "/usr/local/bin/agy"
+	a.sup.cfg.OpenCode = "/usr/local/bin/opencode"
+	a.sup.cfg.CodexAcp = "/usr/local/bin/codex-acp"
+	a.sup.cfg.AgyRunnerCode = "agyhash"
+	a.sup.cfg.AccountInfo = func(name string) (AccountMeta, bool, error) {
+		if name == "or" {
+			return AccountMeta{Kind: "openai", APIKeySet: true}, true, nil
+		}
+		return AccountMeta{}, false, nil
+	}
+	a.sup.cfg.SessionEnv = func(store.RunnerSession) map[string]string {
+		return map[string]string{
+			"CCMUX_PANE_ID":           "pane-radar",
+			"ANTHROPIC_BASE_URL":      "http://127.0.0.1:7901/llm/pane/pane-radar",
+			"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-ccmux-proxy",
+		}
+	}
+
+	loadoutJSON := []byte(`{"pluginDirs":["/agents/radar"],"enabledPlugins":{},"skills":[],"deniedServers":[],"connectors":false,"mcp":{}}`)
+	cases := []struct {
+		name     string
+		sdk      string
+		route    string
+		model    string
+		wantFlag string
+		wantEnv  map[string]string
+	}{
+		{
+			name:     "antigravity",
+			sdk:      store.SDKAntigravity,
+			route:    "or", // ignored for antigravity
+			model:    "gemini-4-neon",
+			wantFlag: "--agy /usr/local/bin/agy",
+		},
+		{
+			name:     "opencode pinned",
+			sdk:      store.SDKOpenCode,
+			route:    "or",
+			model:    "openai/gpt-5",
+			wantFlag: "--runtime opencode --opencode /usr/local/bin/opencode",
+			wantEnv: map[string]string{
+				"CCMUX_OPENCODE_PROXY_URL":     "http://127.0.0.1:7901/llm/pane/pane-radar",
+				"CCMUX_OPENCODE_PROXY_KIND":    "openai",
+				"CCMUX_OPENCODE_PROXY_ACCOUNT": "or",
+			},
+		},
+		{
+			name:     "codex pinned",
+			sdk:      store.SDKCodex,
+			route:    "or",
+			model:    "gpt-5.3-codex",
+			wantFlag: "--runtime codex --codex-acp /usr/local/bin/codex-acp",
+			wantEnv: map[string]string{
+				"CCMUX_CODEX_PROXY_URL":     "http://127.0.0.1:7901/llm/pane/pane-radar",
+				"CCMUX_CODEX_PROXY_ACCOUNT": "or",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			a.start = AgentStart{
+				SDK:     tc.sdk,
+				Env:     map[string]string{"KB_TOKEN": "tok1"},
+				Model:   tc.model,
+				Version: "2.0.0",
+				Route:   tc.route,
+				Brief:   "# Role\nDo the work.\n",
+				Loadout: loadoutJSON,
+				AddDirs: []string{"/repo/app", "/w/shared"},
+			}
+			// Row SDK deliberately left empty (claude) to prove Config.Agent is the source of truth.
+			sess := store.RunnerSession{ID: "ag-" + tc.sdk, Name: "radar", Cwd: "/w/agents/radar", Kind: store.SessionAgent, PaneID: "pane-radar", PermissionMode: "default"}
+			sp, err := a.sup.cfg.BuildSpec(sess, a.paths)
+			if err != nil {
+				t.Fatalf("BuildSpec(%s): %v", tc.sdk, err)
+			}
+			if sp.SDK != tc.sdk || sp.Script != "/bin/agy-serve.mjs" || sp.AgentVersion != "2.0.0" {
+				t.Fatalf("spec = %+v", sp)
+			}
+			args := strings.Join(sp.Args, " ")
+			for _, want := range []string{
+				tc.wantFlag,
+				"--model " + tc.model,
+				"--peers-command /bin/ccmux-peers",
+				"--add-dir /repo/app",
+				"--add-dir /w/shared",
+				"--system-prompt-file " + a.paths.BriefFile(sess.ID),
+				"--loadout " + a.paths.LoadoutFile(sess.ID),
+			} {
+				if !strings.Contains(args, want) {
+					t.Errorf("missing %q in args: %s", want, args)
+				}
+			}
+			env := envSliceToMap(sp.Env)
+			if env["KB_TOKEN"] != "tok1" {
+				t.Errorf("missing agent .env var: %v", env)
+			}
+			if _, hasAnthropic := env["ANTHROPIC_BASE_URL"]; hasAnthropic {
+				t.Errorf("non-Claude agent spec must strip ANTHROPIC_BASE_URL: %v", env)
+			}
+			for k, v := range tc.wantEnv {
+				if env[k] != v {
+					t.Errorf("env[%s] = %q, want %q", k, env[k], v)
+				}
+			}
+			if tc.sdk == store.SDKAntigravity && sp.LLMAccount != "" {
+				t.Errorf("antigravity must clear LLMAccount, got %q", sp.LLMAccount)
+			}
+		})
+	}
+}
+
+func TestAgentBuildSpecWalledNonClaudeUsesAgentSrtSpecAndFailsClosed(t *testing.T) {
+	a := newAgentRig(t)
+	a.sup.cfg.AgySidecar = func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil }
+	a.sup.cfg.CodexAcp = "/usr/local/bin/codex-acp"
+	a.sup.cfg.SrtWrap = func() (string, string, error) { return "/bin/srtwrap.mjs", "/usr/bin/node", nil }
+	a.sup.cfg.SrtCode = "srthash"
+	a.sup.cfg.SrtEnv = func(sess store.RunnerSession, paths Paths) map[string]string {
+		return map[string]string{"CODEX_HOME": paths.OwnDir(sess.ID) + "/codex", "CODEX_ACP_EXTERNAL_SANDBOX": "true"}
+	}
+	a.start = AgentStart{
+		SDK:        store.SDKCodex,
+		Model:      "gpt-5.3-codex",
+		Version:    "1.5.0",
+		Brief:      "# Role\n",
+		Loadout:    []byte(`{"pluginDirs":[],"enabledPlugins":{},"skills":[],"deniedServers":[],"connectors":false,"mcp":{}}`),
+		Walls:      true,
+		WriteRoots: []string{"/w/agents/radar", "/w/shared/radar"},
+	}
+
+	// Without AgentSrtSpec wired: fail closed.
+	sess := store.RunnerSession{ID: "ag-wall", Name: "radar", Cwd: "/w/agents/radar", Kind: store.SessionAgent, PaneID: "pane-radar", PermissionMode: "default"}
+	if _, err := a.sup.cfg.BuildSpec(sess, a.paths); err == nil || !strings.Contains(err.Error(), "srt sandbox") {
+		t.Fatalf("walled agent without AgentSrtSpec must fail closed, got %v", err)
+	}
+
+	// When AgentSrtSpec returns an error: fail closed.
+	a.sup.cfg.AgentSrtSpec = func(store.RunnerSession, Paths, []string) (*walls.SrtSpec, error) {
+		return nil, errors.New("bwrap not ready")
+	}
+	if _, err := a.sup.cfg.BuildSpec(sess, a.paths); err == nil || !strings.Contains(err.Error(), "bwrap not ready") {
+		t.Fatalf("walled agent with failing AgentSrtSpec must fail closed, got %v", err)
+	}
+
+	// With healthy AgentSrtSpec: wraps in srt, allows reading Brief/Loadout, redirects state/socket, omits --permission-mode on Codex.
+	var gotRoots []string
+	a.sup.cfg.AgentSrtSpec = func(s store.RunnerSession, paths Paths, roots []string) (*walls.SrtSpec, error) {
+		gotRoots = append([]string(nil), roots...)
+		return &walls.SrtSpec{
+			AllowWrite:           append([]string{"/tmp"}, roots...),
+			AllowedLoopbackPorts: []int{7900},
+			AllowPublicInternet:  true,
+		}, nil
+	}
+	sp, err := a.sup.cfg.BuildSpec(sess, a.paths)
+	if err != nil {
+		t.Fatalf("walled BuildSpec: %v", err)
+	}
+	if !slices.Equal(gotRoots, []string{"/w/agents/radar", "/w/shared/radar"}) {
+		t.Fatalf("AgentSrtSpec roots = %v", gotRoots)
+	}
+	if sp.Srt == nil || sp.SrtSpec == nil || sp.SandboxMode != string(walls.RepoModeStrict) {
+		t.Fatalf("expected srt spec and strict mode: srt=%+v mode=%q", sp.Srt, sp.SandboxMode)
+	}
+	if !slices.Contains(sp.SrtSpec.AllowRead, a.paths.BriefFile(sess.ID)) || !slices.Contains(sp.SrtSpec.AllowRead, a.paths.LoadoutFile(sess.ID)) {
+		t.Errorf("AllowRead missing BriefFile/LoadoutFile: %v", sp.SrtSpec.AllowRead)
+	}
+	args := strings.Join(sp.Args, " ")
+	if !strings.Contains(args, "--state "+a.paths.WalledStateFile(sess.ID)) || !strings.Contains(args, "--socket "+a.paths.WalledSocket(sess.ID)) {
+		t.Errorf("walled paths not applied: %s", args)
+	}
+	if strings.Contains(args, "--permission-mode") {
+		t.Errorf("walled Codex must omit --permission-mode default so external sandbox works: %s", args)
+	}
+	if env := envSliceToMap(sp.Env); env["CODEX_ACP_EXTERNAL_SANDBOX"] != "true" {
+		t.Errorf("SrtEnv not merged: %v", env)
+	}
+}
+
+func TestAgentSwitchSDKWhileAsleepRotatesConversation(t *testing.T) {
+	a := newAgentRig(t)
+	a.sup.cfg.AgySidecar = func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil }
+	a.sup.cfg.Agy = "/usr/local/bin/agy"
+	var synced []string
+	a.sup.cfg.SyncPaneRoute = func(paneID, route string) error {
+		synced = append(synced, paneID+"="+route)
+		return nil
+	}
+	a.start.Route = "zai"
+	sess, err := a.sup.Create(agentSession())
+	if err != nil {
+		t.Fatal(err)
+	}
+	origConv := sess.ConversationID()
+	if err := a.sup.Sleep(sess.ID, false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Base switches from claude to antigravity while asleep, and a bus message wakes it directly.
+	a.start = AgentStart{
+		SDK:     store.SDKAntigravity,
+		Model:   "gemini-4-neon",
+		Version: "2.0.0",
+		Brief:   "# Agy\n",
+	}
+	if _, err := a.sup.Send(sess.ID, "bus wake", "hq"); err != nil {
+		t.Fatal(err)
+	}
+	a.reconcile()
+
+	row, _ := a.st.RunnerSession(sess.ID)
+	if row.SDK != store.SDKAntigravity {
+		t.Fatalf("row.SDK = %q, want antigravity", row.SDK)
+	}
+	if row.Conversation == "" || row.Conversation == origConv {
+		t.Fatalf("expected rotated conversation on SDK switch: orig=%q now=%q", origConv, row.Conversation)
+	}
+	if len(row.Left) != 1 || row.Left[0].ID != origConv || row.Left[0].SDK != store.SDKClaude {
+		t.Fatalf("expected old claude conversation in Left: %+v", row.Left)
+	}
+	sp, _ := argsOf(t, a.rig, sess.ID)
+	if sp.SDK != store.SDKAntigravity || sp.Script != "/bin/agy-serve.mjs" {
+		t.Fatalf("new spec = %+v", sp)
+	}
+	if len(synced) < 2 || synced[len(synced)-1] != "pane-radar=" {
+		t.Fatalf("switching to antigravity must clear old pane LLM route: %v", synced)
 	}
 }

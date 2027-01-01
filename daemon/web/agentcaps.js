@@ -1,12 +1,11 @@
-// Agent editor, capabilities section: what an isolated claude agent loads.
-// Isolated, it reads none of this host's own Claude Code setup (user
-// settings, hooks, plugins, MCP servers, claude.ai connectors), only its
-// base plus the catalog entries ticked here. The catalog is one list for
-// the host (/v1/capabilities): a plugin, or one MCP server. Skills from the
-// base and the ticked plugins can be switched off one by one, and the tool
-// rules say what runs without a card and what never runs. All of it is
-// saved with the form and applies at the agent's next wake. Same fields as
-// the Mac editor (AgentCapabilitiesView.swift).
+// Agent editor, capabilities section: what an isolated role agent loads.
+// Isolated, it reads none of this host's default setup (user settings, hooks,
+// plugins, MCP servers, claude.ai connectors), only its base plus the catalog
+// entries ticked here. The catalog is one list for the host (/v1/capabilities):
+// a plugin, or one MCP server. Skills from the base and the ticked plugins can
+// be switched off one by one, and the tool rules say what runs without a card
+// and what never runs. All of it is saved with the form and applies at the
+// agent's next wake. Same fields as the Mac editor (AgentCapabilitiesView.swift).
 (() => {
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
   let st = { catalog: [], installed: [], picked: new Set(), off: new Set(), baseSkills: [], agent: "" };
@@ -14,7 +13,7 @@
   const q = (sel) => root.querySelector(sel);
 
   function html() {
-    return `<div class="entry-line"><label class="hx-confirm"><input type="checkbox" class="cap-isolated"> isolated: load only what is ticked here, not this host's Claude setup (claude harness; applies at the next wake)</label></div>` +
+    return `<div class="entry-line"><label class="hx-confirm"><input type="checkbox" class="cap-isolated"> isolated: load only what is ticked here, not this host's default setup (runner SDKs; applies at the next wake)</label></div>` +
       `<div class="cap-catalog rules-list"></div>` +
       `<label class="am-lbl">skills (untick to switch one off)</label><div class="cap-skills cap-checks"></div>` +
       `<label class="am-lbl">tools that run without a card, one rule per line</label>` +

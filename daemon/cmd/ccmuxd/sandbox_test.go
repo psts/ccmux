@@ -2015,3 +2015,143 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentSrtSpecStrictWriteRootsAndFailClosed(t *testing.T) {
+	set, srtOK := walls.Defaults(), true // agent Walls works even when global Sandbox is off
+	set.ExtraWrite = []string{"/opt/global-extra"}
+	sb := testSrtSandbox(t, &set, &srtOK)
+	sb.chromePoolURL = "http://127.0.0.1:8930"
+	sb.host.Probe()
+	if !sb.host.Last().SrtReady() {
+		t.Skip("host lacks bwrap or socat")
+	}
+
+	root := t.TempDir()
+	agentHome := filepath.Join(root, "windows", "w1", "agents", "radar")
+	ownShared := filepath.Join(root, "windows", "w1", "shared", "radar")
+	otherShared := filepath.Join(root, "windows", "w1", "shared", "x-post")
+	repoDir := filepath.Join(root, "repos", "app")
+	for _, d := range []string{agentHome, ownShared, otherShared, repoDir} {
+		os.MkdirAll(d, 0o755)
+	}
+	paths := runner.Paths{State: filepath.Join(root, "state"), Runtime: filepath.Join(root, "run")}
+	writeRoots := []string{agentHome, ownShared}
+
+	for _, tc := range []struct {
+		sdk         string
+		account     string
+		wantProxy   bool
+		wantStateOf func(ownDir string) string
+	}{
+		{
+			sdk:       store.SDKAntigravity,
+			account:   "",
+			wantProxy: false,
+			wantStateOf: func(ownDir string) string {
+				return filepath.Join(sb.home, ".gemini", "antigravity-cli", "conversations")
+			},
+		},
+		{
+			sdk:       store.SDKOpenCode,
+			account:   "openrouter",
+			wantProxy: true,
+			wantStateOf: func(ownDir string) string {
+				return filepath.Join(ownDir, "xdg-data")
+			},
+		},
+		{
+			sdk:       store.SDKCodex,
+			account:   "openai-key",
+			wantProxy: true,
+			wantStateOf: func(ownDir string) string {
+				return filepath.Join(ownDir, "codex")
+			},
+		},
+	} {
+		t.Run(tc.sdk, func(t *testing.T) {
+			sess := store.RunnerSession{
+				ID:         "ag-" + tc.sdk,
+				Name:       "radar",
+				Cwd:        agentHome,
+				Kind:       store.SessionAgent,
+				SDK:        tc.sdk,
+				LLMAccount: tc.account,
+			}
+			spec, err := sb.agentSrtSpec(sess, paths, writeRoots)
+			if err != nil || spec == nil {
+				t.Fatalf("agentSrtSpec(%s) = (%+v, %v)", tc.sdk, spec, err)
+			}
+			if err := spec.Validate(); err != nil {
+				t.Fatalf("invalid spec: %v", err)
+			}
+			for _, wantW := range []string{agentHome, ownShared, "/tmp", tc.wantStateOf(paths.OwnDir(sess.ID))} {
+				if !slices.Contains(spec.AllowWrite, wantW) {
+					t.Errorf("AllowWrite missing %q: %v", wantW, spec.AllowWrite)
+				}
+			}
+			for _, forbidW := range []string{repoDir, otherShared, "/opt/global-extra", sb.home} {
+				if slices.Contains(spec.AllowWrite, forbidW) {
+					t.Errorf("AllowWrite must not include %q: %v", forbidW, spec.AllowWrite)
+				}
+			}
+			if !slices.Contains(spec.AllowedLoopbackPorts, 7900) {
+				t.Errorf("must bridge ccmux localURL 7900: %v", spec.AllowedLoopbackPorts)
+			}
+			if slices.Contains(spec.AllowedLoopbackPorts, 7901) != tc.wantProxy {
+				t.Errorf("llmProxyURL 7901 bridged=%v, want %v (ports=%v)", slices.Contains(spec.AllowedLoopbackPorts, 7901), tc.wantProxy, spec.AllowedLoopbackPorts)
+			}
+			if slices.Contains(spec.AllowedLoopbackPorts, 8930) {
+				t.Errorf("direct chrome-pool 8930 must never be bridged into walled role agent: %v", spec.AllowedLoopbackPorts)
+			}
+			if spec.GitHubPush || spec.AllowSSHAgent {
+				t.Errorf("role agent must not enable GitHubPush or AllowSSHAgent: %+v", spec)
+			}
+			if spec.CheckWriteDir != agentHome {
+				t.Errorf("CheckWriteDir = %q, want %q", spec.CheckWriteDir, agentHome)
+			}
+		})
+	}
+
+	// Fail closed when srt is unavailable on the host.
+	srtOK = false
+	sb.host.Probe()
+	if spec, err := sb.agentSrtSpec(store.RunnerSession{ID: "ag-fail", Name: "radar", Cwd: agentHome, Kind: store.SessionAgent, SDK: store.SDKAntigravity}, paths, writeRoots); err == nil || spec != nil {
+		t.Fatalf("must fail closed when srt is unavailable: spec=%+v err=%v", spec, err)
+	}
+	srtOK = true
+	sb.host.Probe()
+
+	// Fail closed on empty writeRoots, claude SDK, or non-agent session.
+	if _, err := sb.agentSrtSpec(store.RunnerSession{ID: "ag-empty", Kind: store.SessionAgent, SDK: store.SDKOpenCode}, paths, nil); err == nil {
+		t.Error("empty writeRoots must fail closed")
+	}
+	if _, err := sb.agentSrtSpec(store.RunnerSession{ID: "ag-claude", Kind: store.SessionAgent, SDK: store.SDKClaude}, paths, writeRoots); err == nil {
+		t.Error("claude SDK must be rejected by agentSrtSpec")
+	}
+	if _, err := sb.agentSrtSpec(store.RunnerSession{ID: "lead", Kind: store.SessionLead, SDK: store.SDKOpenCode}, paths, writeRoots); err == nil {
+		t.Error("non-agent session must be rejected by agentSrtSpec")
+	}
+
+	// SessionSandboxMeta reports strict for walled non-Claude role agents, off for unwalled or Claude agents.
+	sb.agents = agent.NewStore(filepath.Join(root, "agents"))
+	sb.agents.Save(agent.Definition{Name: "radar", Description: "Reads.", Harness: "antigravity", Walls: true})
+	sb.agents.Save(agent.Definition{Name: "open-bot", Description: "Open.", Harness: "opencode", Walls: false})
+	sb.agents.Save(agent.Definition{Name: "claude-bot", Description: "Claude.", Harness: "claude", Walls: true})
+
+	mode, _, _, err := sb.SessionSandboxMeta(store.RunnerSession{ID: "a1", Name: "radar", Kind: store.SessionAgent, SDK: store.SDKAntigravity})
+	if err != nil || mode != string(walls.RepoModeStrict) {
+		t.Fatalf("walled non-claude agent meta = (%q, %v), want strict", mode, err)
+	}
+	for _, name := range []string{"open-bot", "claude-bot"} {
+		m, _, _, err := sb.SessionSandboxMeta(store.RunnerSession{ID: "a2", Name: name, Kind: store.SessionAgent})
+		if err != nil || m != string(walls.RepoModeOff) {
+			t.Fatalf("%s meta = (%q, %v), want off", name, m, err)
+		}
+	}
+	// Corrupt base agent.json fails closed instead of guessing off.
+	os.MkdirAll(sb.agents.Dir("broken"), 0o755)
+	os.WriteFile(filepath.Join(sb.agents.Dir("broken"), "agent.json"), []byte("{bad"), 0o644)
+	if _, _, _, err := sb.SessionSandboxMeta(store.RunnerSession{ID: "a3", Name: "broken", Kind: store.SessionAgent}); err == nil {
+		t.Fatal("corrupt agent base must return error from SessionSandboxMeta, never guess off")
+	}
+}

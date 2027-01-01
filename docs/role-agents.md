@@ -1,33 +1,52 @@
-# Claude role agents are sessions (Linux)
+# Role agents are sessions (Linux)
 
-Since task #177 a role agent on the claude harness (radar, x-post and the
-rest) is a runner session (`ccmux-session@<id>`), not the sidecar typed into
-a tmux pane on a loopback port. Its home is still its workspace in the
-window (the row whose `agent` names its base), with no tmux session and no
-panes behind it. The home has one session that has not ended, of kind
-`agent`, kept across sleeps: so its pane id, its peer on the bus and its
-mailbox stay the same. tmux is no longer what keeps an agent alive.
+Since task #177 (and extended to Antigravity, OpenCode, and Codex in task #409)
+a role agent on any runner SDK (`claude`, `antigravity`, `opencode`, `codex`)
+is a runner session (`ccmux-session@<id>`), not a process typed into a tmux
+pane. Its home is still its workspace in the window (the row whose `agent`
+names its base), with no tmux session and no panes behind it. The home has one
+session that has not ended, of kind `agent`, kept across sleeps: so its pane
+id, its peer on the bus and its mailbox stay the same. tmux is no longer what
+keeps an agent alive.
 
 - **Where an instance runs is decided by where it is** (`api.onSession`):
-  this daemon runs sessions, the base is on the claude harness, and the
-  instance is not running in a tmux pane right now. A claude agent that was
-  running in its pane at the deploy keeps every pane path (chat port, push,
-  ctrl-d) until that run ends, and moves at its next start
-  (`api.makeAgentSession`): its session is made under the old pane's id
-  first, and only then is its tmux session closed and its pane rows removed
-  (`manager.TmuxAgentPane`, then `RetireAgentTmux`), so a session that could
-  not be made costs the agent nothing. What the bus had already sent the
-  pane is marked read before that (`peers.SettlePaneMailbox`), or it would
-  all run again as prompts. Other harnesses
-  (opencode, pi, codex) and hosts without systemd keep the pane, unchanged.
+  this daemon runs sessions, the base resolves to a runner SDK (`claude`,
+  `antigravity`, `opencode`, or `codex`), and the instance is not running in a
+  tmux pane right now. An agent that was running in its pane at the deploy
+  keeps every pane path (chat port, push, ctrl-d) until that run ends, and
+  moves at its next start (`api.makeAgentSession`): its session is made under
+  the old pane's id first, and only then is its tmux session closed and its
+  pane rows removed (`manager.TmuxAgentPane`, then `RetireAgentTmux`), so a
+  session that could not be made costs the agent nothing. What the bus had
+  already sent the pane is marked read before that (`peers.SettlePaneMailbox`),
+  or it would all run again as prompts. Non-runner legacy harnesses (such as
+  `pi` or custom commands) and hosts without systemd keep the pane, unchanged.
 - **Its spec is its base's, read at every start** (`runner.Config.Agent` →
-  `api.AgentStart`): the same flags the pane's launch line carries
-  (`agent.ClaudeRunnerArgs`; a test holds the two together), its `.env`
-  files' values in the spec's environment (the spec is 0600 for that), the
-  login shell's PATH, no loadout and no brief. Its flags come after the
-  runner's own, where the sidecar keeps the last `--setting-sources`: that is
-  how an isolated base wins. It runs the SDK's own Claude Code, as it did in
-  its pane (`--claude` is not passed).
+  `api.AgentStart`, dispatched before `sess.SDKName()` in `BuildSpec` so the
+  base is always the source of truth):
+  - On `claude`: the same flags the pane's launch line carries
+    (`agent.ClaudeRunnerArgs`; a test holds the two together), its `.env`
+    files' values in the spec's environment (the spec is 0600 for that), the
+    login shell's PATH, no loadout and no brief. Its flags come after the
+    runner's own, where the sidecar keeps the last `--setting-sources`: that is
+    how an isolated base wins. It runs the SDK's own Claude Code, as it did in
+    its pane (`--claude` is not passed). When `Walls: true`, `claudeserve/walls.mjs`
+    holds file writes to its own folders in-process.
+  - On `antigravity`, `opencode`, and `codex`: `agyserve` runs the session with
+    the base's `AGENTS.md` as its brief (`--system-prompt-file`), a structured
+    loadout (`agent.Store.AgentLoadout` via `--loadout`) carrying the base's
+    `skills/` folder, base `mcp.json` servers, and (when `Isolated: true`) its
+    selected catalog capability plugins and MCP servers, `--add-dir` for the
+    window's repos, shared folder, and base `addDirs`, `.env` values merged in,
+    and (for `opencode`/`codex`) pinned-account proxy env vars when the base
+    pins a keyed LLM account. When `Walls: true`, `cmd/ccmuxd/sandbox.go`
+    (`agentSrtSpec`) wraps the session in `srt` walls holding writes strictly
+    to the agent's instance home, its own folder in `shared/<name>`, `/tmp`,
+    walled caches, and its harness's own state folder, failing closed if `srt`
+    or bubblewrap is unavailable.
+  - Switching a base's harness between runner SDKs while an instance sleeps (or
+    restarts) rotates the session onto a fresh conversation on the new SDK and
+    keeps the previous SDK's conversation in `left_conversations`.
 - **Sleep has one door** (`api.SleepAgentSession` → `runner.Supervisor.Sleep`):
   the idle exit, a person's Sleep, the editor's restart and the thread
   page's `/wanted` all go through it. It stops the unit under the session's

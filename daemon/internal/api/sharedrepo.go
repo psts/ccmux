@@ -8,8 +8,8 @@ import (
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/buscontext"
-	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/manager"
+	"ccmux.dev/ccmuxd/internal/store"
 )
 
 // grantRepoShared gives a repo session of win its own folder in the
@@ -67,23 +67,27 @@ func (s *Server) grantOnJoin(c manager.MembershipChange) {
 }
 
 // wallRoots is a walled agent's write roots: its instance home, its own
-// folder in the window's shared folder, and its Claude Code memory store
-// (the one its MEMORY.md is loaded from; nothing else under ~/.claude),
-// each made here so the first write has somewhere to land. nil for an agent without walls. Walls on another
-// harness than claude (an agent.json edited by hand: a save refuses it)
+// folder in the window's shared folder, and (on claude) its Claude Code
+// memory store (the one its MEMORY.md is loaded from; nothing else under
+// ~/.claude), each made here so the first write has somewhere to land.
+// nil for an agent without walls. Walls on a non-runner legacy harness
 // refuse the start, since nothing there would hold them.
 func wallRoots(d agent.Definition, harnessName, home, shared string) ([]string, error) {
 	if !d.Walls {
 		return nil, nil
 	}
-	if harnessName != harness.Builtin {
-		return nil, errors.New("walls work only on the claude harness; this agent runs on " + harnessName)
+	sdk, ok := agentRunnerSDK(harnessName)
+	if !ok {
+		return nil, errors.New("walls work only on runner SDK harnesses; this agent runs on " + harnessName)
 	}
-	memory, err := agent.ClaudeMemoryDir(home)
-	if err != nil {
-		return nil, err
+	roots := []string{home}
+	if sdk == store.SDKClaude {
+		memory, err := agent.ClaudeMemoryDir(home)
+		if err != nil {
+			return nil, err
+		}
+		roots = append(roots, memory)
 	}
-	roots := []string{home, memory}
 	if shared != "" {
 		roots = append(roots, filepath.Join(shared, d.Name))
 	}

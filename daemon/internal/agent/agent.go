@@ -75,8 +75,9 @@ type Definition struct {
 	// instance home and its folder in the window's shared folder. A write
 	// anywhere else (a repo, another agent's folder) is refused, not asked.
 	// Off by default, because agents that still write into a repo of their
-	// own would break; Bash is the bash gate's and not covered. Claude
-	// harness only (the sidecar enforces it, claudeserve/walls.mjs).
+	// own would break. On claude, the sidecar enforces file walls in-process
+	// (claudeserve/walls.mjs; Bash is the bash gate's). On antigravity,
+	// opencode, and codex runner sessions, ccmux enforces OS-level srt walls.
 	Walls bool `json:"walls,omitempty"`
 	// Plugins are opencode plugin packages (npm names or paths) the instance
 	// loads besides ccmux's own; other harnesses ignore them.
@@ -112,6 +113,18 @@ const (
 	DefaultMaxTokensPerTask = 400_000
 	DefaultHarness          = "opencode"
 )
+
+// RunnerSDK maps a base agent's harness name to its session runner SDK
+// ("claude", "antigravity", "opencode", or "codex"). Empty or non-runner
+// legacy harnesses return ("", false).
+func RunnerSDK(harnessName string) (string, bool) {
+	switch harnessName {
+	case "claude", "antigravity", "opencode", "codex":
+		return harnessName, true
+	default:
+		return "", false
+	}
+}
 
 var namePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,23}$`)
 

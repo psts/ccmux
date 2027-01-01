@@ -504,13 +504,31 @@ func (s *sandbox) SessionSandboxMeta(sess store.RunnerSession) (mode, sig string
 		return "", "", false, err
 	}
 	if res.isAgent {
-		return string(walls.RepoModeOff), "", res.globalOn, nil
+		return s.agentSandboxMeta(sess, res.globalOn)
 	}
 	sig, err = s.sandboxSignature(sess, res)
 	if err != nil {
 		return "", "", false, err
 	}
 	return string(res.mode), sig, res.globalOn, nil
+}
+
+func (s *sandbox) agentSandboxMeta(sess store.RunnerSession, globalOn bool) (mode, sig string, gOn bool, err error) {
+	if s.agents == nil || sess.Name == "" {
+		return string(walls.RepoModeOff), "", globalOn, nil
+	}
+	d, err := s.agents.Get(sess.Name)
+	if errors.Is(err, agent.ErrNotFound) {
+		return string(walls.RepoModeOff), "", globalOn, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	sdk, ok := agent.RunnerSDK(d.Harness)
+	if d.Walls && ok && sdk != store.SDKClaude {
+		return string(walls.RepoModeStrict), "", globalOn, nil
+	}
+	return string(walls.RepoModeOff), "", globalOn, nil
 }
 
 func (s *sandbox) sessionSandboxMeta(sess store.RunnerSession) (mode, sig string, err error) {
@@ -579,6 +597,75 @@ func (s *sandbox) sessionSrtSpec(sess store.RunnerSession, paths runner.Paths) (
 		ClaudeLoginFile:     s.srtClaudeLogin(sess, res),
 	}
 	return s.finishSrtSpec(spec)
+}
+
+// agentSrtSpec builds the srt sandbox spec for a walled non-Claude role agent
+// (Definition.Walls on antigravity, opencode, or codex). Writes are strictly
+// restricted to the agent's own writeRoots (instance home + its folder in the
+// window's shared folder), /tmp, walled caches, and its harness's own state
+// folder; all repo folders and other agents' folders stay read-only. Fails
+// closed if srt/bubblewrap is unavailable on the host or writeRoots is empty.
+func (s *sandbox) agentSrtSpec(sess store.RunnerSession, paths runner.Paths, writeRoots []string) (*walls.SrtSpec, error) {
+	if sess.Kind != store.SessionAgent {
+		return nil, errors.New("agent sandbox spec called for a non-agent session")
+	}
+	switch sess.SDKName() {
+	case store.SDKAntigravity, store.SDKOpenCode, store.SDKCodex:
+	default:
+		return nil, fmt.Errorf("srt role-agent walls apply to antigravity, opencode, and codex only (got %q)", sess.SDKName())
+	}
+	if len(writeRoots) == 0 {
+		return nil, errors.New("walled role agent has no write roots")
+	}
+	if err := s.prepareSrtStart(); err != nil {
+		return nil, err
+	}
+	allowWrite, denyWrite, err := s.srtHarnessPaths(sess, paths.OwnDir(sess.ID))
+	if err != nil {
+		return nil, err
+	}
+	if s.home != "" {
+		denyWrite = append(denyWrite, filepath.Join(s.home, ".ssh"))
+	}
+	allowWrite = append(allowWrite, "/tmp", s.caches)
+	allowWrite = append(allowWrite, writeRoots...)
+	ctlSock := paths.ControlSocket(sess.ID)
+	denyRead := append(s.srtDenyRead(paths, ctlSock), walls.SrtSSHAuthSockPaths(s.hostSSHAuthSock())...)
+	spec := &walls.SrtSpec{
+		AllowWrite:           allowWrite,
+		DenyWrite:            denyWrite,
+		DenyRead:             denyRead,
+		AllowPublicInternet:  true,
+		AllowedLoopbackPorts: s.agentLoopbackPorts(sess),
+		AllowUnixSockets:     s.srtUnixSockets(sess, paths),
+		AllowAllUnixSockets:  runtime.GOOS == "linux",
+		IgnoreViolations:     walls.SrtIgnoreViolations(s.home),
+		ControlSocket:        ctlSock,
+		DevMuxSocket:         paths.DevMuxSocket(sess.ID),
+		ViolationLog:         paths.ViolationsFile(sess.ID),
+		CheckWriteDir:        writeRoots[0],
+		CheckReadOnlyDir:     s.home,
+		CheckHiddenPaths:     s.srtHiddenChecks(ctlSock, walls.SSHOptInOff),
+	}
+	return s.finishSrtSpec(spec)
+}
+
+// agentLoopbackPorts returns only the loopback ports a walled role agent
+// needs: ccmuxd's local bus/hooks/mediated-site-logins port, plus the LLM
+// proxy port when pinned to a custom account. Direct unauthenticated
+// chrome-pool is never bridged into a walled role agent (mediated site logins
+// go through localURL instead).
+func (s *sandbox) agentLoopbackPorts(sess store.RunnerSession) []int {
+	var ports []int
+	if p, ok := walls.LoopbackPort(s.localURL); ok {
+		ports = append(ports, p)
+	}
+	if sess.LLMAccount != "" {
+		if p, ok := walls.LoopbackPort(s.llmProxyURL); ok {
+			ports = append(ports, p)
+		}
+	}
+	return ports
 }
 
 // finishSrtSpec opens the shared caches, and the daemon-made folders named,

@@ -218,3 +218,67 @@ func (s *Store) IsolatedLaunchFor(d Definition, claudeDir, peersCommand string) 
 	}
 	return &IsolatedLaunch{PluginDirs: caps.PluginDirs, MCPFile: mcpFile, PeersCommand: peersCommand, Skills: skills}, nil
 }
+
+// AgentLoadout builds the JSON loadout file consumed by agyserve's
+// loadoutbridge.mjs for a non-Claude role agent (antigravity, opencode, codex):
+// its base folder (for base skills/), its base mcp.json servers, and when
+// d.Isolated is set its selected catalog capability plugin folders and MCP
+// servers.
+func (s *Store) AgentLoadout(d Definition, claudeDir string) ([]byte, error) {
+	if !ValidName(d.Name) {
+		return nil, ErrNotFound
+	}
+	baseDir := s.Dir(d.Name)
+	baseMCP, err := ReadMCP(baseDir)
+	if err != nil {
+		return nil, err
+	}
+	lo := Loadout{
+		PluginDirs:     []string{baseDir},
+		EnabledPlugins: map[string]bool{},
+		Skills:         []string{},
+		DeniedServers:  []string{},
+		Connectors:     false,
+		MCP:            map[string]mcpEntry{},
+	}
+	for name, entry := range baseMCP {
+		if name != PeersServer {
+			lo.MCP[name] = entry
+		}
+	}
+	if d.Isolated {
+		if err := s.addIsolatedCapabilities(&lo, d, claudeDir); err != nil {
+			return nil, err
+		}
+	}
+	return json.Marshal(lo)
+}
+
+func (s *Store) addIsolatedCapabilities(lo *Loadout, d Definition, claudeDir string) error {
+	catalog, err := s.Capabilities()
+	if err != nil {
+		return err
+	}
+	installed, err := ReadInstalledPlugins(InstalledPluginsPath(claudeDir))
+	if err != nil {
+		return err
+	}
+	caps, err := ResolveCapabilities(d.Capabilities, catalog, installed)
+	if err != nil {
+		return err
+	}
+	lo.PluginDirs = append(lo.PluginDirs, caps.PluginDirs...)
+	for name, entry := range caps.MCP {
+		if name != PeersServer {
+			lo.MCP[name] = entry
+		}
+	}
+	skills, err := EnabledSkills(lo.PluginDirs, d.SkillsOff)
+	if err != nil {
+		return err
+	}
+	if skills != nil {
+		lo.Skills = skills
+	}
+	return nil
+}

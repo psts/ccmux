@@ -1,7 +1,6 @@
 package api
 
 import (
-	"ccmux.dev/ccmuxd/internal/harness"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/manager"
 	"ccmux.dev/ccmuxd/internal/peers"
+	"ccmux.dev/ccmuxd/internal/store"
 )
 
 // SetAgents wires the base-agent folder store. Without it the /v1/agents
@@ -177,23 +177,56 @@ func (s *Server) renameInstances(d agent.Definition) error {
 	return first
 }
 
+// agentRunnerSDK maps a base agent's harness name onto its runner SDK.
+// Empty or custom legacy harnesses return ("", false).
+func agentRunnerSDK(harnessName string) (string, bool) {
+	switch harnessName {
+	case store.SDKClaude:
+		return store.SDKClaude, true
+	case store.SDKAntigravity:
+		return store.SDKAntigravity, true
+	case store.SDKOpenCode:
+		return store.SDKOpenCode, true
+	case store.SDKCodex:
+		return store.SDKCodex, true
+	default:
+		return "", false
+	}
+}
+
+func effectiveAgentHarness(name string) string {
+	if name == "" {
+		return agent.DefaultHarness
+	}
+	return name
+}
+
 // rejectDefinition is every reason a definition is refused before anything
 // is written: the shape rules, then the harness registry.
 func (s *Server) rejectDefinition(d agent.Definition) string {
 	if msg := agent.Reject(d); msg != "" {
 		return msg
 	}
-	if d.Walls && d.Harness != harness.Builtin {
-		return "walls work only on the claude harness for now: opencode cannot hold file writes to a folder"
+	if d.Walls {
+		if _, ok := agentRunnerSDK(effectiveAgentHarness(d.Harness)); !ok {
+			return "walls work only on runner SDK harnesses (claude, antigravity, opencode, codex)"
+		}
 	}
 	return s.rejectAgentHarness(d.Harness)
 }
 
-// rejectAgentHarness refuses a harness name the registry cannot resolve, so
-// an agent never points at a harness that would 400 at start time. Empty
-// means the default and is always fine.
+// rejectAgentHarness refuses a harness name that is neither a built-in
+// runner SDK nor resolvable via the legacy harness registry, so an agent
+// never points at a harness that would 400 at start time. Empty means the
+// default and is always fine.
 func (s *Server) rejectAgentHarness(name string) string {
-	if name == "" || s.mgr.Harnesses == nil {
+	if name == "" {
+		return ""
+	}
+	if _, ok := agentRunnerSDK(name); ok {
+		return ""
+	}
+	if s.mgr.Harnesses == nil {
 		return ""
 	}
 	if _, err := s.mgr.Harnesses.Resolve(name); err != nil {

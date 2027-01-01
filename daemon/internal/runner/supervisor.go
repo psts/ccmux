@@ -742,11 +742,11 @@ func (s *Supervisor) park(id, text string) error {
 	return nil
 }
 
-func (s *Supervisor) syncPaneRoute(sess store.RunnerSession, route string) error {
+func (s *Supervisor) syncPaneRoute(sess store.RunnerSession, sdk, route string) error {
 	if s.cfg.SyncPaneRoute == nil || sess.PaneID == "" {
 		return nil
 	}
-	if !store.SupportsLLMAccount(sess.SDKName()) {
+	if !store.SupportsLLMAccount(store.NormalizeSDK(sdk)) {
 		route = ""
 	}
 	if err := s.cfg.SyncPaneRoute(sess.PaneID, route); err != nil {
@@ -765,6 +765,10 @@ func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
 	if err != nil {
 		return err
 	}
+	return s.commitSpec(sess, sp)
+}
+
+func (s *Supervisor) commitSpec(sess store.RunnerSession, sp Spec) error {
 	// The brief and the loadout first: the spec names their files.
 	if err := writeBrief(s.paths.BriefFile(sess.ID), sp.Brief); err != nil {
 		return err
@@ -788,7 +792,7 @@ func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
 	if err := s.keepAgentVersion(sess, sp.AgentVersion); err != nil {
 		return err
 	}
-	return s.syncPaneRoute(sess, sp.LLMAccount)
+	return s.syncPaneRoute(sess, sp.SDK, sp.LLMAccount)
 }
 
 // start writes the spec and starts the session's unit. The runner resumes
@@ -839,10 +843,13 @@ func (s *Supervisor) restartPrepared(sess store.RunnerSession) error {
 }
 
 // writeSpecForSDK builds and writes the spec for sess, rotating to a fresh
-// conversation if sess.SDKName() changed since the last spec on disk.
+// conversation if its target SDK changed since the last spec on disk.
 // Building the spec first ensures a failing start never mutates SQLite or
 // appends bogus entries to left_conversations.
 func (s *Supervisor) writeSpecForSDK(sess store.RunnerSession) error {
+	if sess.Kind == store.SessionAgent {
+		return s.writeAgentSpecForSDK(sess)
+	}
 	prevSDK, changed := s.sdkChanged(sess)
 	if !changed {
 		return s.writeSpec(sess)
@@ -863,6 +870,56 @@ func (s *Supervisor) writeSpecForSDK(sess store.RunnerSession) error {
 		return err
 	}
 	log.Printf("runner: session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, sess.SDKName(), short(cand.Conversation))
+	if s.CleanStarted != nil {
+		go s.CleanStarted(cand)
+	}
+	s.announce(sess.ID)
+	return nil
+}
+
+// writeAgentSpecForSDK builds the base's current spec for a role agent,
+// rotating the conversation and syncing sessions.sdk when the base switched
+// runner SDKs since the last start (even when woken directly by the bus).
+func (s *Supervisor) writeAgentSpecForSDK(sess store.RunnerSession) error {
+	sp, err := s.cfg.BuildSpec(sess, s.paths)
+	if err != nil {
+		return err
+	}
+	targetSDK := store.NormalizeSDK(sp.SDK)
+	if prev, err := ReadSpec(s.paths.SpecFile(sess.ID)); err == nil {
+		if prevSDK := store.NormalizeSDK(prev.SDK); prevSDK != targetSDK {
+			return s.rotateAgentSDK(sess, prevSDK, targetSDK)
+		}
+	}
+	if targetSDK != sess.SDKName() {
+		if err := s.st.SetRunnerSessionSDK(sess.ID, targetSDK, sess.Model, s.millis()); err != nil {
+			return err
+		}
+		sess.SDK = targetSDK
+		s.announce(sess.ID)
+	}
+	return s.commitSpec(sess, sp)
+}
+
+func (s *Supervisor) rotateAgentSDK(sess store.RunnerSession, prevSDK, targetSDK string) error {
+	cand := sess
+	cand.Conversation = uuid.NewString()
+	cand.FreshNext = false
+	cand.SDK = targetSDK
+	candSp, err := s.cfg.BuildSpec(cand, s.paths)
+	if err != nil {
+		return err
+	}
+	now := s.millis()
+	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: "sdk-" + uuid.NewString(), SDK: prevSDK}
+	if err := s.st.SwitchConversationSDK(sess.ID, left, cand.Conversation, targetSDK, sess.Model, now); err != nil {
+		return err
+	}
+	cand.Left = append(append([]store.LeftConversation(nil), sess.Left...), left)
+	if err := s.commitSpec(cand, candSp); err != nil {
+		return err
+	}
+	log.Printf("runner: agent session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, targetSDK, short(cand.Conversation))
 	if s.CleanStarted != nil {
 		go s.CleanStarted(cand)
 	}

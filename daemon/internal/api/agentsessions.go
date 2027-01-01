@@ -1,11 +1,13 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"sync"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/harness"
@@ -15,18 +17,18 @@ import (
 	"ccmux.dev/ccmuxd/internal/store"
 )
 
-// Role agents as sessions (task #177). A role agent on the claude harness
-// starts as a runner session (internal/runner) where it used to be a
-// sidecar typed into a tmux pane: its home is still its workspace in the
-// window, with no tmux session behind it, and the home has one session,
-// kept across sleeps (store/agentsessions.go).
+// Role agents as sessions (task #177, extended to Antigravity, OpenCode, and
+// Codex in task #409). A role agent on any runner SDK (claude, antigravity,
+// opencode, codex) starts as a runner session (internal/runner) instead of a
+// tmux pane: its home is still its workspace in the window, with no tmux
+// session behind it, and the home has one session, kept across sleeps
+// (store/agentsessions.go).
 //
 // Which way an instance goes is decided by where it is, not only by its
-// harness (onSession): a claude agent that is running in a tmux pane right
-// now, started before this, keeps every pane path (its chat port, the push
-// into it, ctrl-d to sleep) until that run has ended. It moves at its next
-// start. A daemon with no session runners (macOS, no systemd) starts every
-// agent in a pane, as before.
+// harness (onSession): an agent still running in a tmux pane right now keeps
+// every pane path until that run ends, and moves at its next start. A daemon
+// with no session runners (macOS, no systemd) starts every agent in a pane,
+// as before.
 //
 // The flows here are the session twins of the pane's in agents_ws.go, and
 // that file's startAgent and startWindowAgent hand over to them first.
@@ -47,16 +49,29 @@ var agentAddMu sync.Mutex
 // agentMoveMu makes taking a home off tmux and making its session one step.
 var agentMoveMu sync.Mutex
 
+// resolveAgentSDK resolves base d's harness onto one of the four runner SDKs
+// (claude, antigravity, opencode, codex), or ("", false) for legacy harnesses.
+func (s *Server) resolveAgentSDK(d agent.Definition) (string, bool) {
+	if sdk, ok := agentRunnerSDK(effectiveAgentHarness(d.Harness)); ok {
+		return sdk, true
+	}
+	if s.mgr != nil && s.mgr.Harnesses != nil {
+		if h, err := s.mgr.Harnesses.Resolve(d.Harness); err == nil {
+			return agentRunnerSDK(h.Name)
+		}
+	}
+	return "", false
+}
+
 // onSession says whether base d's instance, whose home is ws (nil when it
 // has none in the window yet), runs as a session: this daemon runs
-// sessions, the base is on the claude harness, and the instance is not
-// running in a tmux pane.
+// sessions, the base resolves to a runner SDK (claude, antigravity,
+// opencode, codex), and the instance is not running in a tmux pane.
 func (s *Server) onSession(d agent.Definition, ws *model.Workspace) bool {
-	if s.runners == nil || s.runnerRows == nil || s.mgr.Harnesses == nil {
+	if s.runners == nil || s.runnerRows == nil {
 		return false
 	}
-	h, err := s.mgr.Harnesses.Resolve(d.Harness)
-	if err != nil || h.Name != harness.Builtin {
+	if _, ok := s.resolveAgentSDK(d); !ok {
 		return false
 	}
 	return ws == nil || !s.mgr.TmuxAgentUp(ws.ID)
@@ -133,6 +148,9 @@ func (s *Server) wakeAgentSession(ws *model.Workspace, d agent.Definition, promp
 	if msg := s.agentCapMessage(); msg != "" {
 		return startOutcome{status: http.StatusConflict, msg: msg, err: manager.ErrAgentCap}
 	}
+	if out := s.syncAgentSessionSDK(sess, ws.RepoPath, d); out.msg != "" {
+		return out
+	}
 	if resume != nil {
 		// This start says itself which conversation it wants; without that,
 		// what the sleep left (the base's start setting) stands.
@@ -144,6 +162,23 @@ func (s *Server) wakeAgentSession(ws *model.Workspace, d agent.Definition, promp
 		return startOutcome{status: http.StatusInternalServerError, msg: "agent " + d.Name + ": " + err.Error()}
 	}
 	return startOutcome{pane: pane, status: http.StatusOK}
+}
+
+// syncAgentSessionSDK updates an asleep agent session's SDK when its base's
+// harness changed while it slept, preflighting the new SDK before mutating
+// the row so an unavailable SDK fails closed without waking the session.
+func (s *Server) syncAgentSessionSDK(sess *store.RunnerSession, dir string, d agent.Definition) startOutcome {
+	sdk, ok := s.resolveAgentSDK(d)
+	if !ok || sess.SDKName() == sdk {
+		return startOutcome{}
+	}
+	if err := s.agentPreflight(d, dir); err != nil {
+		return startOutcome{status: http.StatusServiceUnavailable, msg: "agent " + d.Name + ": " + err.Error()}
+	}
+	if err := s.runners.SetSDK(sess.ID, sdk, d.Model); err != nil {
+		return startOutcome{status: http.StatusInternalServerError, msg: "agent " + d.Name + ": " + err.Error()}
+	}
+	return startOutcome{}
 }
 
 // promptOrWake wakes a session with prompt as a message, or with nothing
@@ -205,9 +240,10 @@ func (s *Server) makeAgentSession(ws *model.Workspace, d agent.Definition, conv 
 	if err := s.settleMailbox(paneID); err != nil {
 		return store.RunnerSession{}, startOutcome{status: http.StatusServiceUnavailable, msg: "agent " + d.Name + ": what the bus already sent its pane could not be marked read, so it is not moved onto a session yet: " + err.Error()}
 	}
+	sdk, _ := s.resolveAgentSDK(d)
 	sess, err := s.runners.Create(runner.NewSession{
 		Cwd: ws.RepoPath, Name: d.Name, Model: d.Model, WorkspaceID: ws.ID, Kind: store.SessionAgent, Title: d.Name,
-		PermissionMode: agentMode, PaneID: paneID, Conversation: conv,
+		PermissionMode: agentMode, PaneID: paneID, Conversation: conv, SDK: sdk,
 	})
 	if err != nil {
 		return sess, startOutcome{status: http.StatusInternalServerError, msg: "agent " + d.Name + ": " + err.Error(), err: err}
@@ -249,49 +285,214 @@ func (s *Server) conversationToContinue(d agent.Definition, dir string, resume *
 	if !want {
 		return "", nil
 	}
-	// The sidecar first: the history is read through it.
-	if _, _, err := s.ensureSidecar(); err != nil {
+	sdk, _ := s.resolveAgentSDK(d)
+	if sdk == "" || sdk == store.SDKClaude {
+		// The sidecar first: the history is read through it.
+		if _, _, err := s.ensureSidecar(); err != nil {
+			return "", err
+		}
+		return s.resumeSession(d, harness.Harness{Name: harness.Builtin}, dir, resume)
+	}
+	return s.acpConversationToContinue(sdk, dir)
+}
+
+func (s *Server) acpConversationToContinue(sdk, dir string) (string, error) {
+	if _, _, err := s.ensureAgySidecar(); err != nil {
 		return "", err
 	}
-	return s.resumeSession(d, harness.Harness{Name: harness.Builtin}, dir, resume)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	sessions, err := s.offlineSessionsForSDK(ctx, sdk, dir)
+	if err != nil {
+		return "", fmt.Errorf("cannot find the conversation to continue: %w", err)
+	}
+	if len(sessions) == 0 {
+		return "", nil
+	}
+	return sessions[0].ID, nil
+}
+
+func (s *Server) offlineSessionsForSDK(ctx context.Context, sdk, dir string) ([]agent.OpencodeSession, error) {
+	if s.doors.Conversations != nil {
+		return s.doors.Conversations(ctx, store.RunnerSession{Cwd: dir, SDK: sdk})
+	}
+	return s.directACPOfflineSessions(ctx, sdk, dir)
+}
+
+func (s *Server) directACPOfflineSessions(ctx context.Context, sdk, dir string) ([]agent.OpencodeSession, error) {
+	bins := map[string]string{
+		store.SDKAntigravity: "agy",
+		store.SDKOpenCode:    "opencode",
+		store.SDKCodex:       "codex-acp",
+	}
+	binName, ok := bins[sdk]
+	if !ok {
+		return nil, nil
+	}
+	bin, err := harness.LookPath(binName)
+	if err != nil {
+		return nil, nil
+	}
+	switch sdk {
+	case store.SDKAntigravity:
+		return agent.AgyOfflineSessions(ctx, s.agentsRoot(), bin, dir)
+	case store.SDKOpenCode:
+		return agent.OpenCodeOfflineSessions(ctx, s.agentsRoot(), bin, dir)
+	default:
+		return agent.CodexOfflineSessions(ctx, s.agentsRoot(), bin, dir)
+	}
 }
 
 // AgentStart is what one start of an agent's session adds to its runner's
-// own flags (runner.Config.Agent): everything the pane's launch line said,
-// from the base as it is now. It runs at every start, the supervisor's own
-// wakes included, so the instance folder, the trust marks and the llm route
-// are refreshed here as resolveAgentLaunch refreshes them for a pane. An
-// error fails the start, which is tried again and then parked with the
-// reason in the session's note.
+// own flags (runner.Config.Agent): everything the base says, read fresh at
+// every start. An error fails the start, which is tried again and then
+// parked with the reason in the session's note.
 //
 // Called under the session's lock: it must never call the supervisor.
 func (s *Server) AgentStart(sess store.RunnerSession) (runner.AgentStart, error) {
-	if s.agents == nil || s.mgr.Harnesses == nil {
+	if s.agents == nil {
 		return runner.AgentStart{}, errors.New(agentsUnavailable)
 	}
 	d, err := s.agents.Get(sess.Name)
 	if err != nil {
 		return runner.AgentStart{}, fmt.Errorf("its base: %w", err)
 	}
+	sdk, ok := s.resolveAgentSDK(d)
+	if !ok {
+		return runner.AgentStart{}, fmt.Errorf("its base now runs on the %s harness, which starts in a terminal: remove this agent from the window and add it again", effectiveAgentHarness(d.Harness))
+	}
+	if sdk == store.SDKClaude {
+		return s.claudeAgentStart(d, sess)
+	}
+	return s.acpAgentStart(d, sdk, sess)
+}
+
+func (s *Server) claudeAgentStart(d agent.Definition, sess store.RunnerSession) (runner.AgentStart, error) {
+	if s.mgr.Harnesses == nil {
+		return runner.AgentStart{}, errors.New(agentsUnavailable)
+	}
 	h, err := s.mgr.Harnesses.Resolve(d.Harness)
 	if err != nil {
 		return runner.AgentStart{}, fmt.Errorf("its harness: %w", err)
-	}
-	if h.Name != harness.Builtin {
-		return runner.AgentStart{}, fmt.Errorf("its base now runs on the %s harness, which starts in a terminal: remove this agent from the window and add it again", h.Name)
 	}
 	opts, route, err := s.agentSessionOpts(d, h, sess)
 	if err != nil {
 		return runner.AgentStart{}, err
 	}
-	vars, problems, err := agent.LoadEnvFiles(opts.EnvFiles)
+	vars, err := loadAgentEnv(d.Name, opts.EnvFiles)
 	if err != nil {
-		return runner.AgentStart{}, fmt.Errorf("its .env files: %w", err)
+		return runner.AgentStart{}, err
+	}
+	return runner.AgentStart{
+		SDK:     store.SDKClaude,
+		Args:    agent.ClaudeRunnerArgs(d, s.agents.Dir(d.Name), opts),
+		Env:     vars,
+		Model:   d.Model,
+		Version: d.Version,
+		Route:   route,
+	}, nil
+}
+
+func (s *Server) acpAgentStart(d agent.Definition, sdk string, sess store.RunnerSession) (runner.AgentStart, error) {
+	if !s.sdkAvailable(sdk) {
+		return runner.AgentStart{}, sdkUnavailableErr(sdk)
+	}
+	opts, route, err := s.acpAgentSessionOpts(d, sdk, sess)
+	if err != nil {
+		return runner.AgentStart{}, err
+	}
+	vars, err := loadAgentEnv(d.Name, opts.EnvFiles)
+	if err != nil {
+		return runner.AgentStart{}, err
+	}
+	lo, err := s.agentLoadout(d)
+	if err != nil {
+		return runner.AgentStart{}, err
+	}
+	addDirs := append(append([]string(nil), opts.Dirs...), d.AddDirs...)
+	return runner.AgentStart{
+		SDK:        sdk,
+		Env:        vars,
+		Model:      d.Model,
+		Version:    d.Version,
+		Route:      route,
+		Brief:      d.Instructions,
+		Loadout:    lo,
+		AddDirs:    addDirs,
+		Walls:      d.Walls,
+		WriteRoots: opts.WriteRoots,
+	}, nil
+}
+
+func loadAgentEnv(name string, files []string) (map[string]string, error) {
+	vars, problems, err := agent.LoadEnvFiles(files)
+	if err != nil {
+		return nil, fmt.Errorf("its .env files: %w", err)
 	}
 	for _, p := range problems {
-		log.Printf("agent %s: %s", d.Name, p)
+		log.Printf("agent %s: %s", name, p)
 	}
-	return runner.AgentStart{Args: agent.ClaudeRunnerArgs(d, s.agents.Dir(d.Name), opts), Env: vars, Model: d.Model, Version: d.Version, Route: route}, nil
+	return vars, nil
+}
+
+func (s *Server) acpAgentSessionOpts(d agent.Definition, sdk string, sess store.RunnerSession) (agent.LaunchOpts, string, error) {
+	dirs, shared, _, msg := s.windowDirsOfPane(sess.PaneID)
+	if msg != "" {
+		return agent.LaunchOpts{}, "", errors.New(msg)
+	}
+	route, err := s.acpAgentHomeReady(d, sdk, sess.Cwd)
+	if err != nil {
+		return agent.LaunchOpts{}, "", err
+	}
+	opts, err := launchOpts(d, sdk, sess.Cwd, dirs, shared, "", 0)
+	return opts, route, err
+}
+
+func (s *Server) acpAgentHomeReady(d agent.Definition, sdk, dir string) (string, error) {
+	route, err := s.agentRunnerRoute(d, sdk)
+	if err != nil {
+		return "", err
+	}
+	if _, err := agent.Bootstrap(dir, d); err != nil {
+		return "", fmt.Errorf("instance folder: %w", err)
+	}
+	return route, nil
+}
+
+func (s *Server) agentRunnerRoute(d agent.Definition, sdk string) (string, error) {
+	if sdk == store.SDKAntigravity || d.Account == "" {
+		return "", nil
+	}
+	if s.llm == nil {
+		return "", errors.New("the agent pins an llm account but llm routing is not available on this daemon")
+	}
+	acct, ok, err := s.llm.AccountByName(d.Account)
+	if err != nil {
+		return "", fmt.Errorf("agent account: %w", err)
+	}
+	if !ok {
+		return "", fmt.Errorf("agent account %q not found", d.Account)
+	}
+	if msg := accountSDKProblem(sdk, acct); msg != "" {
+		return "", errors.New(msg)
+	}
+	return d.Account, nil
+}
+
+func (s *Server) agentLoadout(d agent.Definition) ([]byte, error) {
+	claudeDir := ""
+	if d.Isolated {
+		var err error
+		claudeDir, err = agent.ClaudeConfigDir()
+		if err != nil {
+			return nil, fmt.Errorf("isolated agent: %w", err)
+		}
+	}
+	lo, err := s.agents.AgentLoadout(d, claudeDir)
+	if err != nil {
+		return nil, fmt.Errorf("agent loadout: %w", err)
+	}
+	return lo, nil
 }
 
 // agentSessionOpts prepares one start of d's session and returns what its
@@ -348,13 +549,27 @@ func (s *Server) agentHomeReady(d agent.Definition, h harness.Harness, dir strin
 }
 
 // agentPreflight runs, before a session is made, everything its first
-// start would fail on that does not need the session: the sidecar, the
-// base's account, the instance folder and an isolated base's capabilities.
-// A session's start fails quietly (it is tried again, then parked with a
-// note on its page), which is right for a wake nobody is waiting on; a
-// person who clicked Start, and a peer whose message started the agent,
-// must hear "could not be started" as they did from a pane.
+// start would fail on that does not need the session: SDK availability,
+// the sidecar, the base's account, the instance folder and an isolated
+// base's capabilities. A session's start fails quietly (it is tried again,
+// then parked with a note on its page), which is right for a wake nobody is
+// waiting on; a person who clicked Start, and a peer whose message started
+// the agent, must hear "could not be started" as they did from a pane.
 func (s *Server) agentPreflight(d agent.Definition, dir string) error {
+	sdk, ok := s.resolveAgentSDK(d)
+	if !ok {
+		return fmt.Errorf("its harness: %q is not a runner SDK", d.Harness)
+	}
+	if !s.sdkAvailable(sdk) {
+		return sdkUnavailableErr(sdk)
+	}
+	if sdk == store.SDKClaude {
+		return s.claudeAgentPreflight(d, dir)
+	}
+	return s.acpAgentPreflight(d, sdk, dir)
+}
+
+func (s *Server) claudeAgentPreflight(d agent.Definition, dir string) error {
 	h, err := s.mgr.Harnesses.Resolve(d.Harness)
 	if err != nil {
 		return fmt.Errorf("its harness: %w", err)
@@ -369,6 +584,17 @@ func (s *Server) agentPreflight(d agent.Definition, dir string) error {
 		return nil
 	}
 	_, err = s.isolatedSession(d)
+	return err
+}
+
+func (s *Server) acpAgentPreflight(d agent.Definition, sdk, dir string) error {
+	if _, _, err := s.ensureAgySidecar(); err != nil {
+		return err
+	}
+	if _, err := s.acpAgentHomeReady(d, sdk, dir); err != nil {
+		return err
+	}
+	_, err := s.agentLoadout(d)
 	return err
 }
 

@@ -423,8 +423,22 @@ shows what this host allows with the command that fixes what it lacks.
     `7901` (no `chrome-pool` or repo extra ports/hosts/folders), and disables
     `GitHubPush`.
   - **Off:** Repo sessions, co-workers, builders and helpers run open under systemd
-    caps only (`sessionSrtSpec` returns `nil, nil`). Role agents (`Kind ==
-    "agent"` or `ws.Agent != ""`) also remain open for now.
+    caps only (`sessionSrtSpec` returns `nil, nil`). Unwalled role agents and
+    Claude role agents (which use in-process `claudeserve/walls.mjs`) also skip
+    `srt`.
+  - **Walled non-Claude role agents (task #409, `cmd/ccmuxd/sandbox.go`
+    `agentSrtSpec`):** A role agent on `antigravity`, `opencode`, or `codex`
+    whose base has `Walls: true` runs behind `srt` regardless of the global
+    Sandbox switch, failing closed if `srt` or bubblewrap is unavailable on the
+    host. `allowWrite` is strictly the agent's own `WriteRoots` (its instance
+    home and its own folder in the window's `shared/<name>`), `/tmp`, walled
+    caches, and its harness's own state/cache dir; all repo folders, other
+    agents' shared folders, and global `extraWrite` stay read-only. Loopback
+    bridges only `LocalURL` (peers bus, hooks, `with-keys`, and mediated site
+    logins) plus `LLMProxyURL` when pinned to a custom account; direct
+    unauthenticated `chrome-pool` is never bridged. Its `sandboxMode` reports
+    `strict` so in-chat violation cards offer `[Allow once]` and `[Ignore]`
+    without per-repo persistence.
   - **API-token-only workspace routes (`api/reposandbox.go`):**
     - `GET /v1/workspaces/{id}/sandbox` -> `{policy, defaults, globalOn, hostReady}`
     - `PUT /v1/workspaces/{id}/sandbox` -> validates and saves `RepoPolicy`,
@@ -442,8 +456,10 @@ shows what this host allows with the command that fixes what it lacks.
     (unsandboxed)` badge when global Sandbox is on and a repo session runs
     `off`, and a `Sandbox changed · Restart` bar when any running session in
     the repo is stale.
-- **Jobs and role agents:** Merge and tidy-up jobs still use systemd drop-ins;
-  role agents run under caps only until a later phase wires their `srt` specs.
+- **Jobs and unwalled role agents:** Merge and tidy-up jobs still use systemd
+  drop-ins; unwalled role agents and Claude role agents (which use in-process
+  file walls) run under caps only. Walled Antigravity, OpenCode, and Codex role
+  agents run behind `srt` via `agentSrtSpec` (above).
 - **`ProtectSystem=strict` leaves `/home`, `/root` and `/run/user`
   writable** (seen live on systemd 255): `ProtectHome=read-only` is what
   closes home, and both are always written together.

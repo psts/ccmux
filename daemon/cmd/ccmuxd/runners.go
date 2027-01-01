@@ -145,6 +145,7 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	// systemd caps in the template.
 	cfg.SrtWrap = w.agents.EnsureSrtWrap
 	cfg.SrtSpec = sb.sessionSrtSpec
+	cfg.AgentSrtSpec = sb.agentSrtSpec
 	cfg.SandboxMeta = sb.sessionSandboxMeta
 	cfg.SrtCode = agent.SrtWrapCodeHash()
 	cfg.SrtEnv = sb.sessionSrtEnv
