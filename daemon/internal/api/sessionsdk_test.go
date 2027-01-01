@@ -274,3 +274,102 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 		t.Fatalf("clearing /account on non-Claude: got %d %s, want 200", w.Code, w.Body.String())
 	}
 }
+
+func TestDefaultSessionSDK_SettingsLeadCreateEnsureLeadAndRename(t *testing.T) {
+	repo := t.TempDir()
+	srv, fr, st := sessionsServer(t, repo)
+
+	// 1. GET /v1/settings defaults to "claude".
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/settings", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /v1/settings: %d %s", rec.Code, rec.Body.String())
+	}
+	var gotSettings struct {
+		DefaultSessionSDK string `json:"defaultSessionSdk"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotSettings); err != nil || gotSettings.DefaultSessionSDK != store.SDKClaude {
+		t.Fatalf("defaultSessionSdk = %q (err=%v), want claude", gotSettings.DefaultSessionSDK, err)
+	}
+
+	// 2. PUT /v1/settings rejects unknown (400) and unavailable (409) SDKs.
+	w := callSessions(t, srv, http.MethodPut, "/v1/settings", `{"defaultSessionSdk":"bogus"}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("PUT unknown defaultSessionSdk = %d %s, want 400", w.Code, w.Body.String())
+	}
+	w = callSessions(t, srv, http.MethodPut, "/v1/settings", `{"defaultSessionSdk":"antigravity"}`)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("PUT unavailable defaultSessionSdk = %d %s, want 409", w.Code, w.Body.String())
+	}
+
+	// 3. With Antigravity available, PUT saves and returns it.
+	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
+	w = callSessions(t, srv, http.MethodPut, "/v1/settings", `{"defaultSessionSdk":"antigravity"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT available defaultSessionSdk = %d %s, want 200", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &gotSettings); err != nil || gotSettings.DefaultSessionSDK != store.SDKAntigravity {
+		t.Fatalf("saved defaultSessionSdk = %q (err=%v), want antigravity", gotSettings.DefaultSessionSDK, err)
+	}
+
+	// 4. POST /v1/sessions with kind "lead" and empty sdk uses defaultSessionSdk ("antigravity").
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","workspaceId":"ws-app","kind":"lead"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST lead with empty sdk = %d %s, want 201", w.Code, w.Body.String())
+	}
+	var created struct {
+		ID  string `json:"id"`
+		SDK string `json:"sdk"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.SDK != store.SDKAntigravity {
+		t.Fatalf("created lead sdk = %q (err=%v), want antigravity", created.SDK, err)
+	}
+
+	// 5. POST /v1/sessions/{id}/title renames the lead and persists its title.
+	srv.SetRunners(fr, st)
+	if err := st.AddRunnerSession(store.RunnerSession{
+		ID: created.ID, Cwd: repo, WorkspaceID: "ws-app", Kind: store.SessionLead, SDK: created.SDK, Wanted: store.SessionRunning,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions/"+created.ID+"/title", `{"title":"Architect"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST lead /title = %d %s, want 200", w.Code, w.Body.String())
+	}
+	sess, err := st.RunnerSession(created.ID)
+	if err != nil || sess == nil || sess.Title != "Architect" {
+		t.Fatalf("lead title after rename = %+v (err=%v), want Architect", sess, err)
+	}
+
+	// 6. Explicit sdk "claude" overrides non-Claude defaultSessionSdk on a fresh repo.
+	repo2 := t.TempDir()
+	srv2, _, _ := sessionsServer(t, repo2)
+	srv2.SetSDKCatalog(stubSDKCatalog{agy: true})
+	if err := srv2.mgr.SetDefaultSessionSDK(store.SDKAntigravity); err != nil {
+		t.Fatal(err)
+	}
+	w = callSessions(t, srv2, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo2+`","workspaceId":"ws-app","kind":"lead","sdk":"claude"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("POST lead with explicit claude = %d %s, want 201", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil || created.SDK != store.SDKClaude {
+		t.Fatalf("explicit claude override got sdk = %q (err=%v), want claude", created.SDK, err)
+	}
+
+	// 7. ensureLead uses defaultSessionSdk and fails explicitly when unavailable.
+	repo3 := t.TempDir()
+	srv3, _, _ := sessionsServer(t, repo3)
+	srv3.SetSDKCatalog(stubSDKCatalog{agy: false})
+	if err := srv3.mgr.SetDefaultSessionSDK(store.SDKAntigravity); err != nil {
+		t.Fatal(err)
+	}
+	ws3 := srv3.mgr.Workspace("ws-app")
+	if _, err := srv3.ensureLead(ws3, ""); err == nil || !strings.Contains(err.Error(), "Antigravity") {
+		t.Fatalf("ensureLead with unavailable default sdk = %v, want Antigravity error", err)
+	}
+	srv3.SetSDKCatalog(stubSDKCatalog{agy: true})
+	lead3, err := srv3.ensureLead(ws3, "")
+	if err != nil || lead3.SDK != store.SDKAntigravity {
+		t.Fatalf("ensureLead with available antigravity = %+v (err=%v), want sdk=antigravity", lead3, err)
+	}
+}

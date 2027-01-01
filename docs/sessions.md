@@ -95,6 +95,26 @@ fresh); its typed `/clear` is refused with that.
   switching) only; task builders and planners stay on Claude or Antigravity
   for now (`taskq/edit.go`, `api/tasks_pane.go`).
 
+## Default main session SDK and renaming main sessions
+
+- **Host-wide `defaultSessionSdk`** (task #404, `manager/defaultsdk.go`,
+  Settings -> Harnesses): chooses which SDK (`claude`, `antigravity`,
+  `opencode`, or `codex`, defaulting to `claude`) starts new repo main
+  (`lead`) sessions when no SDK is explicitly picked: the pre-start `Main`
+  draft tab, `POST /v1/sessions` with `kind: "lead"` and empty `sdk`, and
+  automatic starts via `ensureLead` / bus `StartMain`. `GET/PUT /v1/settings`
+  exposes `defaultSessionSdk`, refuses unknown (400) or unavailable (409)
+  SDKs, and fails closed (503 / disabled picker) when the setting cannot be
+  read.
+- **Vendor-agnostic `Main` tab and renameable leads:** unnamed main sessions
+  and pre-start draft main tabs are labeled `Main` beside their harness tag
+  (`claude`, `agy`, `opencode`, `codex`) instead of hardcoding `Claude`. The
+  draft tab's SDK picker stays synced to `defaultSessionSdk` until manually
+  changed. Live main sessions can be renamed via More -> Rename or the
+  session context menu (`POST /v1/sessions/{id}/title`), while
+  `titleFromFirstPrompt` still skips `lead` sessions so only an explicit
+  rename sets a lead's title.
+
 ## Per-session Claude custom accounts (Linux)
 
 - **Pinning a Claude session to a custom account** (tasks #386–#387): any

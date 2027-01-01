@@ -14,9 +14,14 @@
   "use strict";
   const S = window.ccmuxSettings, H = window.ccmuxSettingsHarness;
 
+  const DEFAULT_SDK_HINT = "Used for new repo main sessions and automatic starts when another session contacts a repo.";
+
   S.addTab({
     page: "harnesses", label: "Harnesses", opened: load,
     html:
+      `<label class="setting-label" for="default-session-sdk">Default main session SDK</label>` +
+      `<select id="default-session-sdk" class="setting-input"></select>` +
+      `<p id="default-session-sdk-state" class="hint setting-hint"></p>` +
       `<div id="harness-list" class="rules-list"></div>` +
       `<button id="harness-add" class="rule-add" type="button">+ Add harness</button>` +
       `<p id="harness-state" class="hint setting-hint"></p>` +
@@ -25,6 +30,7 @@
       `<button id="harness-rule-add" class="rule-add" type="button">+ Add folder rule</button>` +
       `<p id="harness-rules-state" class="hint setting-hint"></p>`,
   });
+  const defaultSel = $("default-session-sdk"), defaultNote = $("default-session-sdk-state");
   const box = $("harness-list");
   const say = (text) => { $("harness-state").textContent = text; };
   const rules = () => window.ccmuxHarnessRules;
@@ -32,6 +38,24 @@
   // the per-harness order names accounts, and the list it offers must match
   // what the Accounts tab holds.
   let accounts = [];
+  let hostSDKs = null;
+
+  function drawDefaultSDK(sdk) {
+    const choices = H.defaultSdkChoices(sdk, hostSDKs);
+    defaultSel.innerHTML = choices.map((c) => `<option value="${esc(c.value)}"${c.selected ? " selected" : ""}>${esc(c.label)}</option>`).join("");
+    defaultSel.disabled = choices.length < 2;
+  }
+
+  async function readHostSDKs(kr) {
+    hostSDKs = null;
+    if (!kr || !kr.ok) return false;
+    try {
+      hostSDKs = (await kr.json()).sdks || null;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
 
   const storedOrder = (row) => JSON.parse(row.dataset.order || "[]");
   const isCustom = (row) => row.querySelector(".hx-order-pick input[value=custom]").checked;
@@ -195,7 +219,12 @@
   async function load() {
     try {
       const wasCustom = customWithoutOrder();
-      const cfg = await S.read(); // unreadable is not "no harnesses", and the reason travels with it
+      const [cfg, kr] = await Promise.all([S.read(), fetch("/v1/sdks").catch(() => null)]); // unreadable is not "no harnesses", and the reason travels with it
+      const sdksOk = await readHostSDKs(kr);
+      drawDefaultSDK(cfg.defaultSessionSdk);
+      defaultNote.textContent = !cfg.defaultSessionSdk
+        ? "This daemon did not report a default main session SDK."
+        : DEFAULT_SDK_HINT + (sdksOk ? "" : " (Host SDK list could not be read.)");
       accounts = cfg.llmAccounts || []; // before the rows: they render from it
       box.innerHTML = "";
       for (const h of cfg.harnesses || []) box.appendChild(harnessRow(h, wasCustom.has(h.name)));
@@ -203,9 +232,32 @@
       say("Installed harnesses appear on their own; edit a row to override it. A harness tries its accounts top-down and falls through when one hits its limit.");
     } catch (e) {
       console.error("harness settings load failed", e);
+      drawDefaultSDK(undefined);
+      defaultNote.textContent = "Couldn't read the setting: " + e.message;
       say("Couldn't load harnesses: " + e.message);
     }
   }
+
+  async function saveDefaultSDK() {
+    const sdk = defaultSel.value;
+    try {
+      const cfg = await S.put({ defaultSessionSdk: sdk });
+      const saved = cfg && cfg.defaultSessionSdk;
+      if (!saved) throw new Error("daemon did not confirm defaultSessionSdk");
+      drawDefaultSDK(saved);
+      defaultNote.textContent = DEFAULT_SDK_HINT;
+      const detail = { sdk: saved };
+      const ev = typeof CustomEvent === "function"
+        ? new CustomEvent("ccmux-default-sdk-changed", { detail })
+        : { type: "ccmux-default-sdk-changed", detail };
+      document.dispatchEvent(ev);
+    } catch (e) {
+      await load();
+      defaultNote.textContent = "Couldn't save: " + e.message;
+    }
+  }
+
+  defaultSel.addEventListener("change", saveDefaultSDK);
 
   async function save() {
     try {

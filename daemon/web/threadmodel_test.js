@@ -288,7 +288,7 @@ test("repoClickTarget jumps to flashing session or builder, active repo click op
   assert.deepEqual(m.repoClickTarget(quiet, { sameRepo: false, lastTab: "" }), { kind: "dash", ws: "r1" });
 });
 
-test("repoTabs orders Dashboard, lead (or Claude draft), coworkers, live builders, and temporary planner tab", () => {
+test("repoTabs orders Dashboard, lead (or Main draft), coworkers, live builders, and temporary planner tab", () => {
   const ws = { id: "r1", name: "ccmux", repoPath: "/p/ccmux" };
   const lead = { id: "l", workspaceId: "r1", kind: "lead", sdk: "claude", state: "running", attention: "idle", createdAt: 1 };
   const agy = { id: "c1", workspaceId: "r1", kind: "coworker", title: "agy", sdk: "antigravity", state: "running", attention: "running", createdAt: 2 };
@@ -300,13 +300,17 @@ test("repoTabs orders Dashboard, lead (or Claude draft), coworkers, live builder
   const tabs = m.repoTabs(r, { activeTab: "dashboard", docCount: 3, taskNeeds: false, needyBuilders: new Set(["b1"]), ws });
   assert.deepEqual(tabs.map((t) => [t.id, t.label, t.tag || "", t.state || "", t.on, !!t.temp]), [
     ["dashboard", "Dashboard", "", "", true, false],
-    ["l", "Claude", "claude", "idle", false, false],
+    ["l", "Main", "claude", "idle", false, false],
     ["c1", "agy", "agy", "running", false, false],
     ["c2", "reviewer", "claude", "waiting", false, false],
     ["b1", "Task #42", "", "waiting", false, false],
   ]);
   assert.equal(tabs[0].count, 3);
   assert.equal(tabs[0].alert, "");
+
+  assert.equal(m.tabLabel(null, ws), "Main");
+  assert.equal(m.tabLabel({ kind: "lead", sdk: "antigravity" }, ws), "Main");
+  assert.equal(m.tabLabel({ kind: "lead", sdk: "antigravity", title: "Architect" }, ws), "Architect");
 
   const withPlanner = m.repoTabs(r, { activeTab: "p1", activeSession: planner, taskNeeds: true, ws });
   assert.equal(withPlanner[0].alert, "waiting");
@@ -315,9 +319,14 @@ test("repoTabs orders Dashboard, lead (or Claude draft), coworkers, live builder
 
   const noLead = m.tree([{ id: "w", name: "W", workspaceIds: ["r1"] }], [ws], [])[0].repos[0];
   const draftTabs = m.repoTabs(noLead, { activeTab: "lead-draft", ws });
-  assert.deepEqual(draftTabs.map((t) => [t.id, t.kind, t.label, t.on]), [
-    ["dashboard", "dash", "Dashboard", false],
-    ["lead-draft", "draft", "Claude", true],
+  assert.deepEqual(draftTabs.map((t) => [t.id, t.kind, t.label, t.tag, t.on]), [
+    ["dashboard", "dash", "Dashboard", undefined, false],
+    ["lead-draft", "draft", "Main", "claude", true],
+  ]);
+  const agyDraftTabs = m.repoTabs(noLead, { activeTab: "lead-draft", defaultSdk: "antigravity", ws });
+  assert.deepEqual(agyDraftTabs.map((t) => [t.id, t.label, t.tag]), [
+    ["dashboard", "Dashboard", undefined],
+    ["lead-draft", "Main", "agy"],
   ]);
 });
 

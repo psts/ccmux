@@ -837,33 +837,44 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["taskBuilderSdk"] = taskSDK
-	if !s.addLLMSettings(w, resp) {
+	defaultSDK, err := s.mgr.DefaultSessionSDK()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	if s.mgr.Harnesses != nil {
-		// Resolved list, built-in claude included — what a picker renders.
-		hs, err := s.mgr.Harnesses.List()
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		resp["harnesses"] = hs
-		// Per-folder preselect rules. Same read-failure rule as the list: a
-		// blank rules editor that then saves would wipe the rules.
-		rules, err := s.mgr.Harnesses.Rules()
-		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, err.Error())
-			return
-		}
-		resp["harnessRules"] = rules
-		if repo := r.URL.Query().Get("repoPath"); repo != "" {
-			// What a picker preselects for a workspace created there. The rule
-			// SUGGESTS; nothing auto-starts — the empty-with-preselect
-			// contract createWorkspaceReq.StartupCommand documents.
-			resp["resolvedHarness"] = s.mgr.Harnesses.PreselectFor(repo)
-		}
+	resp["defaultSessionSdk"] = defaultSDK
+	if !s.addLLMSettings(w, resp) || !s.addHarnessSettings(w, r, resp) {
+		return
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) addHarnessSettings(w http.ResponseWriter, r *http.Request, resp map[string]any) bool {
+	if s.mgr.Harnesses == nil {
+		return true
+	}
+	// Resolved list, built-in claude included — what a picker renders.
+	hs, err := s.mgr.Harnesses.List()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["harnesses"] = hs
+	// Per-folder preselect rules. Same read-failure rule as the list: a
+	// blank rules editor that then saves would wipe the rules.
+	rules, err := s.mgr.Harnesses.Rules()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	resp["harnessRules"] = rules
+	if repo := r.URL.Query().Get("repoPath"); repo != "" {
+		// What a picker preselects for a workspace created there. The rule
+		// SUGGESTS; nothing auto-starts — the empty-with-preselect
+		// contract createWorkspaceReq.StartupCommand documents.
+		resp["resolvedHarness"] = s.mgr.Harnesses.PreselectFor(repo)
+	}
+	return true
 }
 
 // devCertStatus reports the wildcard-cert lifecycle for the settings UI. The
@@ -911,6 +922,9 @@ type settingsRequest struct {
 	// The task builder mode: "filer" (Same as the filer), "claude" (Always
 	// Claude) or "antigravity" (Always Antigravity).
 	TaskBuilderSDK *string `json:"taskBuilderSdk"`
+	// The default SDK for new repo main ("lead") sessions: "claude",
+	// "antigravity", "opencode" or "codex".
+	DefaultSessionSDK *string `json:"defaultSessionSdk"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -933,22 +947,28 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !s.validateTaskBuilderSDK(w, req) {
+	if !s.validateTaskBuilderSDK(w, req) || !s.validateDefaultSessionSDK(w, req) {
 		return
 	}
 	if err := s.applySettings(req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if err := taskCapOf(req, s.mgr.SetTaskSlotsTotal); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	if err := taskSDKOf(req, s.mgr.SetTaskBuilderSDK); err != nil {
+	if err := s.applyExtraSettings(req); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	s.getSettings(w, r)
+}
+
+func (s *Server) applyExtraSettings(req settingsRequest) error {
+	if err := taskCapOf(req, s.mgr.SetTaskSlotsTotal); err != nil {
+		return err
+	}
+	if err := taskSDKOf(req, s.mgr.SetTaskBuilderSDK); err != nil {
+		return err
+	}
+	return defaultSessionSDKOf(req, s.mgr.SetDefaultSessionSDK)
 }
 
 // taskCapOf hands the request's cap across windows to do (validate, then
@@ -969,6 +989,13 @@ func taskSDKOf(req settingsRequest, do func(string) error) error {
 	return do(*req.TaskBuilderSDK)
 }
 
+func defaultSessionSDKOf(req settingsRequest, do func(string) error) error {
+	if req.DefaultSessionSDK == nil {
+		return nil
+	}
+	return do(*req.DefaultSessionSDK)
+}
+
 func (s *Server) validateTaskBuilderSDK(w http.ResponseWriter, req settingsRequest) bool {
 	if req.TaskBuilderSDK == nil {
 		return true
@@ -981,6 +1008,17 @@ func (s *Server) validateTaskBuilderSDK(w http.ResponseWriter, req settingsReque
 	// Same as the filer needs no SDK of the host's own: a part filed by an
 	// Antigravity session could only have come from a host that has it.
 	return mode == store.BuilderFiler || s.sdkTaken(w, mode)
+}
+
+func (s *Server) validateDefaultSessionSDK(w http.ResponseWriter, req settingsRequest) bool {
+	if req.DefaultSessionSDK == nil {
+		return true
+	}
+	if err := manager.ValidateDefaultSessionSDK(*req.DefaultSessionSDK); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return false
+	}
+	return s.sdkTaken(w, store.NormalizeSDK(strings.TrimSpace(*req.DefaultSessionSDK)))
 }
 
 // rejectSettings validates the request against the state it would produce,

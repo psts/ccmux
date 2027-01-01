@@ -94,7 +94,30 @@
     });
   }
 
-  const api = { KINDS, kindAllowed, dialectWarning, subscriptionFirst, orderedFor, seeded, swapped, snapshot };
+  const DEFAULT_SDKS = [
+    { value: "claude", label: "Claude" },
+    { value: "antigravity", label: "Antigravity" },
+    { value: "opencode", label: "OpenCode" },
+    { value: "codex", label: "Codex" },
+  ];
+
+  // defaultSdkChoices builds options for the Harnesses tab's default main
+  // session SDK picker. Missing or empty current (e.g. failed read) returns []
+  // so the picker stays disabled instead of guessing. When host sdks are
+  // provided, only available SDKs (plus current) are offered.
+  function defaultSdkChoices(current, sdks) {
+    if (typeof current !== "string" || !current) return [];
+    const avail = Array.isArray(sdks) && sdks.length
+      ? new Set(sdks.filter((s) => s.available || s.id === current).map((s) => s.id))
+      : null;
+    const base = DEFAULT_SDKS.filter((s) => !avail || avail.has(s.value));
+    const list = base.some((s) => s.value === current)
+      ? base
+      : base.concat({ value: current, label: current });
+    return list.map((s) => ({ value: s.value, label: s.label, selected: s.value === current }));
+  }
+
+  const api = { KINDS, DEFAULT_SDKS, kindAllowed, dialectWarning, subscriptionFirst, orderedFor, seeded, swapped, snapshot, defaultSdkChoices };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxSettingsHarness = api;
 })(typeof window !== "undefined" ? window : this);

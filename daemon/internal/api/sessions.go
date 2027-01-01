@@ -222,10 +222,9 @@ func (s *Server) createRunnerSession(w http.ResponseWriter, r *http.Request) {
 		Cwd, Name, Model, WorkspaceID, Kind, Title, Advisor, SDK string
 		LLMAccount                                               string `json:"llmAccount"`
 	}
-	if !decodeJSON(w, r, &in) || !s.sdkAndAccountTaken(w, in.SDK, strings.TrimSpace(in.LLMAccount)) {
+	if !decodeJSON(w, r, &in) || !s.prepareSessionSDK(w, in.Kind, &in.SDK, &in.LLMAccount) {
 		return
 	}
-	in.LLMAccount = strings.TrimSpace(in.LLMAccount)
 	if in.Kind == store.SessionCoworker {
 		s.createCoworkerSession(w, in.Cwd, in.Name, in.Model, in.WorkspaceID, in.Title, in.Advisor, in.SDK, in.LLMAccount)
 		return
@@ -383,6 +382,33 @@ func (s *Server) leadOf(wsID string) *store.RunnerSession {
 	return lead
 }
 
+// resolveLeadSDK resolves the SDK for a new lead session: an explicit reqSDK
+// wins; when omitted, the host-wide DefaultSessionSDK is read (503 on error,
+// never guessed).
+func (s *Server) resolveLeadSDK(w http.ResponseWriter, reqSDK string) (string, bool) {
+	if trimmed := strings.TrimSpace(reqSDK); trimmed != "" {
+		return trimmed, true
+	}
+	sdk, err := s.mgr.DefaultSessionSDK()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return "", false
+	}
+	return sdk, true
+}
+
+func (s *Server) prepareSessionSDK(w http.ResponseWriter, kind string, sdk, llmAccount *string) bool {
+	*llmAccount = strings.TrimSpace(*llmAccount)
+	if kind == store.SessionLead {
+		resolved, ok := s.resolveLeadSDK(w, *sdk)
+		if !ok {
+			return false
+		}
+		*sdk = resolved
+	}
+	return s.sdkAndAccountTaken(w, *sdk, *llmAccount)
+}
+
 // ensureLead is a repo session's lead, made (on model, "" for the default)
 // when the workspace has none: what a page's own first message to a repo
 // does, for a daemon route that has something to say to the repo's session.
@@ -390,7 +416,14 @@ func (s *Server) ensureLead(ws *model.Workspace, modelName string) (store.Runner
 	if lead := s.leadOf(ws.ID); lead != nil {
 		return *lead, nil
 	}
-	sess, err := s.runners.Create(runner.NewSession{Cwd: ws.RepoPath, Model: modelName, WorkspaceID: ws.ID, Kind: store.SessionLead})
+	sdk, err := s.mgr.DefaultSessionSDK()
+	if err != nil {
+		return store.RunnerSession{}, err
+	}
+	if !s.sdkAvailable(sdk) {
+		return store.RunnerSession{}, sdkUnavailableErr(sdk)
+	}
+	sess, err := s.runners.Create(runner.NewSession{Cwd: ws.RepoPath, Model: modelName, WorkspaceID: ws.ID, Kind: store.SessionLead, SDK: sdk})
 	if errors.Is(err, store.ErrLeadExists) {
 		if lead := s.leadOf(ws.ID); lead != nil {
 			return *lead, nil // another page made it between the look and the insert

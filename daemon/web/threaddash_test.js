@@ -48,14 +48,16 @@ test("reviewTargets and pickReviewer pick the non-author co-worker by default", 
   const r = { id: "ws1", name: "ccmux", lead, threads: [{ session: agy, state: "idle" }] };
 
   const targets = D.reviewTargets(r, ws);
-  assert.deepEqual(targets.map((t) => [t.id, t.label, t.draft]), [["s1", "Claude", false], ["s2", "agy", false]]);
-  assert.equal(D.pickReviewer(targets, "agy").id, "s1", "doc authored by agy defaults to Claude");
+  assert.deepEqual(targets.map((t) => [t.id, t.label, t.draft]), [["s1", "Main", false], ["s2", "agy", false]]);
+  assert.equal(D.pickReviewer(targets, "agy").id, "s1", "doc authored by agy defaults to Main");
   assert.equal(D.pickReviewer(targets, "Claude").id, "s2", "doc authored by Claude defaults to agy");
   assert.equal(D.pickReviewer(targets, "").id, "s1", "no author defaults to first target");
 
   const emptyRepo = { id: "ws2", name: "empty", lead: null, threads: [] };
   const fallback = D.reviewTargets(emptyRepo, { id: "ws2", name: "empty" });
-  assert.deepEqual(fallback.map((t) => [t.id, t.label, t.draft]), [["lead-draft", "Claude", true]]);
+  assert.deepEqual(fallback.map((t) => [t.id, t.label, t.draft, t.sdk]), [["lead-draft", "Main", true, "claude"]]);
+  const agyFallback = D.reviewTargets(emptyRepo, { id: "ws2", name: "empty" }, "antigravity");
+  assert.deepEqual(agyFallback.map((t) => [t.id, t.label, t.draft, t.sdk]), [["lead-draft", "Main", true, "antigravity"]]);
 });
 
 test("defaultCoworkerForm picks agy when antigravity is available and unused", () => {

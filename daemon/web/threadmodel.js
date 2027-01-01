@@ -108,8 +108,8 @@
 
   // tabLabel is what a session's tab in the top repo tab strip shows.
   function tabLabel(session, ws) {
-    if (!session) return "Claude";
-    if (session.kind === "lead") return session.title || sdkLabel(session.sdk);
+    if (!session) return "Main";
+    if (session.kind === "lead") return session.title || "Main";
     if (session.kind === "coworker") return session.title || shortName(session.name, ws ? repoName(ws) : "") || COWORKER_TAB_FALLBACK[normalizeSDK(session.sdk)] || "Claude";
     if (session.kind === "planner") return session.title || "Planner";
     if (session.role === "builder") {
@@ -222,14 +222,14 @@
     return tab;
   }
 
-  function leadTab(r, active, ws) {
+  function leadTab(r, active, ws, defaultSdk) {
     if (r.lead) {
       const state = r.leadState !== undefined ? r.leadState : stateOf(r.lead);
       return sessionTab(r.lead, state, harnessTag(r.lead.sdk), active, ws, false);
     }
     return {
-      id: "lead-draft", kind: "draft", ws: r.id, as: "lead", label: "Claude",
-      tag: "claude", state: "asleep", on: active === "lead-draft",
+      id: "lead-draft", kind: "draft", ws: r.id, as: "lead", label: "Main",
+      tag: harnessTag(defaultSdk), state: "asleep", on: active === "lead-draft",
     };
   }
 
@@ -241,7 +241,7 @@
   }
 
   // repoTabs returns the slim top tab strip items for a repo workspace:
-  // Dashboard, then lead (or Claude draft), then coworkers oldest first,
+  // Dashboard, then lead (or Main draft), then coworkers oldest first,
   // then live task builders oldest first, plus a temporary closable tab
   // when viewing a planner or legacy thread.
   function repoTabs(r, opts) {
@@ -250,7 +250,7 @@
     const threads = r.threads || [];
     const tabs = [
       { id: "dashboard", kind: "dash", ws: r.id, label: "Dashboard", count: o.docCount || 0, alert: o.taskNeeds ? "waiting" : "", on: active === "dashboard" },
-      leadTab(r, active, o.ws),
+      leadTab(r, active, o.ws, o.defaultSdk),
       ...threads.filter((x) => x.session.kind === "coworker").map((t) => sessionTab(t.session, t.state, harnessTag(t.session.sdk), active, o.ws, false)),
       ...builderTabs(threads, active, o.ws, o.needyBuilders),
     ];

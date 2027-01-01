@@ -241,7 +241,7 @@ test("a repo with no lead opens its Dashboard, and the Claude tab opens a draft 
   p.$("composer").onsubmit({ preventDefault() {} });
   await p.settle();
   assert.deepEqual(p.posts().map((c) => [c.url, c.body]), [
-    ["/v1/sessions", { cwd: "/p/app", workspaceId: "ws1", model: "", advisor: "", kind: "lead" }],
+    ["/v1/sessions", { cwd: "/p/app", workspaceId: "ws1", sdk: "claude", model: "", advisor: "", kind: "lead" }],
     ["/v1/sessions/lead1/prompt", { text: "What landed since yesterday?", sender: "Pat", images: [] }],
   ]);
   assert.equal(p.book.pushed.pop(), "/?s=lead1");
@@ -4229,7 +4229,7 @@ test("2-column Repo Dashboard: docs list, Track in git toggle, Save to Docs prom
   await p.settle();
   assert.equal(p.$("doc").classList.contains("hidden"), false);
   assert.equal(p.$("page").classList.contains("doc-side"), true);
-  assert.match(p.$("doc").querySelector(".doc-review").textContent, /Ask Claude to review/, "defaults to non-author co-worker");
+  assert.match(p.$("doc").querySelector(".doc-review").textContent, /Ask Main to review/, "defaults to non-author co-worker");
   assert.ok(p.$("doc").querySelector(".doc-pick"), "dropdown shown when 2+ co-workers exist");
 
   // Make task from doc reader.
@@ -5887,4 +5887,84 @@ test("the Hostnames dialog sets the dev command, and leaves it out of a save tha
   await bare.settle();
   assert.equal(bare.$("hosts-sheet").querySelector(".hn-cmd").value, "");
   assert.match(bare.$("hosts-sheet").querySelector(".hn-cmd-hint").textContent, /found in the repo's files: npm run dev/);
+});
+
+test("defaultSessionSdk syncs Main draft tab, respects explicit Claude override, and updates live on ccmux-default-sdk-changed", async () => {
+  const sdks = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "antigravity", name: "Antigravity", available: true, models: [{ value: "gemini-4-neon", name: "Gemini 4 Neon", model: "gemini-4-neon" }] },
+    { id: "codex", name: "Codex", available: true, models: [{ value: "gpt-6-astra", name: "GPT-6-Astra", model: "gpt-6-astra" }] },
+  ];
+  const p = await boot({
+    search: "?ws=ws1&new=lead",
+    routes: [
+      [/^GET \/v1\/settings$/, () => ({ defaultSessionSdk: "antigravity", llmAccounts: [] })],
+      [/^GET \/v1\/sdks$/, () => ({ sdks })],
+    ],
+  });
+  const leadTab = () => p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead-draft");
+  assert.match(leadTab().textContent, /Main/);
+  assert.match(leadTab().textContent, /agy/);
+
+  // Live settings change updates the untouched draft tab tag.
+  p.doc.dispatchEvent({ type: "ccmux-default-sdk-changed", detail: { sdk: "codex" } });
+  await p.settle();
+  assert.match(leadTab().textContent, /codex/);
+
+  // Reset back to antigravity via event and send a message -> creates lead with sdk: "antigravity".
+  p.doc.dispatchEvent({ type: "ccmux-default-sdk-changed", detail: { sdk: "antigravity" } });
+  await p.settle();
+  p.$("input").value = "Hello from agy lead";
+  p.$("composer").onsubmit({ preventDefault() {} });
+  await p.settle();
+  const createCall = p.posts().find((c) => c.url === "/v1/sessions");
+  assert.equal(createCall.body.kind, "lead");
+  assert.equal(createCall.body.sdk, "antigravity");
+
+  // Explicitly picking Claude on a draft sends sdk: "claude" even when defaultSessionSdk is "antigravity".
+  const p2 = await boot({
+    search: "?ws=ws1&new=lead",
+    routes: [
+      [/^GET \/v1\/settings$/, () => ({ defaultSessionSdk: "antigravity", llmAccounts: [] })],
+      [/^GET \/v1\/sdks$/, () => ({ sdks })],
+    ],
+  });
+  p2.$("sdk").value = "claude";
+  p2.$("sdk").onchange({ target: p2.$("sdk") });
+  await p2.settle();
+  p2.$("input").value = "Hello from explicit Claude lead";
+  p2.$("composer").onsubmit({ preventDefault() {} });
+  await p2.settle();
+  const overrideCall = p2.posts().find((c) => c.url === "/v1/sessions");
+  assert.equal(overrideCall.body.kind, "lead");
+  assert.equal(overrideCall.body.sdk, "claude");
+});
+
+test("Rename is enabled for main (lead) sessions, updates tab and header meta, and stays hidden for role agents", async () => {
+  const renamed = [];
+  const p = await boot({
+    sessions: [lead],
+    search: "?s=lead1",
+    prompt: () => "Architect",
+    routes: [
+      [/^POST \/v1\/sessions\/lead1\/title$/, (body) => { renamed.push(body); return { title: body.title }; }],
+    ],
+  });
+  assert.equal(p.$("rename").classList.contains("hidden"), false, "Rename button is visible for a lead session");
+  p.$("rename").click();
+  await p.settle();
+  assert.deepEqual(renamed, [{ title: "Architect" }]);
+  const tab = p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead1");
+  assert.match(tab.textContent, /Architect/, "renamed lead tab shows custom title");
+  assert.match(p.$("meta").textContent, /main session · Architect/, "header meta shows custom lead title");
+
+  // Role agents still hide Rename.
+  const agentWs = { id: "ws-ag", name: "radar", agent: "radar", repoPath: "/p/radar" };
+  const agentSess = { id: "ag1", workspaceId: "ws-ag", kind: "agent", cwd: "/p/radar", state: "running", attention: "idle", createdAt: 2 };
+  const pa = await boot({
+    workspaces: [repo, agentWs],
+    sessions: [agentSess],
+    search: "?s=ag1",
+  });
+  assert.equal(pa.$("rename").classList.contains("hidden"), true, "Rename stays hidden for role agents");
 });

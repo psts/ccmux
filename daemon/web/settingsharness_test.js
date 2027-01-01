@@ -67,3 +67,28 @@ test("a row reads as untouched only while it holds what the daemon sent", () => 
   assert.notEqual(H.snapshot({ ...read, autoconfirm: false }), H.snapshot(sent));
   assert.equal(H.snapshot({}), H.snapshot({ icon: "", name: "", command: "", autoconfirm: false }));
 });
+
+test("defaultSdkChoices fails closed on missing current and filters by host availability", () => {
+  assert.deepEqual(H.defaultSdkChoices(undefined, []), []);
+  assert.deepEqual(H.defaultSdkChoices("", []), []);
+
+  // Without a host SDK list, all four built-in SDKs are offered with current selected.
+  const all = H.defaultSdkChoices("antigravity", null);
+  assert.deepEqual(all.map((c) => [c.value, c.selected]), [
+    ["claude", false], ["antigravity", true], ["opencode", false], ["codex", false],
+  ]);
+
+  // With host availability, unavailable SDKs are excluded unless they are the current value.
+  const host = [
+    { id: "claude", available: true },
+    { id: "antigravity", available: true },
+    { id: "opencode", available: false },
+    { id: "codex", available: false },
+  ];
+  assert.deepEqual(H.defaultSdkChoices("claude", host).map((c) => [c.value, c.selected]), [
+    ["claude", true], ["antigravity", false],
+  ]);
+  assert.deepEqual(H.defaultSdkChoices("opencode", host).map((c) => [c.value, c.selected]), [
+    ["claude", false], ["antigravity", false], ["opencode", true],
+  ]);
+});

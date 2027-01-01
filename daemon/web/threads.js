@@ -25,7 +25,7 @@
     win: Win.fresh(), // how much of a long earlier conversation is drawn (threadwindow.js)
     drafts: new Map(), // unsent text and images by what is on screen (keepDraft)
     user: "anon", feed: null, acted: "", images: [], pending: [], pendingKey: 0, pumping: false, error: "", listError: "", menu: false,
-    draftSDK: "claude", draftModel: "", draftAdvisor: "", draftAccount: "", sdks: [], accounts: [], accountModels: new Map(), picked: "", later: new Set(), awaitBoot: null, restarted: false,
+    draftSDK: "claude", defaultSDK: "", draftSDKPicked: false, draftModel: "", draftAdvisor: "", draftAccount: "", sdks: [], accounts: [], accountModels: new Map(), picked: "", later: new Set(), awaitBoot: null, restarted: false,
     sandboxGlobalOn: false,
     cmds: Cmds.load(storage()), cmdsFrom: null, // each repo's last command list, for its drafts (threadcmds.js)
   };
@@ -418,7 +418,7 @@
     Reader.openRepoDoc({
       wsId: ws.id, name: doc.name, title: doc.title, path: doc.path, status: doc.status, author: doc.author, tracked: !!doc.tracked,
       read: () => call("GET", `/v1/workspaces/${enc(ws.id)}/docs/file?name=${enc(doc.name)}`),
-      targets: () => DashLogic.reviewTargets(repoRowOf(ws), ws),
+      targets: () => DashLogic.reviewTargets(repoRowOf(ws), ws, S.defaultSDK),
       onReview: async (target, docView) => {
         let targetId = target.id;
         if (target.draft) {
@@ -479,8 +479,14 @@
     Reader.left(); // its file was the last session's
     DocCards.reset();
     Past.reset();
+    const changed = R.threadHref(S.sel) !== R.threadHref(sel);
     keepDraft(S.sel, sel);
     S.sel = sel;
+    if (sel.kind === "draft" && changed) {
+      S.draftSDKPicked = false;
+      S.draftSDK = S.defaultSDK || "claude";
+      if (Model.normalizeSDK(S.draftSDK) !== "claude") S.draftAccount = "";
+    }
     rememberTab(sel);
     if (push) history.pushState(Phone.entry(sel.kind !== "none"), "", Side.keepAlone(R.threadHref(sel)));
     S.stream = Stream.fresh();
@@ -773,6 +779,7 @@
       docCount: Dash.docCount(ws.id),
       taskNeeds: info.dashTaskNeeds,
       needyBuilders: info.needyBuilders,
+      defaultSdk: S.sel.kind === "draft" && S.sel.as === "lead" ? (S.draftSDK || S.defaultSDK) : S.defaultSDK,
       ws,
     });
     View.tabStrip($("repo-tabs"), tabs, {
@@ -904,7 +911,7 @@
     if (sess) {
       const lead = sess.kind === "lead";
       const cws = S.sessions.filter((s) => s.workspaceId === sess.workspaceId && s.kind === "coworker" && s.state !== "done").length;
-      return { title: Model.titleOf(sess, ws), meta: lead ? `${group} · main session${cws ? ` · ${cws} co-worker${cws === 1 ? "" : "s"}` : ""}` : `${group} · lead: ${repo}` };
+      return { title: Model.titleOf(sess, ws), meta: lead ? `${group} · main session${sess.title ? " · " + sess.title : ""}${cws ? ` · ${cws} co-worker${cws === 1 ? "" : "s"}` : ""}` : `${group} · lead: ${repo}` };
     }
     if (S.sel.kind === "draft" && ws) {
       const lead = S.sel.as === "lead";
@@ -945,7 +952,7 @@
     $("more").classList.toggle("blank", !live);
     show("start-over", live && !agent);
     show("restart", live && !agent); // an agent restarts from its editor
-    show("rename", !!sess && sess.kind !== "lead" && !agent);
+    show("rename", !!sess && !agent);
     drawModel(sess, canPick);
     drawGauge(sess, bar);
   }
@@ -1502,11 +1509,11 @@
   // git. In a folder known not to be a git repo there is nothing to land,
   // so a thread there is a plain session, as it always was.
   async function makeSession(ws, lead) {
-    const norm = Model.normalizeSDK(S.draftSDK);
-    const sdk = norm !== "claude" ? norm : "";
-    const draftAcct = !sdk && S.draftAccount ? S.accounts.find((a) => a.name === S.draftAccount) || null : null;
-    const advisor = sdk || Model.isCustomAccount(draftAcct) ? "" : S.draftAdvisor;
-    const extra = sdk ? { sdk } : (S.draftAccount ? { llmAccount: S.draftAccount } : {});
+    const norm = Model.normalizeSDK(S.draftSDK || S.defaultSDK);
+    const sdk = lead ? norm : (norm !== "claude" ? norm : "");
+    const draftAcct = norm === "claude" && S.draftAccount ? S.accounts.find((a) => a.name === S.draftAccount) || null : null;
+    const advisor = norm !== "claude" || Model.isCustomAccount(draftAcct) ? "" : S.draftAdvisor;
+    const extra = { ...(sdk ? { sdk } : {}), ...(norm === "claude" && S.draftAccount ? { llmAccount: S.draftAccount } : {}) };
     const plain = { cwd: ws.repoPath, workspaceId: ws.id, ...extra, model: S.draftModel, advisor };
     if (lead) return call("POST", "/v1/sessions", { ...plain, kind: "lead" });
     if (ws.git && ws.git.isGitRepo === false) return call("POST", "/v1/sessions", plain);
@@ -1681,6 +1688,7 @@
     const nextModel = Model.defaultModelForSDK(value, S.sdks);
     const sess = session();
     if (!sess) {
+      S.draftSDKPicked = true;
       S.draftSDK = value;
       S.draftModel = nextModel;
       if (Model.normalizeSDK(value) !== "claude") S.draftAccount = "";
@@ -1853,7 +1861,8 @@
   const rename = (target) => act(async () => {
     const sess = target || session();
     $("more").open = false;
-    const title = prompt(sess && sess.kind === "coworker" ? "Name this co-worker:" : "Name this session:", sess.title || "");
+    const label = sess && sess.kind === "lead" ? "Name this main session:" : sess && sess.kind === "coworker" ? "Name this co-worker:" : "Name this session:";
+    const title = prompt(label, sess.title || "");
     if (title === null) return;
     const named = (await call("POST", `/v1/sessions/${sess.id}/title`, { title })).title;
     for (const s of [sess, S.sessions.find((x) => x.id === sess.id)]) if (s) s.title = named;
@@ -1894,7 +1903,7 @@
     return [
       [live && !agent, "Restart", () => restartFromMenu(sess)],
       [live && !agent, "Start over", () => startOver(sess)],
-      [!!sess && sess.kind !== "lead" && !agent, "Rename", () => rename(sess)],
+      [!!sess && !agent, "Rename", () => rename(sess)],
       [live, "Put to sleep", () => setWanted("asleep", sess)],
       [live, "End this session", () => endSession(sess)],
     ].filter(([on]) => on).map(([, label, fn]) => [label, fn]);
@@ -2085,6 +2094,24 @@
     }
     if (seq !== accountsSeq) return;
     if (r && Array.isArray(r.llmAccounts)) S.accounts = Model.claudeAccounts(r.llmAccounts);
+    if (r && typeof r.defaultSessionSdk === "string") {
+      S.defaultSDK = r.defaultSessionSdk;
+      if (!S.draftSDKPicked && S.defaultSDK) {
+        S.draftSDK = S.defaultSDK;
+        if (Model.normalizeSDK(S.draftSDK) !== "claude") S.draftAccount = "";
+      }
+    }
+    drawAll();
+  }
+
+  function onDefaultSDKChanged(ev) {
+    const sdk = ev && ev.detail && typeof ev.detail.sdk === "string" ? ev.detail.sdk : "";
+    if (!sdk) return;
+    S.defaultSDK = sdk;
+    if (!S.draftSDKPicked) {
+      S.draftSDK = sdk;
+      if (Model.normalizeSDK(sdk) !== "claude") S.draftAccount = "";
+    }
     drawAll();
   }
 
@@ -2106,6 +2133,7 @@
     Follow.wire();
     document.addEventListener("keydown", onKey);
     document.addEventListener("ccmux-accounts-changed", onAccountsChanged);
+    document.addEventListener("ccmux-default-sdk-changed", onDefaultSDKChanged);
     document.addEventListener("visibilitychange", () => { reportPresence(); maybeActed(); if (document.visibilityState === "hidden") Keys.hidden(); });
     window.addEventListener("popstate", () => {
       const sel = R.parseThread(location.search);

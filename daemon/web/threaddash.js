@@ -69,8 +69,8 @@
   }
 
   // reviewTargets lists the co-worker/lead sessions of repo r that can review
-  // a doc, or a draft Claude lead when the repo has no live session yet.
-  function reviewTargets(r, ws) {
+  // a doc, or a draft Main lead when the repo has no live session yet.
+  function reviewTargets(r, ws, defaultSdk) {
     if (!r) return [];
     const out = [];
     if (r.lead) {
@@ -80,7 +80,7 @@
       out.push({ id: t.session.id, label: Model.tabLabel(t.session, ws), draft: false, session: t.session });
     }
     if (!out.length) {
-      out.push({ id: "lead-draft", label: "Claude", draft: true, session: null });
+      out.push({ id: "lead-draft", label: "Main", draft: true, session: null, sdk: Model.normalizeSDK(defaultSdk) });
     }
     return out;
   }
@@ -93,7 +93,7 @@
     if (who && targets.length > 1) {
       const other = targets.find((t) => {
         const lbl = t.label.toLowerCase();
-        const tag = t.session ? Model.harnessTag(t.session.sdk) : "claude";
+        const tag = Model.harnessTag(t.sdk || (t.session ? t.session.sdk : ""));
         return !who.includes(lbl) && !who.includes(tag);
       });
       if (other) return other;
