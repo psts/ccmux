@@ -128,7 +128,10 @@
     draw();
   }
 
-  function closeMenu() { $("caps-menu").classList.add("hidden"); }
+  function closeMenu() {
+    menuNow = null; // a late answer must not draw this one over the next menu
+    $("caps-menu").classList.add("hidden");
+  }
 
   // menu opens the right-click menu of a repo row (kind "repo"), a group's
   // name ("group") or a session's row ("thread", item { session, repo })
@@ -306,5 +309,5 @@
     return { x: 0, y: 0 };
   }
 
-  window.ccmuxThreadCapsCtl = { create, pointOf };
+  window.ccmuxThreadCapsCtl = { create, pointOf, fitMenu };
 })();

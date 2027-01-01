@@ -88,6 +88,7 @@ var gatedRoutes = []string{
 	"PATCH /v1/tasks/1", "POST /v1/tasks/1/move", "DELETE /v1/tasks/1", "POST /v1/todos/1/task",
 	"PUT /v1/agents/radar", "DELETE /v1/agents/radar", "POST /v1/agents/radar/mcp", "POST /v1/agents/radar/instances/restart",
 	"POST /v1/windows/w1/agents/radar", "DELETE /v1/windows/w1/agents/radar",
+	"GET /v1/windows/w1/agents/radar/schedules", "POST /v1/windows/w1/agents/radar/schedules", "DELETE /v1/workspaces/w1", "PUT /v1/workspaces/w1/owns",
 	"POST /v1/workspaces", "POST /v1/workspaces/w1/panes", "PUT /v1/workspaces/w1/files", "GET /v1/workspaces/w1/files", "POST /v1/workspaces/w1/revive",
 	"POST /v1/panes/p1/harness", "POST /v1/panes/p1/agent/reply", "GET /v1/panes/p1/agent/ws", "PUT /v1/panes/p1/llm-route",
 	"GET /v1/attach", "GET /v1/events", "PUT /v1/settings", "GET /v1/settings", "POST /v1/upgrade", "POST /v1/projects",

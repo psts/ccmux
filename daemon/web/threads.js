@@ -71,6 +71,19 @@
   });
   const hostItems = (r) => [["Hostnames…", () => Hosts.open(r)],
     ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id), (name) => Shares.isPublic(r.id, name)).map((l) => [l.label, () => window.open(l.url, "_blank")])];
+  // A repo's "What it owns…" and "Remove repo…" (threadrepoctl.js), a
+  // group's "Role agents…" and an agent's "Schedules…" (threadagentsctl.js).
+  const sessionsIn = (wsId) => S.sessions.filter((s) => s.workspaceId === wsId);
+  const RepoCtl = window.ccmuxThreadRepoCtl.create({
+    call, confirm: (q) => confirm(q), sessions: sessionsIn, removed: leaveRemoved,
+    doing: (text) => { Object.assign(S, { doing: text, note: "" }); drawAll(); }, fail: (text) => { S.note = text; drawAll(); },
+    overlay: () => $("owns-overlay"), sheet: () => $("owns-sheet"),
+  });
+  const Agents = window.ccmuxThreadAgentsCtl.create({
+    call, confirm: (q) => confirm(q), user: () => S.user, changed: () => loadLists(), sessions: sessionsIn, removed: leaveRemoved,
+    fail: (text) => { S.note = text; drawAll(); },
+    overlay: () => $("agents-overlay"), sheet: () => $("agents-sheet"),
+  });
   // The keys sessions may use (threadkeysctl.js): a repo's and a group's
   // "Keys…", and the Settings window's Keys tab for the ones everywhere.
   // Copy and Show there want a passkey (threadpasskeysctl.js).
@@ -106,7 +119,8 @@
     call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q), settings: Settings,
     fail: (text) => { S.error = text; drawAll(); },
     sandboxItem: (r, data) => Sandbox.menuItem(r, data),
-    groupItems: (g) => [...Keys.groupItems(g), ...Side.menuItems(g), ...Groups.groupItems(g)], repoItems: (r) => [...Keys.repoItems(r), ...hostItems(r), ...Groups.repoItems(r)],
+    groupItems: (g) => [...Keys.groupItems(g), ...Side.menuItems(g), ...Groups.groupItems(g), ...Agents.groupItems(g)],
+    repoItems: (r) => [...Keys.repoItems(r), ...hostItems(r), ...RepoCtl.ownsItems(r), ...Groups.repoItems(r), ...RepoCtl.removeItems(r)],
     threadItems: (sess) => threadItems(sess),
   });
 
@@ -145,11 +159,7 @@
   const Past = window.ccmuxThreadPast.create({
     call, sessionId: () => (S.sel.kind === "session" ? S.sel.id : ""), changed: () => { Follow.pin(); drawAll(); },
     fail: (text) => { S.error = text; drawAll(); }, snapshot: (frame) => Stream.fromSnapshot(frame, Date.now()),
-    menu: (items, ev) => {
-      const box = $("caps-menu");
-      window.ccmuxThreadCapsView.menu(box, items, window.ccmuxThreadCapsCtl.pointOf(ev), () => box.classList.add("hidden"));
-      box.classList.remove("hidden");
-    },
+    menu: (items, ev) => openMenu(items, ev),
   });
 
   // The conversations a session's clean starts left (threadearlier.js),
@@ -774,7 +784,7 @@
       pickRepo,
       pickSession: (s) => select({ kind: "session", id: s.id }),
       openAgent,
-      menu: (kind, item, e) => Caps.menu(kind, item, e),
+      menu: (kind, item, e) => (kind === "agent" ? agentMenu(item, e) : Caps.menu(kind, item, e)),
       tasks: Tasks.sidebar,
       todos: Todo.sidebar,
       side: { ...Side.side, note: () => [S.note, Side.side.note()].filter(Boolean).join(" "), doing: () => S.doing },
@@ -1796,6 +1806,34 @@
     for (const s of [sess, S.sessions.find((x) => x.id === sess.id)]) if (s) s.title = named;
   });
 
+  function openMenu(items, ev) {
+    const box = $("caps-menu");
+    window.ccmuxThreadCapsView.menu(box, items, window.ccmuxThreadCapsCtl.pointOf(ev), () => box.classList.add("hidden"));
+    box.classList.remove("hidden");
+    window.ccmuxThreadCapsCtl.fitMenu(box);
+  }
+
+  // agentMenu is a role agent's row: its session's entries, when it has one,
+  // and its schedules. What it loads is its base's (Settings, Agents).
+  function agentMenu(a, ev) {
+    const ws = S.workspaces.find((w) => w.id === a.id) || {};
+    const own = a.session ? threadItems(a.session) : [], more = Agents.agentItems(ws.agent || a.name, a.group);
+    openMenu([...own, ...(own.length && more.length ? [null] : []), ...more], ev);
+  }
+
+  // leaveRemoved takes a repo or an agent that was removed off the screen,
+  // and reads the lists again. Words typed for it go with it. had are the
+  // sessions it had before: the feed may have taken it from the lists by now.
+  function leaveRemoved(wsId, had) {
+    const on = S.sel.ws === wsId || had.some((s) => s.id === S.sel.id) || (Todo.isOpen() && Todo.repoId() === wsId);
+    if (on) {
+      $("input").value = "";
+      S.images = [];
+      select({ kind: "none" });
+    }
+    return loadLists();
+  }
+
   // threadItems are a session's own entries when opened from a context menu.
   function threadItems(sess) {
     const live = !!sess && sess.state !== "done";
@@ -1880,7 +1918,7 @@
   const editable = (t) => !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
   function onKey(e) {
-    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || Sandbox.escape() || Keys.escape() || Settings.escape())) return;
+    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || RepoCtl.escape() || Agents.escape() || Sandbox.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
     if (e.key === "Escape") closeReader(e);
     if (Reader.covers()) return; // a digit would answer a card nobody sees

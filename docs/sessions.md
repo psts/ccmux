@@ -164,3 +164,35 @@ fresh); its typed `/clear` is refused with that.
   page drops the message). It selects in place. The stash is cleared only
   after the page has arrived, since a page coming back into view may reload
   onto a new build in the middle; one older than a minute is dropped.
+
+## Removing a repo
+
+"Remove repo…" in a repo's menu (task #400, `web/threadrepoctl.js`) is
+`DELETE /v1/workspaces/{id}` (`api/reporemove.go`).
+
+- **Ends:** its public links, then every session in it, asleep ones too (main
+  session, co-workers, planner, helpers), one by one and waited for. One that
+  will not stop keeps the repo listed, with the reason, so it can be tried
+  again. A helper goes through its thread's stand down, which removes its
+  worktree only when nothing in it would be lost; a side helper's scratch
+  copy always goes (`docs/side-helpers.md`), and the question says so. A
+  session that came up during the removal and will not stop is a `warning` in
+  a 200, never an error: the repo is gone by then. So is a saved row that
+  could not be deleted.
+- **Deletes in ccmux:** its place in the group, hostnames, notes, dev command
+  and skill choices. To-dos, its "What it owns" line and its sandbox choice
+  are kept by folder, and are there again if the repo is added again.
+- **Never touches the folder on disk.**
+- **Refused, `?force=1` or not** (409, code `repo-in-use`): an unfinished task
+  has a part that is built here, a builder's session is here, or a thread with
+  a member here is being merged. What cannot be read is a 503, never "not in
+  use".
+- **`force` only answers the guard before it** (`archiveGuard`: another person
+  has the group open, or owns the host). The page shows that reason, asks,
+  and only then sends it.
+- `manager.KillWorkspace` has none of these checks. It is for undoing a
+  half-made agent home; a person's removal goes through the route.
+
+"What it owns…" in the same menu edits the line other sessions are told about
+the repo (`GET`/`PUT /v1/workspaces/{id}/owns`). Its rules are in
+`web/threadowns.js`, for both pages: no save until the line was read.

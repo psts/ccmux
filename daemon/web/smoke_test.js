@@ -1678,7 +1678,7 @@ async function ownsEditorCases() {
   const els = {};
   const page = z.ctx.document;
   z.ctx.document = new Proxy({}, { get: (_t, k) => (k === "getElementById" ? (id) => els[id] || (els[id] = new TileEl("div")) : page[k]) });
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "owns.js"), "utf8"), z.ctx, { filename: "owns.js" });
+  for (const f of ["threadowns.js", "owns.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), z.ctx, { filename: f });
   const O = z.ctx.ccmuxOwns;
   const puts = [];
   let read = { status: 503, body: { error: "owns lines are not configured on this daemon" } };

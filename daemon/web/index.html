@@ -250,6 +250,16 @@
     <div id="hosts-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Hostnames"></div>
   </div>
 
+  <!-- A repo's "What it owns…" (threadrepoctl.js). -->
+  <div id="owns-overlay" class="overlay hidden">
+    <div id="owns-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="What it owns"></div>
+  </div>
+
+  <!-- A group's "Role agents…" and an agent's "Schedules…" (threadagentsctl.js). -->
+  <div id="agents-overlay" class="overlay hidden">
+    <div id="agents-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Role agents"></div>
+  </div>
+
   <!-- A repo's "Sandbox…" (threadsandboxctl.js): per-repo sandbox policy. -->
   <div id="sandbox-overlay" class="overlay hidden">
     <div id="sandbox-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Sandbox"></div>
@@ -345,6 +355,10 @@
   <script src="/threadlive.js"></script>
   <script src="/threadmention.js"></script>
   <script src="/threadhostnamesctl.js"></script>
+  <script src="/threadowns.js"></script>
+  <script src="/threadmanage.js"></script>
+  <script src="/threadrepoctl.js"></script>
+  <script src="/threadagentsctl.js"></script>
   <script src="/threadpublic.js"></script>
   <script src="/threadpublicctl.js"></script>
   <script src="/threadkeys.js"></script>

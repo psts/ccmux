@@ -67,3 +67,20 @@ mailbox stay the same. tmux is no longer what keeps an agent alive.
   sessions folder>`. Any daemon that finds another folder there (or, in a
   file from before the mark, another folder in ExecStart's spec path)
   leaves it alone: its runners stay off, and a Sandbox save says why.
+- **Adding, removing and schedules on the thread page** (task #400,
+  `web/threadagentsctl.js`, meaning in `threadmanage.js`): a group's "Role
+  agents…" lists every base with where it is in this group. One broken base
+  fails the whole list, and its name is shown, never an empty list. An
+  agent's own row has a menu too: sleep, end, "Schedules…".
+  - `DELETE /v1/windows/{id}/agents/{name}` only puts an agent to sleep.
+    Remove is `DELETE /v1/workspaces/{its home}` (`api/reporemove.go`): its
+    session ends and the home leaves the group. Its folder stays, with its
+    memory and this group's instructions, and is used again when it is added
+    again.
+  - **Removing an agent pauses its schedules in that group.** A due schedule
+    starts its agent even where it is not added, so a live one would bring it
+    back. A bus message to it still does.
+  - A person changes a schedule with `POST
+    /v1/windows/{id}/agents/{name}/schedules` `{action: pause|resume|remove,
+    id}`, which wants the API token. It adds none: a new schedule is asked of
+    the agent in its chat, and goes through its pane's route.

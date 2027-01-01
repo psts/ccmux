@@ -318,7 +318,7 @@
     target.oncontextmenu = (e) => { e.preventDefault(); ctx.menu(kind, item, e); };
     const more = el("button", "side-more", "⋯");
     more.type = "button";
-    more.title = kind === "group" ? "Move, open alone, skills and plugins…" : "Skills and plugins…";
+    more.title = kind === "group" ? "Move, open alone, skills and plugins…" : kind === "agent" ? "Sleep, schedules…" : "Skills and plugins…";
     more.setAttribute("aria-label", `More for ${item.name}`);
     more.onclick = (e) => ctx.menu(kind, item, e);
     return more;
@@ -555,7 +555,7 @@
     row.title = a.session ? `${Model.stateLabel(a.state)}. Opens its conversation.` : `${a.state === "live" ? "Running in a terminal" : "Asleep. A click starts it"}.`;
     row.onclick = () => (a.session ? ctx.pickSession(a.session) : ctx.openAgent(a, g));
     const top = add(el("span", "row-top"), el("span", "row-name", a.name));
-    return add(row, el("span", "dot " + a.state), add(el("span", "row-body"), top));
+    return add(el("div", "repo"), add(row, el("span", "dot " + a.state), add(el("span", "row-body"), top)), withMenu(row, "agent", { ...a, group: g }, ctx));
   }
 
   function sidebar(tree, groups, ctx) {

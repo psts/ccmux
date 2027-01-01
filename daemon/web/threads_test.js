@@ -690,7 +690,7 @@ test("a group lists its repos by name, then its agents by name, and a click star
   assert.deepEqual(rows.map((r) => r.querySelector(".row-name").textContent), ["api", "app", "radar", "x-post"]);
   assert.deepEqual(rows.slice(2).map((r) => [r.className, r.querySelector(".dot").className]), [["row agent", "dot live"], ["row agent", "dot asleep"]]);
   const body = p.$("tree").querySelector(".group-body");
-  assert.deepEqual(body.children.map((c) => c.className + ":" + (c.classList.contains("side-sub") ? c.textContent : "")).slice(-3), ["side-sub:⚙Agents", "row agent:", "row agent:"], "the agents come under their own heading, after the repos");
+  assert.deepEqual(body.children.map((c) => c.className + ":" + (c.classList.contains("side-sub") ? c.textContent : "")).slice(-3), ["side-sub:⚙Agents", "repo:", "repo:"], "the agents come under their own heading, after the repos");
   rows[3].click();
   await p.settle();
   assert.deepEqual(p.posts().map((c) => [c.url, c.body]), [["/v1/windows/w1/agents/x-post", { prompt: "", createdBy: "Pat" }]]);
@@ -1259,7 +1259,7 @@ test("a right-click on a repo opens its menu, and Skills and plugins its panel; 
   p.$("tree").querySelector(".row").oncontextmenu({ preventDefault: () => { prevented = true; }, clientX: 40, clientY: 80 });
   assert.equal(prevented, true, "the browser's own menu stays shut");
   assert.equal(p.$("caps-menu").classList.contains("hidden"), false);
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "Move to group›", "No group (Other)", "New group…"], "a repo in the only group can leave it or make a new one");
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "What it owns…", "Move to group›", "No group (Other)", "New group…", "Remove repo…"], "a repo in the only group can leave it or make a new one");
   p.$("caps-menu").querySelector(".ctx-item").click();
   await p.settle();
   assert.equal(p.$("caps-menu").classList.contains("hidden"), true);
@@ -2019,13 +2019,13 @@ test("a group's menu moves it and opens it alone; Other has none of that", async
   const p = await boot({ ...twoGroups(), workspaces: [...twoGroups().workspaces, { id: "ws3", name: "loose", repoPath: "/p/loose" }] });
   p.$("tree").querySelectorAll(".group-head .side-more")[0].click();
   const items = () => p.$("caps-menu").querySelectorAll(".ctx-item");
-  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move down", "Open alone in a new window", "Add a repo here…"]);
+  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move down", "Open alone in a new window", "Add a repo here…", "Role agents…"]);
   items()[2].click();
   await p.settle();
   assert.deepEqual(puts(p), [["/v1/me/sidebar/order?user=Pat", { windowIds: ["w2", "w1"] }]]);
   assert.deepEqual(groupNames(p), ["dasha", "ChartLabs", "Other"], "moved at once");
   p.$("tree").querySelectorAll(".group-head .side-more")[1].click();
-  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move up", "Open alone in a new window", "Add a repo here…"]);
+  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move up", "Open alone in a new window", "Add a repo here…", "Role agents…"]);
   items()[3].click();
   assert.deepEqual(p.book.opened, [["/?g=w1", "_blank"]]);
   assert.deepEqual(groupNames(p), ["dasha", "ChartLabs", "Other"], "Other stays last");
@@ -2040,7 +2040,7 @@ test("a page opened for one group shows it alone, unfolded, and keeps to it", as
   assert.equal(p.$("tree").querySelectorAll(".row").length, 1, "its repos show though the person folded it");
   assert.equal(p.$("tree").querySelector(".side-alone").href, "/");
   p.$("tree").querySelector(".group-head .side-more").click();
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Add a repo here…"]);
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Add a repo here…", "Role agents…"]);
   p.$("tree").querySelector(".row").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/?s=d1&g=w2");
@@ -2061,7 +2061,7 @@ test("a repo moves to another group from its menu, after the person says yes, an
   const p = await boot({ ...twoGroups(), confirm: (q) => { asked.push(q); return answer; },
     routes: [[/^PUT \/v1\/workspaces\/ws1\/group$/, (body) => { moved.push(body); return {}; }]] });
   const box = menuOf(p, "app");
-  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "Move to group›", "dasha", "No group (Other)", "New group…"]);
+  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "What it owns…", "Move to group›", "dasha", "No group (Other)", "New group…", "Remove repo…"]);
   const sub = box.querySelector(".ctx-sub");
   assert.ok(sub.classList.contains("hidden"), "its groups wait behind the arrow");
   itemNamed(box, "Move to group›").click();
@@ -5131,4 +5131,205 @@ test("Codex session header shows Codex version, hides advisor/account, switches 
   assert.deepEqual(modPost.body, { model: "gpt-6-sol" });
   assert.equal(p.$("model-bar").classList.contains("hidden"), true, "live hotswap skips restart bar");
   assert.equal(p.$("model-shown").textContent, "gpt-6-sol");
+});
+
+// --- what a repo owns, removing a repo, and a group's role agents ---
+
+const pressIn = async (p, sheet, label, at = 0) => { sheet.querySelectorAll("button").filter((b) => b.textContent === label)[at].click(); await p.settle(); };
+const openItem = async (p, box, label) => { itemNamed(box, label).click(); await p.settle(); };
+const groupMenu = (p) => { p.$("tree").querySelector(".group-head .side-more").click(); return p.$("caps-menu"); };
+
+test("What it owns shows the line, saves a typed one, and Use summary hands it back", async () => {
+  const puts = [];
+  const p = await boot({ routes: [
+    [/^GET \/v1\/workspaces\/ws1\/owns$/, () => ({ auto: "API, database", manual: "API, auth", line: "API, auth" })],
+    [/^PUT \/v1\/workspaces\/ws1\/owns$/, (body) => { puts.push(body); return { auto: "API, database", manual: body.manual, line: body.manual }; }],
+  ] });
+  const sheet = p.$("owns-sheet"), hidden = () => p.$("owns-overlay").classList.contains("hidden");
+  await openItem(p, menuOf(p, "app"), "What it owns…");
+  assert.deepEqual([sheet.querySelector(".own-line").value, sheet.querySelector(".own-auto").textContent], ["API, auth", "Summary: API, database"]);
+  sheet.querySelector(".own-line").value = " API, billing ";
+  await pressIn(p, sheet, "Save");
+  assert.ok(hidden());
+  await openItem(p, menuOf(p, "app"), "What it owns…");
+  await pressIn(p, sheet, "Use summary");
+  assert.deepEqual(puts, [{ manual: "API, billing" }, { manual: "" }]);
+  assert.ok(hidden());
+});
+
+test("What it owns cannot be saved before it was read, and a refused save keeps what was typed", async () => {
+  let read = { fail: 503, error: "owns lines are not configured on this daemon" };
+  const p = await boot({ routes: [[/^GET \/v1\/workspaces\/ws1\/owns$/, () => read], [/^PUT \/v1\/workspaces\/ws1\/owns$/, () => ({ fail: 400, error: "keep it to one short line" })]] });
+  const sheet = p.$("owns-sheet");
+  const off = () => ["Save", "Use summary"].map((l) => sheet.querySelectorAll("button").find((b) => b.textContent === l).disabled);
+  await openItem(p, menuOf(p, "app"), "What it owns…");
+  assert.deepEqual(off(), [true, true]);
+  assert.match(sheet.querySelector(".own-auto").textContent, /^Could not read/);
+  assert.match(sheet.querySelector(".hn-error").textContent, /not configured/);
+  read = [repo]; // another route's answer, with a 200
+  await openItem(p, menuOf(p, "app"), "What it owns…");
+  assert.deepEqual(off(), [true, true], "a 200 of another shape is no line");
+  read = { auto: "", manual: "", line: "" };
+  await openItem(p, menuOf(p, "app"), "What it owns…");
+  sheet.querySelector(".own-line").value = "a very long line";
+  await pressIn(p, sheet, "Save");
+  assert.equal(sheet.querySelector(".own-line").value, "a very long line");
+  assert.equal(sheet.querySelector(".hn-error").textContent, "keep it to one short line");
+  assert.equal(p.$("owns-overlay").classList.contains("hidden"), false);
+  p.doc.handlers.keydown({ key: "Escape", target: p.doc.body });
+  assert.ok(p.$("owns-overlay").classList.contains("hidden"), "Escape closes it");
+});
+
+test("Remove repo is last and marked, asks first, and the page leaves the repo", async () => {
+  const asked = [];
+  let yes = false;
+  const p = await boot({ sessions: [lead], search: "?s=lead1", confirm: (q) => { asked.push(q); return yes; },
+    routes: [[/^DELETE \/v1\/workspaces\/ws1$/, () => { p.lists.workspaces.length = 0; p.lists.sessions = []; return { warning: "app was removed, but one of its sessions may still run: x" }; }]] });
+  const dels = () => p.book.calls.filter((c) => c.method === "DELETE").map((c) => c.url);
+  const items = menuOf(p, "app").querySelectorAll(".ctx-item");
+  assert.deepEqual([items.at(-1).textContent, items.at(-1).className], ["Remove repo…", "ctx-item ctx-danger"]);
+  items.at(-1).click();
+  await p.settle();
+  assert.deepEqual(dels(), [], "no is no");
+  assert.match(asked[0], /The folder \/p\/app stays[^]*Ends its 1 session now, 1 of them running/);
+  yes = true;
+  await openItem(p, menuOf(p, "app"), "Remove repo…");
+  assert.deepEqual(dels(), ["/v1/workspaces/ws1"]);
+  assert.equal(p.book.pushed.at(-1), "/", "nothing of it is on screen any more");
+  assert.match(p.$("tree").querySelector(".side-note").textContent, /^app was removed, but .* may still run/, "what was left of it is said, not as a failure");
+});
+
+test("a repo with work in it stays: the daemon's reason is shown, with no way to force it", async () => {
+  const asked = [];
+  const p = await boot({ confirm: (q) => { asked.push(q); return true; },
+    routes: [[/^DELETE \/v1\/workspaces\/ws1/, () => ({ fail: 409, code: "repo-in-use", error: 'Unfinished tasks have a part in this repo: #7 "Export" (running). Finish or cancel them first.' })]] });
+  await openItem(p, menuOf(p, "app"), "Remove repo…");
+  assert.equal(asked.length, 1);
+  assert.equal(p.book.calls.filter((c) => c.method === "DELETE").length, 1);
+  assert.match(p.$("tree").querySelector(".side-note").textContent, /app was not removed\. Unfinished tasks .*#7/);
+});
+
+const bases = (over = {}) => ({ agents: [
+  { name: "radar", icon: "📡", description: "Reads sources.", version: "1", state: "absent" },
+  { name: "x-post", icon: "", description: "Posts.", version: "1", state: "running", workspace: "wsx", pane: "px", session: "sx", ...over },
+] });
+const withAgent = (over) => {
+  const ws = { id: "wsx", name: "x-post", repoPath: "/w/agents/x-post", agent: "x-post" };
+  return { workspaces: [repo, ws], sessions: [{ ...lead, id: "sx", kind: "agent", workspaceId: "wsx" }], ...over };
+};
+
+test("Role agents lists every base with its state here, and adds and removes one", async () => {
+  const asked = [], posts = [];
+  const p = await boot(withAgent({ confirm: (q) => { asked.push(q); return true; }, routes: [
+    [/^GET \/v1\/windows\/w1\/agents$/, () => bases()],
+    [/^POST \/v1\/windows\/w1\/agents\/radar$/, (body) => { posts.push(body); return { fail: 409, error: "agent concurrency cap reached (6 running)" }; }],
+    [/^DELETE \/v1\/workspaces\/wsx$/, () => ({ fail: 409, error: "kim still has ChartLabs open — pass force=1 to archive anyway" })],
+    [/^DELETE \/v1\/workspaces\/wsx\?force=1$/, () => ({})],
+  ] }));
+  await openItem(p, groupMenu(p), "Role agents…");
+  const sheet = p.$("agents-sheet");
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "ChartLabs · role agents");
+  assert.deepEqual(sheet.querySelectorAll(".mg-row").map((r) => [r.querySelector(".mg-title").textContent, r.querySelector(".mg-state").textContent, r.querySelectorAll("button").map((b) => b.textContent)]),
+    [["📡 radar", "Not in this group", ["Add"]], ["x-post", "Running", ["Schedules…", "Remove"]]]);
+  await pressIn(p, sheet, "Add");
+  assert.deepEqual(posts, [{ prompt: "", createdBy: "Pat" }]);
+  assert.match(sheet.querySelector(".hn-error").textContent, /radar was not added: agent concurrency cap/, "a refusal stays on screen over the list read again");
+  assert.equal(sheet.querySelectorAll(".mg-row").length, 2);
+  await pressIn(p, sheet, "Remove");
+  assert.match(asked[0], /^Remove x-post from ChartLabs\?/);
+  assert.equal(asked[1], "kim still has ChartLabs open.\n\nRemove x-post anyway?");
+  assert.deepEqual(p.book.calls.filter((c) => c.method === "DELETE").map((c) => c.url), ["/v1/workspaces/wsx", "/v1/workspaces/wsx?force=1"], "its home goes; the agents route would only put it to sleep");
+});
+
+test("one broken base is named, never shown as no agents", async () => {
+  let answer = { fail: 500, error: "agent x-watch: agent.json: unexpected end of JSON input" };
+  const p = await boot({ routes: [[/^GET \/v1\/windows\/w1\/agents$/, () => answer]] });
+  const sheet = p.$("agents-sheet");
+  await openItem(p, groupMenu(p), "Role agents…");
+  assert.match(sheet.querySelector(".hn-error").textContent, /Could not read the role agents: agent x-watch: agent\.json/);
+  assert.equal(sheet.querySelector(".mg-line"), null);
+  answer = { agents: [] };
+  await openItem(p, groupMenu(p), "Role agents…");
+  assert.match(sheet.querySelector(".mg-line").textContent, /^No role agents are defined/);
+});
+
+test("an agent's Schedules opens from its row, and pauses, resumes and removes one", async () => {
+  let list = [{ id: 4, windowId: "w1", agent: "x-post", cron: "0 7 * * 1", prompt: "Weekly sweep.", paused: false, createdAt: 1, nextRunAt: 2, nextRun: "Mon 4 Jan 07:00 CET" }];
+  const asked = [], posts = [];
+  const p = await boot(withAgent({ confirm: (q) => { asked.push(q); return true; }, routes: [
+    [/^GET \/v1\/windows\/w1\/agents\/x-post\/schedules$/, () => ({ schedules: list })],
+    [/^POST \/v1\/windows\/w1\/agents\/x-post\/schedules$/, (body) => {
+      posts.push(body);
+      if (body.action === "resume") return { fail: 400, error: "that cron line never fires again; remove it" };
+      list = body.action === "remove" ? [] : [{ ...list[0], paused: true, nextRun: "" }];
+      return { message: "ok", schedules: list };
+    }],
+  ] }));
+  p.$("tree").querySelector(".row.agent").oncontextmenu({ preventDefault() {}, clientX: 5, clientY: 5 });
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Put to sleep", "End this session", "Schedules…"]);
+  await openItem(p, p.$("caps-menu"), "Schedules…");
+  const sheet = p.$("agents-sheet");
+  const row = () => [".mg-title", ".mg-state", ".mg-about"].map((c) => sheet.querySelector(c).textContent);
+  assert.deepEqual(row(), ["0 7 * * 1", "Next run Mon 4 Jan 07:00 CET", "Weekly sweep."]);
+  await pressIn(p, sheet, "Pause");
+  assert.equal(row()[1], "Paused");
+  await pressIn(p, sheet, "Resume");
+  assert.match(sheet.querySelector(".hn-error").textContent, /Schedule #4 was not changed: that cron line never fires/);
+  await pressIn(p, sheet, "Remove");
+  assert.deepEqual(asked, ["Remove schedule #4 (0 7 * * 1)?"]);
+  assert.deepEqual(posts, [{ action: "pause", id: 4 }, { action: "resume", id: 4 }, { action: "remove", id: 4 }]);
+  assert.equal(sheet.querySelector(".mg-line").textContent, 'No schedules. Ask x-post in the chat, e.g. "run this every Monday at 07:00".');
+});
+
+test("schedules that cannot be read say so, and lead back to the group's agents", async () => {
+  const p = await boot(withAgent({ routes: [[/^GET \/v1\/windows\/w1\/agents$/, () => bases({ state: "asleep" })], [/^GET \/v1\/windows\/w1\/agents\/x-post\/schedules$/, () => ({ fail: 503, error: "schedules are not available on this daemon" })]] }));
+  await openItem(p, groupMenu(p), "Role agents…");
+  const sheet = p.$("agents-sheet");
+  await pressIn(p, sheet, "Schedules…");
+  assert.match(sheet.querySelector(".hn-error").textContent, /Could not read the schedules: schedules are not available/);
+  assert.equal(sheet.querySelector(".mg-line"), null);
+  await pressIn(p, sheet, "‹ Role agents");
+  assert.equal(sheet.querySelectorAll(".mg-row").length, 2);
+});
+
+test("what went wrong with an agent is said above the sidebar when its dialog was closed meanwhile, and only then", async () => {
+  let answer;
+  const p = await boot(withAgent({ routes: [
+    [/^GET \/v1\/windows\/w1\/agents$/, () => bases()],
+    [/^DELETE \/v1\/workspaces\/wsx$/, () => new Promise((done) => { answer = done; })],
+  ] }));
+  const sheet = p.$("agents-sheet"), note = () => (p.$("tree").querySelector(".side-note") || {}).textContent;
+  const run = async (close, said) => {
+    await openItem(p, groupMenu(p), "Role agents…");
+    await pressIn(p, sheet, "Remove");
+    if (close) p.doc.handlers.keydown({ key: "Escape", target: p.doc.body });
+    answer(said);
+    await p.settle();
+  };
+  await run(false, { fail: 500, error: "session x did not stop" });
+  assert.equal(note(), undefined, "an open dialog says it itself");
+  assert.match(sheet.querySelector(".hn-error").textContent, /did not stop/);
+  await run(true, {});
+  assert.equal(note(), undefined, "a removal that worked has nothing to say");
+  await run(true, { fail: 500, error: "session x did not stop" });
+  assert.equal(note(), "x-post was not removed. session x did not stop");
+  await run(true, { warning: "x-post was removed, but one of its sessions may still run" });
+  assert.match(note(), /may still run/);
+});
+
+test("a What it owns save that fails after its dialog was closed is said above the sidebar", async () => {
+  let answer;
+  const p = await boot({ routes: [
+    [/^GET \/v1\/workspaces\/ws1\/owns$/, () => ({ auto: "", manual: "", line: "" })],
+    [/^PUT \/v1\/workspaces\/ws1\/owns$/, () => new Promise((done) => { answer = done; })],
+  ] });
+  const note = () => (p.$("tree").querySelector(".side-note") || {}).textContent;
+  for (const [said, want] of [[{ auto: "", manual: "API", line: "API" }, undefined], [{ fail: 503, error: "db gone" }, "What the repo owns was not saved: db gone"]]) {
+    await openItem(p, menuOf(p, "app"), "What it owns…");
+    await pressIn(p, p.$("owns-sheet"), "Save");
+    p.doc.handlers.keydown({ key: "Escape", target: p.doc.body });
+    answer(said);
+    await p.settle();
+    assert.equal(note(), want);
+  }
 });

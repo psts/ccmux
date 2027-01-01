@@ -489,6 +489,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/windows/{id}/agents/{name}", s.startWindowAgentRoute)
 	mux.HandleFunc("DELETE /v1/windows/{id}/agents/{name}", s.sleepWindowAgent)
 	mux.HandleFunc("GET /v1/windows/{id}/agents/{name}/schedules", s.listWindowSchedules)
+	mux.HandleFunc("POST /v1/windows/{id}/agents/{name}/schedules", s.changeWindowSchedule)
 	mux.HandleFunc("POST /v1/panes/{id}/schedules", s.paneSchedules)
 	// The task queue lives on the daemon lenses talk to (the hub), like the
 	// windows: never proxied (tasks.go).
@@ -1224,14 +1225,6 @@ func (s *Server) createWorkspace(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusCreated, ws)
-}
-
-func (s *Server) deleteWorkspace(w http.ResponseWriter, r *http.Request) {
-	if err := s.mgr.KillWorkspace(r.PathValue("id")); err != nil {
-		writeError(w, http.StatusNotFound, err.Error())
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 type spawnPaneReq struct {

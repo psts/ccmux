@@ -148,8 +148,9 @@
   }
 
   // menuItem is one entry; one with no fn is shown and cannot be picked.
-  function menuItem([label, fn], close) {
-    const b = button(label, "ctx-item", () => { if (!fn) return; close(); fn(); });
+  // A fourth part "danger" marks one that ends or deletes something.
+  function menuItem([label, fn, , mark], close) {
+    const b = button(label, "ctx-item" + (mark === "danger" ? " ctx-danger" : ""), () => { if (!fn) return; close(); fn(); });
     b.setAttribute("role", "menuitem");
     if (!fn) { b.disabled = true; b.setAttribute("aria-disabled", "true"); }
     return b;

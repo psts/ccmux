@@ -142,12 +142,7 @@ func (s *Server) paneSchedules(w http.ResponseWriter, r *http.Request) {
 		writeError(w, status, err.Error())
 		return
 	}
-	list, err := s.schedules.AgentSchedulesFor(win.ID, name)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"message": message, "schedules": viewsOf(list)})
+	s.writeSchedules(w, win.ID, name, message)
 }
 
 // instanceOfPane names the window and agent an agent pane belongs to.
@@ -296,4 +291,39 @@ func (s *Server) listWindowSchedules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"schedules": viewsOf(list)})
+}
+
+// changeWindowSchedule: POST /v1/windows/{id}/agents/{name}/schedules
+// {action: pause|resume|remove, id} is a person's change on the page, and
+// answers as the pane route does. A new schedule is the agent's own to make:
+// it is asked in its chat, and knows what it can do.
+func (s *Server) changeWindowSchedule(w http.ResponseWriter, r *http.Request) {
+	win, name, ok := s.windowSchedulesTarget(w, r)
+	if !ok {
+		return
+	}
+	var req scheduleReq
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Action != "pause" && req.Action != "resume" && req.Action != "remove" {
+		writeError(w, http.StatusBadRequest, "action must be one of pause, resume, remove")
+		return
+	}
+	message, status, err := s.applyScheduleAction(win.ID, name, "", req)
+	if err != nil {
+		writeError(w, status, err.Error())
+		return
+	}
+	s.writeSchedules(w, win.ID, name, message)
+}
+
+// writeSchedules answers a change with what it did and the list after it.
+func (s *Server) writeSchedules(w http.ResponseWriter, windowID, name, message string) {
+	list, err := s.schedules.AgentSchedulesFor(windowID, name)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"message": message, "schedules": viewsOf(list)})
 }
