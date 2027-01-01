@@ -149,8 +149,8 @@ async function boot(opts = {}) {
     const body = typeof init.body === "string" ? JSON.parse(init.body) : init.body;
     book.calls.push({ method, url: String(url), body });
     const hit = routes.find(([re]) => re.test(method + " " + url));
-    const out = hit ? await hit[1](body) : {};
-    if (out && out.fail) return { ok: false, status: out.fail, json: async () => ({ error: out.error, code: out.code }) };
+    const out = hit ? await hit[1](body, String(url)) : {};
+    if (out && out.fail) return { ok: false, status: out.fail, json: async () => ({ error: out.error, code: out.code }), text: async () => out.error };
     return { ok: true, status: 200, json: async () => out };
   };
   const ctx = {
@@ -2019,14 +2019,14 @@ test("a group's menu moves it and opens it alone; Other has none of that", async
   const p = await boot({ ...twoGroups(), workspaces: [...twoGroups().workspaces, { id: "ws3", name: "loose", repoPath: "/p/loose" }] });
   p.$("tree").querySelectorAll(".group-head .side-more")[0].click();
   const items = () => p.$("caps-menu").querySelectorAll(".ctx-item");
-  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move down", "Open alone in a new window", "Add a repo here…", "Role agents…"]);
-  items()[2].click();
+  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Messages…", "Move down", "Open alone in a new window", "Add a repo here…", "Role agents…"]);
+  items()[3].click();
   await p.settle();
   assert.deepEqual(puts(p), [["/v1/me/sidebar/order?user=Pat", { windowIds: ["w2", "w1"] }]]);
   assert.deepEqual(groupNames(p), ["dasha", "ChartLabs", "Other"], "moved at once");
   p.$("tree").querySelectorAll(".group-head .side-more")[1].click();
-  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Move up", "Open alone in a new window", "Add a repo here…", "Role agents…"]);
-  items()[3].click();
+  assert.deepEqual(items().map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Messages…", "Move up", "Open alone in a new window", "Add a repo here…", "Role agents…"]);
+  items()[4].click();
   assert.deepEqual(p.book.opened, [["/?g=w1", "_blank"]]);
   assert.deepEqual(groupNames(p), ["dasha", "ChartLabs", "Other"], "Other stays last");
   assert.equal(p.$("tree").querySelectorAll(".group-fold").length, 2, "Other has no chevron");
@@ -2040,7 +2040,7 @@ test("a page opened for one group shows it alone, unfolded, and keeps to it", as
   assert.equal(p.$("tree").querySelectorAll(".row").length, 1, "its repos show though the person folded it");
   assert.equal(p.$("tree").querySelector(".side-alone").href, "/");
   p.$("tree").querySelector(".group-head .side-more").click();
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Add a repo here…", "Role agents…"]);
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Keys…", "Messages…", "Add a repo here…", "Role agents…"]);
   p.$("tree").querySelector(".row").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/?s=d1&g=w2");
@@ -5332,4 +5332,357 @@ test("a What it owns save that fails after its dialog was closed is said above t
     await p.settle();
     assert.equal(note(), want);
   }
+});
+
+// --- "Waiting for you" (threadboardctl.js) ---
+
+// boardPage is the page over sessions that wait, each {id, since, cards} or
+// {id, since, read}: read is what its GET .../messages answers instead. Every
+// session is a co-worker of its own pane in ws1 but for what it overrides.
+async function boardPage(list, opts = {}) {
+  const now = Date.now();
+  const reads = new Map(list.map((s) => [s.id, s]));
+  const sessions = list.map((s, i) => ({ ...lead, id: s.id, kind: "coworker", title: s.id, paneId: "p-" + s.id, createdAt: i, attention: "needs_input", attentionReason: "question", attentionSince: now - s.since * 60000, ...s.over }));
+  const state = { asks: [], origin: "https://d.example.invalid", cannot: "", tasks: [], ...opts.state };
+  const answers = [];
+  const p = await boot({
+    sessions, ...opts, routes: [
+      ...(opts.routes || []),
+      [/^GET \/v1\/sessions\/[^/]+\/messages\?tail=12$/, (_body, url) => { const s = reads.get(url.split("/")[3]); return s.read || { ...snapshot({ permissions: [], questions: [], messages: [{ info: { id: "a1", role: "assistant" }, parts: [{ id: "a1.0", type: "text", text: `words of ${s.id}` }] }], ...s.cards }), state: "running" }; }],
+      [/^POST \/v1\/sessions\/[^/]+\/cards\//, (body) => { answers.push(body); return state.refuse ? { fail: 409, error: "that card is no longer waiting", ...state.refuse } : {}; }],
+      [/^GET \/v1\/key-asks$/, () => ({ asks: state.asks, cannot: state.cannot, origin: state.origin })],
+      [/^GET \/v1\/tasks\?/, () => (state.tasksDown ? { fail: 500, error: "db gone" } : { tasks: state.tasks, counts: {} })],
+    ],
+    globals: { location: { search: opts.search || "", protocol: "https:", host: "d", href: "", origin: "https://d.example.invalid" }, ...opts.globals },
+  });
+  const row = () => p.$("tree").querySelector(".side-wait");
+  const tile = (id) => p.$("board").querySelectorAll(".wb-tile").find((t) => t.dataset.tile === "s" + id) || null;
+  const feed = async (id, attention, since) => { p.book.sockets[0].onmessage({ data: JSON.stringify({ t: "attention", pane: "p-" + id, state: attention, reason: attention === "needs_input" ? "question" : "", since }) }); await p.settle(); await p.settle(); };
+  const open = async () => { row().click(); await p.settle(); await p.settle(); };
+  const order = () => p.$("board").querySelectorAll(".wb-tile").map((t) => t.dataset.tile.slice(1) + (t.classList.contains("gone") ? "!" : ""));
+  const reading = (id) => p.book.calls.filter((c) => c.url === `/v1/sessions/${id}/messages?tail=12`).length;
+  const cool = async () => { p.book.timers.filter((t) => t.ms === 600 || t.ms === 4000).forEach((t) => t.fn()); await p.settle(); };
+  return { p, state, reads, answers, row, tile, feed, open, order, reading, cool, grid: () => p.$("board").querySelector(".wb-grid") };
+}
+const asking = (id, over) => ({ questions: [{ ...question, id, ...over }] });
+const tap = (tile, label) => tile.querySelectorAll(".ac-q-opt").find((b) => b.querySelector(".ac-q-label").textContent === label).click();
+
+test("the Waiting row is there only while something waits, and its board has the longest wait first", async () => {
+  const b = await boardPage([{ id: "young", since: 3, cards: asking("q1") }, { id: "old", since: 40, cards: asking("q2") }, { id: "green", since: 90, over: { attention: "done", attentionReason: "finished" } }]);
+  assert.equal(b.row().querySelector(".st-alert").textContent, "2");
+  assert.equal(b.p.$("tree").children[0], b.row(), "the first thing in the sidebar");
+  assert.equal(b.reading("old"), 0, "nothing is read before the board opens");
+  await b.open();
+  assert.deepEqual(b.order(), ["old", "young"], "finished is not waiting");
+  assert.equal(b.p.$("title").textContent, "Waiting for you");
+  assert.ok(b.p.$("page").classList.contains("view-mode") && !b.p.$("board").classList.contains("hidden"));
+  const t = b.tile("old");
+  assert.deepEqual([".wb-repo", ".wb-session", ".wb-wait"].map((c) => t.querySelector(c).textContent), ["app", "old", "40 min"]);
+  assert.match(t.querySelector(".wb-context").textContent, /words of old/);
+  assert.match(t.querySelector(".ask").textContent, /Red or blue\?/);
+  assert.equal(b.p.book.sockets.length, 1, "no socket for a tile");
+  await b.feed("old", "running", 0);
+  await b.feed("young", "running", 0);
+  assert.equal(b.row(), null, "hidden at zero");
+  assert.deepEqual(b.order(), []);
+  assert.equal(b.p.$("board").textContent, "Nothing waits for you.");
+});
+
+test("a tile's card is answered in place by its own name, and the tile leaves when the session goes on", async () => {
+  const b = await boardPage([{ id: "one", since: 5, cards: asking("q1") }, { id: "two", since: 2, cards: asking("q2") }]);
+  await b.open();
+  b.reads.get("one").cards = {};
+  tap(b.tile("one"), "Blue");
+  await b.p.settle();
+  await b.p.settle();
+  assert.deepEqual(b.p.posts().map((c) => [c.url, c.body]), [["/v1/sessions/one/cards/q1", { kind: "question", answers: [["Blue"]] }]]);
+  assert.equal(b.tile("one").querySelector(".ask"), null);
+  assert.equal(b.tile("one").querySelector(".wb-say").textContent, "Answered.");
+  await b.feed("one", "running", 0);
+  assert.deepEqual(b.order(), ["two"]);
+  b.tile("two").querySelector(".wb-open").click();
+  await b.p.settle();
+  assert.equal(b.p.book.pushed.pop(), "/?s=two", "its header opens the conversation");
+  assert.ok(b.p.$("board").classList.contains("hidden"));
+});
+
+test("while someone types in a tile nothing moves and the words stay; let go, an answered one leaves", async () => {
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }, { id: "two", since: 5, cards: asking("q2") }, { id: "late", since: 1, over: { attention: "running", attentionSince: 0 }, cards: asking("q3") }]);
+  await b.open();
+  const box = b.tile("two").querySelector(".ac-q-custom");
+  box.value = "half an ans";
+  box.focus();
+  await b.feed("one", "running", 0);
+  await b.feed("late", "needs_input", Date.now() - 60 * 60000);
+  assert.deepEqual(b.order(), ["one!", "two", "late"], "one stays in its place, the new one goes last");
+  assert.ok(b.tile("one").querySelectorAll("button").filter((x) => x.classList.contains("ac-q-opt")).every((x) => x.disabled), "what is over cannot be pressed");
+  assert.equal(b.tile("one").querySelector(".wb-say").textContent, "No longer waiting.");
+  assert.equal(b.tile("two").querySelector(".ac-q-custom"), box, "the same box");
+  b.p.doc.activeElement = null;
+  b.grid().onfocusout();
+  b.p.book.timers.pop().fn();
+  await b.p.settle();
+  assert.deepEqual(b.order(), ["late", "two"], "the order is the wait's again");
+  assert.equal(b.tile("two").querySelector(".ac-q-custom").value, "half an ans", "and the words are still there");
+});
+
+test("a mouse over the board holds it still: a card that changed is locked, not swapped, until the mouse rests", async () => {
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }]);
+  await b.open();
+  b.grid().onpointermove();
+  b.reads.get("one").cards = asking("q9");
+  await b.feed("one", "needs_input", Date.now());
+  const shown = () => b.tile("one").querySelectorAll(".ask").map((a) => a.dataset.card);
+  assert.deepEqual(shown(), ["q1"]);
+  tap(b.tile("one"), "Red");
+  assert.equal(b.answers.length, 0, "a press on it goes nowhere, and never to the new card");
+  await b.cool();
+  assert.deepEqual(shown(), ["q9"]);
+});
+
+test("a card that was over for a moment while the board was held can be answered again", async () => {
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }]);
+  await b.open();
+  b.grid().onpointermove();
+  await b.feed("one", "running", 0);
+  assert.deepEqual(b.order(), ["one!"]);
+  await b.feed("one", "needs_input", Date.now());
+  tap(b.tile("one"), "Red");
+  await b.p.settle();
+  assert.equal(b.answers.length, 1);
+});
+
+test("a builder that is asleep shows its last words from disk, and no failure: its tile asks for no card", async () => {
+  const tasks = [{ id: 7, windowId: "w1", title: "Ship it", status: "needs_you", note: "which one?", updatedAt: 5, parts: [{ repo: "app", repoPath: "/p/app", status: "needs_you", sessionId: "b1" }], moves: [] }];
+  const b = await boardPage([{ id: "b1", since: 9, over: { state: "asleep", attention: "done" }, read: { ...snapshot(), state: "asleep" } }], { state: { tasks } });
+  await b.open();
+  assert.match(b.tile("b1").textContent, /which one\?.*hello there/);
+  assert.equal(b.tile("b1").querySelector(".wb-say").textContent, "");
+});
+
+test("an answer to a card answered elsewhere is refused and said, until the person has read it", async () => {
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }], { state: { refuse: true } });
+  await b.open();
+  b.reads.get("one").cards = {};
+  tap(b.tile("one"), "Red");
+  await b.p.settle();
+  await b.feed("one", "running", 0);
+  assert.deepEqual(b.order(), ["one!"]);
+  const say = b.tile("one").querySelector(".wb-say");
+  assert.match(say.textContent, /^Not sent: that card is no longer waiting/);
+  say.querySelector("button").click();
+  await b.p.settle();
+  assert.deepEqual(b.order(), []);
+});
+
+test("an answer that did not get through is said once, by its card while that waits and by the tile after", async () => {
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }, { id: "two", since: 5, cards: asking("q2") }], { state: { refuse: { fail: 502, error: "runner away" } } });
+  await b.open();
+  const says = (id) => b.tile(id).querySelector(".wb-say").textContent;
+  tap(b.tile("one"), "Red");
+  await b.p.settle();
+  await b.p.settle();
+  assert.match(b.tile("one").querySelector(".ask-error").textContent, /runner away/);
+  assert.equal(says("one"), "", "not twice");
+  await b.feed("one", "running", 0);
+  await b.feed("two", "running", 0);
+  assert.deepEqual(b.order(), ["one!"], "the tile with nothing unheard left");
+  assert.match(says("one"), /^Not sent: runner away/);
+});
+
+test("two answers refused for the same reason are both told, and one OK is enough; another session's No stays", async () => {
+  const two = { questions: [{ ...question, id: "q1" }, { ...question, id: "q2" }] };
+  const b = await boardPage([{ id: "one", since: 9, cards: two }, { id: "other", since: 5, cards: asking("q3") }], { state: { refuse: true } });
+  await b.open();
+  const reds = b.tile("one").querySelectorAll(".ac-q-opt").filter((x) => /Red/.test(x.textContent));
+  for (const s of ["one", "other"]) b.reads.get(s).cards = {};
+  reds.forEach((x) => x.click());
+  tap(b.tile("other"), "Red");
+  await b.p.settle();
+  await b.p.settle();
+  for (const s of ["one", "other"]) await b.feed(s, "running", 0);
+  assert.match(b.tile("one").querySelector(".wb-say").textContent, /^2 answers were not sent: that card is no longer waiting/);
+  b.tile("one").querySelector(".wb-say button").click();
+  await b.p.settle();
+  assert.deepEqual(b.order(), ["other!"]);
+  assert.equal(b.row().querySelector(".st-alert").textContent, "1");
+});
+
+test("a task's own tile that ends while the board is held says so, whatever became of a session's answer", async () => {
+  const tasks = [{ id: 7, windowId: "w1", title: "Ship it", status: "merge_failed", note: "red", updatedAt: 5, parts: [{ repo: "app", repoPath: "/p/app", status: "ready" }], moves: [] }];
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }], { state: { tasks, refuse: true } });
+  await b.open();
+  tap(b.tile("one"), "Red");
+  await b.p.settle();
+  await b.p.settle();
+  b.grid().onpointermove();
+  b.state.tasks = [];
+  b.p.book.sockets[0].onmessage({ data: JSON.stringify({ t: "tasks-changed" }) });
+  await b.p.settle();
+  await b.p.settle();
+  assert.deepEqual(b.order(), ["7!", "one"]);
+  assert.equal(b.p.$("board").querySelector(".wb-say").textContent, "No longer waiting.");
+  assert.match(b.tile("one").textContent, /no longer waiting/, "the session's tile still tells its own");
+});
+
+test("a No that comes after the tile left or the board closed still reaches the person; a Yes leaves nothing", async () => {
+  const waits = {};
+  const late = [/^POST \/v1\/sessions\/[^/]+\/cards\//, (_body, url) => new Promise((done) => { waits[url.split("/")[3]] = done; })];
+  const b = await boardPage([{ id: "one", since: 9, cards: asking("q1") }, { id: "two", since: 5, cards: asking("q2") }], { routes: [late] });
+  await b.open();
+  tap(b.tile("one"), "Red");
+  tap(b.tile("two"), "Red");
+  await b.p.settle();
+  await b.feed("one", "running", 0);
+  await b.feed("two", "running", 0);
+  assert.equal(b.tile("one").querySelector(".wb-say").textContent, "Sending your answer…");
+  assert.equal(b.row(), null, "on its way is nothing to do for a person");
+  b.p.$("tree").querySelector(".row").click();
+  await b.p.settle();
+  waits.one({ fail: 502, error: "runner away" });
+  waits.two({});
+  await b.p.settle();
+  await b.p.settle();
+  assert.equal(b.row().querySelector(".st-alert").textContent, "1");
+  await b.open();
+  assert.deepEqual(b.order(), ["one!"]);
+  const say = b.tile("one").querySelector(".wb-say");
+  assert.match(say.textContent, /^Not sent: runner away/);
+  say.querySelector("button").click();
+  await b.p.settle();
+  assert.equal(b.row(), null);
+});
+
+test("a session whose card cannot be read says so and never that nothing waits; its half-typed answer is kept", async () => {
+  const b = await boardPage([{ id: "one", since: 9, read: { fail: 502, error: "runner away" } }, { id: "two", since: 8, read: { ...snapshot(), state: "starting" } }, { id: "three", since: 7 }, { id: "four", since: 6, cards: asking("q4") },
+    { id: "five", since: 5, over: { state: "unknown" }, read: {} }]);
+  await b.open();
+  const says = (id) => b.tile(id).querySelector(".wb-say").textContent;
+  assert.match(says("one"), /^Its card could not be read: runner away\./);
+  assert.match(says("two"), /^Its card could not be read: the session is not answering now\./, "a conversation from disk holds no cards");
+  assert.match(says("three"), /^It says it waits for you, but it has no open card\./);
+  assert.match(says("five"), /^Its card could not be read/);
+  assert.doesNotMatch(b.p.$("board").textContent, /Nothing waits/);
+  b.reads.get("one").read = null;
+  b.reads.get("one").cards = asking("q1");
+  b.tile("one").querySelector(".wb-say button").click();
+  await b.p.settle();
+  await b.p.settle();
+  assert.ok(b.tile("one").querySelector(".ask"), "Try again reads it");
+  const box = b.tile("four").querySelector(".ac-q-custom");
+  box.value = "typed";
+  b.reads.get("four").read = { fail: 502, error: "runner away" };
+  await b.feed("four", "needs_input", Date.now());
+  assert.equal(b.tile("four").querySelector(".ac-q-custom").value, "typed");
+  assert.match(says("four"), /could not be read/);
+  b.reads.get("four").read = null;
+  b.tile("four").querySelector(".wb-say button").click();
+  await b.p.settle();
+  await b.p.settle();
+  assert.equal(b.tile("four").querySelector(".ac-q-custom").value, "typed", "and stays through Try again");
+  assert.ok(b.tile("four").querySelectorAll(".ac-q-opt").every((x) => !x.disabled), "ready to press");
+});
+
+test("a board with a list it could not read says that, not that nothing waits", async () => {
+  const b = await boardPage([{ id: "one", since: 9 }], { state: { tasksDown: true } });
+  await b.open();
+  await b.feed("one", "running", 0);
+  assert.equal(b.p.$("board").textContent, "The task list could not be read: 500 db gone");
+  assert.equal(b.row(), null);
+  assert.equal(b.p.$("error-bar").textContent, "The task list could not be read: 500 db gone", "said without the board too, which has no row now");
+  b.state.tasksDown = false;
+  b.p.book.intervals.find((x) => x.ms === 20000).fn();
+  await b.p.settle();
+  await b.p.settle();
+  assert.ok(b.p.$("error-bar").classList.contains("hidden"), "a read that works takes it down");
+  assert.equal(b.p.$("board").textContent, "Nothing waits for you.");
+});
+
+test("a key ask is on its session's tile under its own rule: who may not answer here is told so", async () => {
+  const b = await boardPage([{ id: "lead1", since: 9, over: { kind: "lead", title: "", attention: "running", attentionSince: 0 } }], { state: { asks: [keyAsk()], cannot: "this-machine" } });
+  assert.equal(b.row().querySelector(".st-alert").textContent, "1");
+  await b.open();
+  const card = b.tile("lead1").querySelector(".key-ask");
+  assert.match(card.textContent, /open ccmux on another device/);
+  assert.equal(card.querySelectorAll("button").length, 0);
+  b.state.asks = [];
+  b.p.book.sockets[0].onmessage({ data: JSON.stringify({ t: "key-asks-changed" }) });
+  await b.p.settle();
+  await b.p.settle();
+  assert.deepEqual(b.order(), [], "answered on another device, it leaves");
+});
+
+test("a key's Allow on the board goes the conversation's way, and one refused stays until read", async () => {
+  const sent = [];
+  const b = await boardPage([{ id: "lead1", since: 9, over: { kind: "lead", attention: "running" } }], { state: { asks: [keyAsk()] },
+    routes: [[/^POST \/v1\/key-asks\/7$/, (body) => { sent.push(body); b.state.asks = []; return { fail: 409, error: "it has ended" }; }]] });
+  await b.open();
+  b.tile("lead1").querySelectorAll(".key-ask button").find((x) => x.textContent === "Allow once").click();
+  await b.p.settle();
+  await b.p.settle();
+  assert.deepEqual(sent, [{ allow: true }]);
+  assert.deepEqual(b.order(), ["lead1!"]);
+  assert.match(b.tile("lead1").textContent, /Not sent: it has ended/);
+  b.tile("lead1").querySelectorAll(".key-ask button").find((x) => x.textContent === "OK").click();
+  await b.p.settle();
+  assert.deepEqual(b.order(), []);
+});
+
+test("a task that needs a person has a tile, and a page opened for one group counts only its own", async () => {
+  const windows = [{ id: "w1", name: "One", workspaceIds: ["ws1"] }, { id: "w2", name: "Two", workspaceIds: ["ws2"] }];
+  const workspaces = [repo, { ...repo, id: "ws2", name: "blog", repoPath: "/p/blog" }];
+  const tasks = [{ id: 7, windowId: "w2", title: "Ship it", status: "merge_failed", note: "checks are red", updatedAt: 5, parts: [{ repo: "blog", repoPath: "/p/blog", status: "ready" }], moves: [] }];
+  const list = [{ id: "here", since: 9, cards: asking("q1") }, { id: "there", since: 8, over: { workspaceId: "ws2" }, cards: asking("q2") }];
+  const all = await boardPage(list, { windows, workspaces, state: { tasks } });
+  assert.equal(all.row().querySelector(".st-alert").textContent, "3");
+  await all.open();
+  const t = all.p.$("board").querySelectorAll(".wb-tile").find((x) => x.dataset.tile === "t7");
+  assert.match(t.textContent, /blog.*Task #7.*Ship it.*Merge failed.*checks are red/);
+  t.querySelector(".wb-open").click();
+  await all.p.settle();
+  assert.equal(all.p.$("title").textContent, "Tasks");
+  assert.ok(all.p.$("board").classList.contains("hidden"), "one view at a time");
+  const alone = await boardPage(list, { windows, workspaces, state: { tasks }, search: "?g=w1" });
+  assert.equal(alone.row().querySelector(".st-alert").textContent, "1");
+  await alone.open();
+  assert.deepEqual(alone.order(), ["here"]);
+});
+
+// --- a group's "Messages…" (threadpeersctl.js) ---
+
+test("a group's Messages shows its history and live words, by the sidebar's names, as text and never as markup", async () => {
+  const two = { ...lead, id: "t2", kind: "coworker", name: "app-review", title: "Review", createdAt: 2 };
+  const history = [{ id: 1, from_id: "x", from_name: "app-s-lead1", to_id: "y", to_name: "app-review", text: "**look** at <img src=x onerror=alert(1)>", sent_at: new Date().toISOString() }];
+  const asked = [];
+  const p = await boot({ sessions: [lead, two], search: "?s=lead1", routes: [
+    [/^GET \/v1\/peers\/viewer$/, () => ({ bus: "", token: "" })], [/^GET \/v1\/peers\/messages\?/, (_body, url) => { asked.push(url); return history; }],
+  ] });
+  await openItem(p, groupMenu(p), "Messages…");
+  await p.settle();
+  await p.settle();
+  assert.equal(p.$("title").textContent, "Messages");
+  assert.equal(asked[0], "/v1/peers/messages?group=ChartLabs&limit=200", "the bus knows a group by its name");
+  const rows = () => p.$("messages").querySelectorAll(".pm");
+  assert.deepEqual([".pm-from", ".pm-to"].map((c) => rows()[0].querySelector(c).textContent), ["app", "to app · Review"]);
+  assert.match(rows()[0].querySelector(".md").textContent, /^look at <img src=x/);
+  assert.equal(rows()[0].querySelector("img"), null);
+  const sock = p.book.sockets.find((s) => s.url.includes("/v1/peers/ws"));
+  assert.equal(sock.url, "ws://d/v1/peers/ws?mode=listen&group=ChartLabs");
+  sock.onmessage({ data: JSON.stringify({ type: "message", seq: 2, from_id: "z", from_name: "elsewhere", to_id: "x", to_name: "app-s-lead1", text: "hi", sent_at: "" }) });
+  await p.settle();
+  assert.deepEqual(rows().map((r) => r.querySelector(".pm-from").textContent), ["app", "elsewhere"]);
+  assert.equal(p.posts().length, 0, "a viewer sends nothing");
+  assert.equal(p.$("messages").querySelectorAll("textarea").length + p.$("messages").querySelectorAll("input").length, 0);
+  p.$("tree").querySelector(".row").click();
+  await p.settle();
+  assert.ok(sock.closed && p.$("messages").classList.contains("hidden"), "picking a repo ends it");
+});
+
+test("messages that cannot be read say so, not that there are none", async () => {
+  const p = await boot({ sessions: [lead], routes: [[/^GET \/v1\/peers\/messages\?/, () => ({})]] });
+  await openItem(p, groupMenu(p), "Messages…");
+  await p.settle();
+  await p.settle();
+  assert.match(p.$("messages").textContent, /can't read the reply/);
+  assert.ok(!p.book.sockets.some((s) => s.url.includes("/v1/peers/ws")), "and no live rows hide it");
 });

@@ -31,6 +31,7 @@
       repoTasks: (g, r) => (g.id && r.path ? L.repoTasks(view.tasks(), g.id, r.path) : []),
       taskOn: (g, r) => view.isOpen() && view.openWindow() === g.id && view.openRepo() === repoName(r),
       pickTask: (g, r, t) => view.open(winOf(g.id), { repo: repoName(r), task: t.id }),
+      openTask: (t) => view.open(winOf(t.windowId), { repo: "", task: t.id }),
     };
 
     // title is the header's line while the queue is on show.
@@ -39,7 +40,7 @@
       return { title: "Tasks", meta: (win.name ? win.name + " · " : "") + "the group's task queue: what its repos' Claudes filed, and how it runs" };
     }
 
-    return { refresh: view.refresh, close: view.close, isOpen: view.isOpen, title, sidebar };
+    return { refresh: view.refresh, close: view.close, isOpen: view.isOpen, title, sidebar, all: view.tasks, unread: view.unread };
   }
 
   window.ccmuxThreadTasks = { create };

@@ -119,7 +119,7 @@
     call, lists: () => S, changed: () => loadLists(), confirm: (q) => confirm(q), settings: Settings,
     fail: (text) => { S.error = text; drawAll(); },
     sandboxItem: (r, data) => Sandbox.menuItem(r, data),
-    groupItems: (g) => [...Keys.groupItems(g), ...Side.menuItems(g), ...Groups.groupItems(g), ...Agents.groupItems(g)],
+    groupItems: (g) => [...Keys.groupItems(g), ...Messages.groupItems(g), ...Side.menuItems(g), ...Groups.groupItems(g), ...Agents.groupItems(g)],
     repoItems: (r) => [...Keys.repoItems(r), ...hostItems(r), ...RepoCtl.ownsItems(r), ...Groups.repoItems(r), ...RepoCtl.removeItems(r)],
     threadItems: (sess) => threadItems(sess),
   });
@@ -177,7 +177,7 @@
   // builders were sessions ran in a terminal, which this page does not show.
   const Tasks = window.ccmuxThreadTasks.create({
     user: () => S.user, windows: () => S.windows, changed: () => schedule(),
-    leave: () => { Todo.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
+    leave: () => makeRoom(Tasks),
     openSession: (_wsId, _paneId, sessionId) => {
       if (sessionId) { select({ kind: "session", id: sessionId }); return; }
       S.error = "This worker ran in a terminal, so there is no conversation to open here.";
@@ -190,19 +190,46 @@
   // its ← Dashboard button returns to that repo's Dashboard.
   const Todo = window.ccmuxThreadTodoView.create({
     user: () => S.user, model: () => S.draftModel, sdk: () => (S.draftSDK === "antigravity" ? "antigravity" : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
-    leave: () => { Tasks.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
+    leave: () => makeRoom(Todo),
     openTodo: (r) => Todo.open(r),
     backToDash: (wsId) => select({ kind: "dash", ws: wsId }),
     // An item in a planning line links to the repo's planner.
     sessions: () => S.sessions, sessionHref: (id) => R.threadHref({ kind: "session", id }), openSession: (id) => select({ kind: "session", id }),
   });
 
+  // What a group's sessions say to each other (threadpeersctl.js), and the
+  // board of everything that waits for the person (threadboardctl.js): two
+  // more views that take the conversation's place.
+  const inGroup = (s, g) => { const w = S.windows.find((x) => x.id === g); return !!w && (w.workspaceIds || []).includes(s.workspaceId); };
+  const Messages = window.ccmuxThreadPeersCtl.create({
+    box: () => $("messages"), show: () => makeRoom(Messages), changed: () => schedule(),
+    names: (g) => window.ccmuxThreadPeers.names(S.sessions.filter((s) => inGroup(s, g.id)), S.workspaces, Model.placeName),
+  });
+  const tasksUnread = () => (Tasks.unread() ? `The task list could not be read: ${Tasks.unread()}` : "");
+  const Board = window.ccmuxThreadBoardCtl.create({
+    box: () => $("board"), show: () => makeRoom(Board), changed: () => schedule(), call,
+    later: (fn, ms) => setTimeout(fn, ms), cancel: (t) => clearTimeout(t), now: () => Date.now(),
+    sessions: () => (Side.alone ? S.sessions.filter((s) => inGroup(s, Side.alone)) : S.sessions),
+    tasks: () => Tasks.all().filter((t) => !Side.alone || t.windowId === Side.alone),
+    asks: [KeyAsks, LoginAsks],
+    unread: () => (S.listed ? [S.listError, tasksUnread(), KeyAsks.unread(), LoginAsks.unread()].filter(Boolean) : ["Reading what waits…"]),
+    names: (s) => Model.placeOf(s, workspaceOf(s)),
+    cardCtx: boardCtx, blocks: (s, turns) => Work.blocks(turns, rootsOf(s, turns), ""), answer: answerCardOf,
+    openSession: (id) => select({ kind: "session", id }), openTask: (t) => Tasks.sidebar.openTask(t),
+  });
+  // The views that take the whole main area: at most one is open, and
+  // picking anything closes it.
+  const Views = [Tasks, Todo, Messages, Board];
+  const fullView = () => Views.find((v) => v.isOpen()) || null;
+  const closeViews = (but) => { for (const v of Views) if (v !== but) v.close(); };
+  const makeRoom = (view) => { closeViews(view); pick({ kind: "none" }, S.sel.kind !== "none"); };
+
   // On a phone (threadphone.js) the list and the view on screen are two
   // screens; "‹ Threads" and the phone's Back go from a view to the list.
   const Phone = window.ccmuxThreadPhone.create({
     doc: document, history, location, swipe: window.ccmuxDrawerSwipe || null,
     media: window.matchMedia ? window.matchMedia("(max-width: 900px)") : null,
-    viewOpen: () => S.sel.kind !== "none" || Tasks.isOpen() || Todo.isOpen(),
+    viewOpen: () => S.sel.kind !== "none" || !!fullView(),
     toList: () => select({ kind: "none" }), over: () => Reader.over(),
   });
 
@@ -299,6 +326,7 @@
     KeyAsks.load();
     LoginAsks.load();
     Shares.load();
+    if (Tasks.unread()) Tasks.refresh(); // nothing else reads it again until a task changes
     Todo.sessionsChanged();
     maybeActed();
     loadTeam();
@@ -412,6 +440,8 @@
       },
     });
   }
+  const workspaceOf = (sess) => S.workspaces.find((w) => w.id === sess.workspaceId) || null;
+  const rootsOf = (sess, turns) => Work.threadRoots(sess, (workspaceOf(sess) || {}).repoPath || "", turns);
   // roots are the folders the picked session's paths are written without:
   // its repo's, and a thread member's worktree (threadwork.js).
   const roots = () => { const ws = workspace(); return Work.threadRoots(session(), ws ? ws.repoPath || "" : "", S.stream.turns); };
@@ -419,7 +449,7 @@
   // when on a session tab (Dashboard shows Notes inline); none for the task
   // queue or a role agent.
   function notesRepo() {
-    if (S.sel.kind === "dash" || Tasks.isOpen()) return null;
+    if (S.sel.kind === "dash" || (fullView() && !Todo.isOpen())) return null;
     const id = Todo.isOpen() ? Todo.repoId() : (workspace() || {}).id;
     const ws = id ? S.workspaces.find((w) => w.id === id) : null;
     return ws && !ws.agent ? { id: ws.id, name: Model.repoName(ws) } : null;
@@ -429,13 +459,11 @@
   // --- what is on screen ---
 
   function select(sel, push = true) {
-    Tasks.close();
-    Todo.close();
+    closeViews();
     pick(sel, push);
   }
 
-  // pick puts sel on screen: select, minus closing the task queue and the
-  // to-do list.
+  // pick puts sel on screen: select, minus closing the full views.
   function pick(sel, push = true) {
     Reader.left(); // its file was the last session's
     DocCards.reset();
@@ -528,7 +556,7 @@
     drawAll();
   }
 
-  const onScreen = (sel) => !Tasks.isOpen() && !Todo.isOpen() && R.threadHref(sel) === R.threadHref(S.sel);
+  const onScreen = (sel) => !fullView() && R.threadHref(sel) === R.threadHref(S.sel);
 
   // placeOf is what an address of this page names, whatever else it carries
   // (the w= and t= of a tap). openedAt is the one this page was loaded at.
@@ -681,13 +709,18 @@
 
   function drawAll() {
     const ws = workspace();
-    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !Tasks.isOpen() && !Todo.isOpen();
+    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !fullView();
     $("page").classList.toggle("dash-mode", isDash);
     show("repo-dash", isDash);
     drawSide();
     drawHead();
     drawRepoTabs(ws);
     if (isDash) Dash.draw(ws); else Dash.leave();
+    $("page").classList.toggle("view-mode", Messages.isOpen() || Board.isOpen());
+    show("messages", Messages.isOpen());
+    show("board", Board.isOpen());
+    Messages.draw();
+    Board.draw();
     drawLoadout();
     drawBars();
     drawStream();
@@ -716,7 +749,7 @@
   }
 
   function drawRepoTabs(ws) {
-    const on = !!ws && !ws.agent && !Tasks.isOpen() && !Todo.isOpen();
+    const on = !!ws && !ws.agent && !fullView();
     show("repo-tabs", on);
     if (!on) return;
     const r = repoRowOf(ws);
@@ -778,15 +811,16 @@
 
   function drawTree(sess, ws) {
     View.sidebar($("tree"), Side.arrange(sideGroups()), {
-      isLead: (r) => !Tasks.isOpen() && !!ws && ws.id === r.id,
+      isLead: (r) => !fullView() && !!ws && ws.id === r.id,
       isSession: (s) => !!sess && s.id === sess.id,
-      inRepo: (r) => !Tasks.isOpen() && !!ws && ws.id === r.id,
+      inRepo: (r) => (!fullView() || Todo.isOpen()) && !!ws && ws.id === r.id,
       pickRepo,
       pickSession: (s) => select({ kind: "session", id: s.id }),
       openAgent,
       menu: (kind, item, e) => (kind === "agent" ? agentMenu(item, e) : Caps.menu(kind, item, e)),
       tasks: Tasks.sidebar,
       todos: Todo.sidebar,
+      board: Board.sidebar,
       side: { ...Side.side, note: () => [S.note, Side.side.note()].filter(Boolean).join(" "), doing: () => S.doing },
     });
   }
@@ -813,7 +847,7 @@
 
   function pickRepo(r, g) {
     const curWs = workspace();
-    const target = rowTarget(r, g, !Tasks.isOpen() && !Todo.isOpen() && !!curWs && curWs.id === r.id);
+    const target = rowTarget(r, g, !fullView() && !!curWs && curWs.id === r.id);
     if (!onScreen(target)) select(target);
   }
 
@@ -842,8 +876,7 @@
   }
 
   function headText(sess, ws) {
-    if (Tasks.isOpen()) return Tasks.title();
-    if (Todo.isOpen()) return Todo.title();
+    if (fullView()) return fullView().title();
     const repo = ws ? Model.repoName(ws) : "";
     const group = groupOf(ws);
     if (S.sel.kind === "dash" && ws) {
@@ -875,7 +908,7 @@
   function drawHead() {
     const sess = session();
     const ws = workspace();
-    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !Tasks.isOpen();
+    const isDash = S.sel.kind === "dash" && !!ws && !ws.agent && !fullView();
     const text = headText(sess, ws);
     $("title").textContent = text.title;
     $("meta").textContent = text.meta;
@@ -1081,7 +1114,7 @@
     const waiting = S.awaitBoot !== null || !$("model-bar").classList.contains("hidden");
     show("loadout-bar", !!sess && !!sess.loadoutStale && sess.state !== "done" && !waiting);
     const stale = ws && !ws.agent ? window.ccmuxThreadSandbox.staleSessions(S.sessions, ws.id) : [];
-    const showSb = stale.length > 0 && !waiting && !Tasks.isOpen() && !Todo.isOpen();
+    const showSb = stale.length > 0 && !waiting && !fullView();
     show("sandbox-bar", showSb);
     if (showSb) $("sandbox-bar-text").textContent = window.ccmuxThreadSandbox.staleBarText(stale.length);
   }
@@ -1096,7 +1129,7 @@
     drawMerge();
     show("past-bar", Past.on());
     $("past-text").textContent = Past.bar();
-    const error = S.error || S.stream.error || S.listError || KeyAsks.unread() || LoginAsks.unread();
+    const error = S.error || S.stream.error || S.listError || tasksUnread() || KeyAsks.unread() || LoginAsks.unread();
     show("error-bar", !!error);
     $("error-bar").textContent = error;
     // The goal line is only there when the session wrote one (a helper's
@@ -1128,8 +1161,8 @@
       isOpen: (id) => S.open.has(id),
       toggle: (id) => { if (!S.open.delete(id)) S.open.add(id); schedule(); },
       rel: (path) => Work.rel(path, repo),
-      diffFor: (req) => diffOfCall(req.tool && req.tool.callID),
-      answer: answerCard,
+      diffFor: (req) => diffOfCall(S.stream.turns, req.tool && req.tool.callID),
+      answer: answerCardOf(S.sel.id),
       retry: retryPending,
       drop: dropPending,
       edit: S.sel.kind === "session" && !Past.on() ? (b) => Edit.edit(S.sel.id, b, agent) : null,
@@ -1138,10 +1171,21 @@
     };
   };
 
+  // boardCtx is what a tile of the board draws its session's card and last
+  // words with: the conversation's own drawing, read only but for the card.
+  function boardCtx(sess, turns, info) {
+    const sv = Model.sdkView(sess, info || null, S.sdks), agent = sv.runningName || sv.wantedName;
+    const dirs = rootsOf(sess, turns);
+    return {
+      sessionId: sess.id, now: Date.now(), who: agent, agent, isOpen: () => false, toggle() {}, edit: null, openDoc: null, step: "",
+      rel: (path) => Work.rel(path, dirs), diffFor: (req) => diffOfCall(turns, req.tool && req.tool.callID),
+    };
+  }
+
   // diffOfCall is the change a pending tool call would make, for its card.
-  function diffOfCall(callID) {
+  function diffOfCall(turns, callID) {
     if (!callID) return null;
-    for (const t of S.stream.turns) for (const p of t.parts) if (p.callID === callID && p.state && p.state.diff) return p.state.diff;
+    for (const t of turns) for (const p of t.parts) if (p.callID === callID && p.state && p.state.diff) return p.state.diff;
     return null;
   }
 
@@ -1300,13 +1344,11 @@
     for (const c of cards) box.appendChild(View.card(c, ctx));
   }
 
-  async function answerCard(card, body) {
-    try {
-      await call("POST", `/v1/sessions/${S.sel.id}/cards/${encodeURIComponent(card.id)}`, body);
-      return "";
-    } catch (e) {
-      return e.message;
-    }
+  // answerCardOf answers a card of session id. It resolves to "" or to why
+  // the answer was not taken.
+  function answerCardOf(id) {
+    return (card, body) => call("POST", `/v1/sessions/${encodeURIComponent(id)}/cards/${encodeURIComponent(card.id)}`, body)
+      .then(() => "", (e) => e.message);
   }
 
   function drawDetail() {
@@ -1867,6 +1909,8 @@
     const sess = S.sessions.find((s) => s.paneId && s.paneId === e.pane);
     if (!sess) return false;
     sess.attention = e.state;
+    sess.attentionReason = e.reason || "";
+    Board.touched(sess.id);
     sess.attentionSince = e.since || 0;
     return true;
   }

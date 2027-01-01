@@ -24,6 +24,7 @@ a rule whose breaking does harm.
 | Start over, nightly restart, SDK updates (`runner`, `sdkupdate`) | `docs/sessions.md` |
 | Role agents (`api.onSession`, `manager/agentsessions.go`) | `docs/role-agents.md` |
 | Markdown files beside the chat, `threadmd.js` | `docs/document-reader.md` |
+| A group's messages, the "Waiting for you" board (`threadpeers.js`, `threadboard.js`) | `docs/threads-board.md` |
 | Nightly memory tidy-up (`memtidy`) | `docs/memory-tidy.md` |
 | Weekly worktree sweep, disk check (`wtsweep`, `diskcheck`) | `docs/worktree-sweep.md` |
 

@@ -121,6 +121,21 @@
     return session.title || "Thread";
   }
 
+  // placeOf is a session as the sidebar and its repo's tabs call it, in two
+  // parts: the repo's (or the role agent's) name, and its tab's.
+  function placeOf(session, ws) {
+    const repo = ws ? repoName(ws) : "";
+    if (session.kind === "agent") return { repo: titleOf(session, ws), session: "Role agent" };
+    return { repo: repo || titleOf(session, ws), session: tabLabel(session, ws) };
+  }
+
+  // placeName is the same in one: a repo's main session and a role agent are
+  // the name on their row, any other session says its tab too.
+  function placeName(session, ws) {
+    const p = placeOf(session, ws);
+    return session.kind === "agent" || session.kind === "lead" ? p.repo : `${p.repo} · ${p.session}`;
+  }
+
   const HARNESS_TAGS = { claude: "claude", antigravity: "agy", opencode: "opencode", codex: "codex" };
   const harnessTag = (sdk) => HARNESS_TAGS[normalizeSDK(sdk)] || "claude";
 
@@ -562,7 +577,7 @@
   }
 
   const api = {
-    SDKS, MODEL_FILTER_THRESHOLD, normalizeSDK, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, harnessTag,
+    SDKS, MODEL_FILTER_THRESHOLD, normalizeSDK, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, placeOf, placeName, harnessTag,
     repoAlert, rollupRepo, repoClickTarget, repoTabs, readLastTab, saveLastTab, TAB_KEY,
     tree, sdkView, defaultModelForSDK, modelView, filterModelGroups, ago,
     claudeAccounts, isCustomAccount, hasCustomAccounts, accountLabel, accountView, accountModelOptions,

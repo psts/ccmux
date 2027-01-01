@@ -16,7 +16,7 @@
     const st = { asks: [], cannot: "", origin: "", busy: new Set(), reads: 0, unread: "" };
     const failed = new Map(); // an ask's id -> {ask, why}: this person's answer that was not taken
     const everywhere = el("div", "key-asks-all"); // the Settings block: one element, filled anew
-    const drawn = new Map(); // box -> what it shows
+    const drawn = new WeakMap(); // box -> what it shows
 
     const mark = () => A.mark(d.sessions(), st.asks);
 
@@ -58,10 +58,16 @@
 
     // --- drawing ---
 
+    // all are the open asks; ids are what draw shows for one session: its
+    // open ones, and the ended ones it keeps until they are dismissed.
+    const all = () => st.asks;
+    const ofSession = (sessionId) => (sessionId ? shown().filter((a) => a.sessionId === sessionId) : []);
+    const ids = (sessionId) => ofSession(sessionId).map((a) => a.id);
+
     // draw puts the asks of one session in box ("" for none) and says how
     // many there are.
     function draw(box, sessionId) {
-      const list = sessionId ? shown().filter((a) => a.sessionId === sessionId) : [];
+      const list = ofSession(sessionId);
       fill(box, list, false);
       return list.length;
     }
@@ -116,7 +122,7 @@
       return b;
     }
 
-    return { load, mark, draw, unread: () => st.unread, block: () => everywhere };
+    return { load, mark, draw, all, ids, unread: () => st.unread, block: () => everywhere };
   }
 
   window.ccmuxThreadKeyAsksCtl = { create };

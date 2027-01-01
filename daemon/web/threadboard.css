@@ -1,0 +1,78 @@
+/* Two views that take the conversation's place on the thread page
+   (#page.view-mode): "Waiting for you" (threadboardctl.js, .wb) with its row
+   at the top of the sidebar (.side-wait), and a group's "Messages…"
+   (threadpeersctl.js, .pm). Colours come from threads.css's tokens only,
+   and never from the blue ones. */
+#page.view-mode #stream, #page.view-mode #goal, #page.view-mode #detail { display: none !important; }
+
+/* --- the sidebar row: a fill, and no mark on its side --- */
+.side-wait { display: flex; gap: 8px; align-items: center; width: 100%; text-align: left; padding: 7px 8px; margin-bottom: 8px; border: 0; border-radius: 8px; background: rgba(180, 83, 9, .10); }
+.side-wait:hover { background: rgba(180, 83, 9, .16); }
+.side-wait .st-name { color: var(--wait); font-weight: 600; }
+.side-wait.on { background: var(--sel); box-shadow: 0 1px 2px var(--lift); }
+.side-wait .st-alert { font-variant-numeric: tabular-nums; }
+.side-wait:focus-visible { outline: 2px solid var(--fg2); outline-offset: 1px; }
+@media (pointer: coarse) { .side-wait { min-height: 44px; } }
+
+/* --- the board ---
+   Every tile has one height and scrolls inside itself: what one tile reads
+   or loses never moves another under a hand about to press it. */
+.wb { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 32px; }
+.wb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 380px), 1fr)); grid-auto-rows: 480px; gap: 16px; }
+.wb-lines p { margin: 0 0 14px; font-size: 13.5px; }
+.wb-none { color: var(--muted); }
+.wb-unread { color: var(--red); overflow-wrap: anywhere; }
+.wb-tile { min-width: 0; display: flex; flex-direction: column; border: 1px solid var(--line2); border-radius: 12px; background: var(--card); overflow: hidden; }
+.wb-tile.gone { opacity: .6; }
+.wb-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 6px 14px 6px 6px; border-bottom: 1px solid var(--line); }
+.wb-open { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; text-align: left; }
+.wb-open:hover { background: var(--soft); }
+.wb-open:focus-visible { outline: 2px solid var(--fg2); outline-offset: -1px; }
+.wb-repo { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-session { flex: 0 1 auto; min-width: 0; font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wb-wait { flex: none; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wb-context { flex: 1 1 60px; min-height: 0; overflow-y: auto; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+.wb-context > * { flex: none; }
+.wb-context > :first-child { margin-top: auto; } /* few words sit just above the card */
+.wb-context .avatar { display: none; }
+.wb-context .md, .wb-context .bubble { font-size: 13px; }
+.wb-asks { flex: 0 1 auto; max-height: 72%; overflow-y: auto; }
+.wb-box { display: flex; flex-direction: column; gap: 10px; }
+.wb-box:not(:empty) { padding: 0 12px 12px; }
+.wb-box.over, .wb-box .over { opacity: .6; }
+.wb .ask { padding: 12px 14px; }
+.wb .ask .key { display: none; } /* the number keys answer the open conversation only */
+.wb .ask .ac-q-options { grid-template-columns: 1fr; }
+.wb .ask .ac-q-opt { padding-left: 12px; }
+.wb-say { flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px 12px; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.wb-say:empty { display: none; }
+.wb-say span { flex: 1; min-width: 0; }
+.wb-say .plain.small, .wb-acts .plain.small { margin-top: 0; }
+.wb-tasks { flex: 0 1 auto; max-height: 60%; overflow-y: auto; }
+.wb-task { padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; border-bottom: 1px solid var(--line); }
+.wb-task-title { font-size: 13.5px; font-weight: 600; overflow-wrap: anywhere; }
+.wb-task-state { font-size: 12px; font-weight: 600; color: var(--amber); }
+.wb-task-note { font-size: 13px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* --- a group's messages --- */
+.pm-view { flex: 1; min-height: 0; overflow: auto; padding: 20px 24px 32px; }
+.pm-list { max-width: 860px; margin: 0 auto; display: flex; flex-direction: column; }
+.pm { padding: 12px 0; border-bottom: 1px solid var(--line); min-width: 0; }
+.pm-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin-bottom: 4px; font-size: 13px; }
+.pm-from { font-weight: 600; }
+.pm-to { color: var(--muted); }
+.pm-time { margin-left: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pm .md { font-size: 13.5px; }
+.pm-line { max-width: 860px; margin: 12px auto; font-size: 13.5px; color: var(--muted); }
+.pm-gap { color: var(--amber); }
+
+@media (max-width: 900px) {
+  #page.view-mode #info { display: none; }
+  .wb { padding: 12px 12px calc(24px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+  .wb-grid { grid-template-columns: minmax(0, 1fr); grid-auto-rows: 520px; gap: 12px; }
+  .wb .ask .ac-perm-btn { min-height: 44px; }
+  .wb .ask .ac-q-custom { height: 44px; font-size: 16px; } /* 16px: iOS zooms into a smaller one */
+  .wb-open { min-height: 44px; align-items: center; }
+  .wb-say .plain.small, .wb-acts .plain.small { height: 36px; }
+  .pm-view { padding: 8px 16px calc(24px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+}

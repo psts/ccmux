@@ -55,7 +55,7 @@
       allHref: alone ? d.threadsPath : "",
       canDrag: (g) => !!g.id && !alone && st.order.length > 1 && fine(), ...drag.handlers,
     };
-    return { load, arrange, side, menuItems, keepAlone, dragging: drag.on };
+    return { load, arrange, side, menuItems, keepAlone, alone, dragging: drag.on };
   }
 
   // daemon reads and writes the person's choices. ?user= is the name the

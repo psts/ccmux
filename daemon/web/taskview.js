@@ -28,7 +28,7 @@
   function create(host) {
     // win is the window whose queue the view shows ("" while it is closed);
     // counts are keyed by window id.
-    const q = { tasks: [], counts: {}, win: "", winName: "", repo: "", expanded: new Set(), reports: new Set(), drafts: new Map(), pending: false };
+    const q = { tasks: [], counts: {}, win: "", winName: "", repo: "", expanded: new Set(), reports: new Set(), drafts: new Map(), pending: false, unread: "" };
     const shown = () => q.tasks.filter((t) => t.windowId === q.win);
     const url = (p) => `/v1/tasks${p || ""}?user=${encodeURIComponent(host.user())}`;
     const box = () => host.box();
@@ -44,9 +44,11 @@
         body = await r.json();
       } catch (e) {
         console.warn("tasks: list unreadable:", e);
+        q.unread = e.message;
         if (q.win) status("Couldn't read the task list: " + e.message, true);
         return;
       }
+      q.unread = "";
       q.tasks = body.tasks || [];
       q.counts = body.counts || {};
       host.changed();
@@ -401,6 +403,7 @@
       refresh, open, close,
       isOpen: () => !!q.win, openWindow: () => q.win, openRepo: () => (q.win ? q.repo : ""),
       counts: (winId) => q.counts[winId] || {}, tasks: () => q.tasks,
+      unread: () => q.unread, // why the last read of the list failed, "" when it worked
     };
   }
 

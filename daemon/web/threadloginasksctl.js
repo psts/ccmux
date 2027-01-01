@@ -16,7 +16,7 @@
   function create(d) {
     const st = { asks: [], cannot: "", origin: "", busy: new Set(), reads: 0, unread: "" };
     const said = new Map(); // a card's id -> {ask, text, bad}: what the daemon answered this person
-    const drawn = new Map(); // box -> what it shows
+    const drawn = new WeakMap(); // box -> what it shows
 
     const mark = () => A.mark(d.sessions(), st.asks);
 
@@ -51,11 +51,17 @@
       load(); // somebody else may have been first
     }
 
+    // all are the open cards; ids are what draw shows for one session: its
+    // open ones, and the ended ones it keeps until they are dismissed.
+    const all = () => st.asks;
+    const ofSession = (sessionId) => (sessionId ? shown().filter((a) => a.sessionId === sessionId) : []);
+    const ids = (sessionId) => ofSession(sessionId).map((a) => a.id);
+
     // draw puts the cards of one session in box ("" for none) and says how
     // many there are. It rebuilds the box only when what it shows changed,
     // so a press is not lost to a word streaming in above it.
     function draw(box, sessionId) {
-      const list = sessionId ? shown().filter((a) => a.sessionId === sessionId) : [];
+      const list = ofSession(sessionId);
       const sig = JSON.stringify([list, list.map((a) => [st.busy.has(a.id), isOpen(a), said.get(a.id)]), st.cannot, st.origin]);
       if (drawn.get(box) !== sig) {
         drawn.set(box, sig);
@@ -100,7 +106,7 @@
       return btn;
     }
 
-    return { load, mark, draw, unread: () => st.unread };
+    return { load, mark, draw, all, ids, unread: () => st.unread };
   }
 
   window.ccmuxThreadLoginAsksCtl = { create };

@@ -17,6 +17,7 @@
   <link rel="stylesheet" href="/tasks.css">
   <link rel="stylesheet" href="/threadtodo.css">
   <link rel="stylesheet" href="/threaddash.css">
+  <link rel="stylesheet" href="/threadboard.css">
 </head>
 <body>
   <!-- The thread page: runner sessions (Claude on the Agent SDK) worked with
@@ -160,6 +161,12 @@
            conversation while it is open: what its sessions noticed and
            left. Not a session's own steps, which are the Steps tab. -->
       <div id="repo-todo" class="rt hidden"></div>
+
+      <!-- What a group's sessions say to each other (threadpeersctl.js), and
+           everything that waits for the person (threadboardctl.js): each in
+           place of the conversation while it is open. -->
+      <div id="messages" class="pm-view hidden"></div>
+      <div id="board" class="wb hidden"></div>
 
       <form id="composer" class="composer ac-compose hidden">
         <!-- The session's background tasks (threadlive.js), each with Stop:
@@ -374,6 +381,10 @@
   <script src="/threadloginsform.js"></script>
   <script src="/threadloginsctl.js"></script>
   <script src="/threadkeysctl.js"></script>
+  <script src="/threadpeers.js"></script>
+  <script src="/threadpeersctl.js"></script>
+  <script src="/threadboard.js"></script>
+  <script src="/threadboardctl.js"></script>
   <script src="/notes.js"></script>
   <script src="/threadnotesctl.js"></script>
   <script src="/threaddash.js"></script>

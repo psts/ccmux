@@ -558,8 +558,21 @@
     return add(el("div", "repo"), add(row, el("span", "dot " + a.state), add(el("span", "row-body"), top)), withMenu(row, "agent", { ...a, group: g }, ctx));
   }
 
+  // waitRow opens the board of everything that waits for the person
+  // (ctx.board, threadboardctl.js). It is there only while something does.
+  function waitRow(W) {
+    const n = W.count();
+    if (!n) return null;
+    const row = el("button", "side-wait" + (W.on() ? " on" : ""));
+    row.type = "button";
+    row.onclick = () => W.open();
+    row.setAttribute("aria-label", `Waiting for you: ${n}`);
+    return add(row, el("span", "st-name", "Waiting for you"), el("span", "st-alert", String(n)));
+  }
+
   function sidebar(tree, groups, ctx) {
     tree.textContent = "";
+    add(tree, ctx.board ? waitRow(ctx.board) : null);
     const note = ctx.side ? ctx.side.note() : "";
     if (note) add(tree, el("div", "side-note", note));
     const doing = ctx.side && ctx.side.doing ? ctx.side.doing() : "";

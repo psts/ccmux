@@ -1794,7 +1794,7 @@ function runPeers() {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
-  for (const f of ["retry.js", "peers.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
+  for (const f of ["retry.js", "threadpeers.js", "peers.js"]) vm.runInContext(fs.readFileSync(path.join(__dirname, f), "utf8"), ctx, { filename: f });
   const sock = () => sockets[sockets.length - 1];
   return {
     replies, timers, delays,
