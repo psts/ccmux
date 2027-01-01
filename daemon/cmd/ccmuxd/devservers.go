@@ -159,6 +159,13 @@ func (h *devHost) Changed(id string, st *devserver.Status) {
 		raw, _ = json.Marshal(st)
 		live = st.Walls != "" && (st.State == devserver.Running || st.State == devserver.Starting)
 	}
+	if st != nil && st.State == devserver.Unknown {
+		// systemd did not answer. Whether the server runs, and behind what,
+		// is not known: the dot says so, and the relay and the routes stay
+		// as they are. "Could not ask" is not "runs open".
+		h.mgr.SetDevServer(id, raw)
+		return
+	}
 	h.mu.Lock()
 	was := h.walled[id]
 	if live {

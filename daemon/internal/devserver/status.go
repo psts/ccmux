@@ -71,7 +71,14 @@ func (s *Service) status(repo Repo, held bool) (st Status) {
 
 // liveStatus fills in a unit that runs, or is on its way up or down.
 func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
-	spec, _ := s.readSpec(repo.ID)
+	spec, ok := s.readSpec(repo.ID)
+	if !ok {
+		// A unit that runs has a spec. One that cannot be read (garbled, or
+		// of another format) leaves it unknown whether the server runs
+		// behind walls, which is never "open": the lists keep what they
+		// have, and with it the server's routes.
+		st.unread, st.Why = true, "Its spec could not be read, so whether it runs behind walls is not known."
+	}
 	st.Walls = spec.Walls
 	if !unit.Since.IsZero() {
 		st.Since = unit.Since.UnixMilli()

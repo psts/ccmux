@@ -502,3 +502,33 @@ func freePort(t *testing.T) int {
 	defer ln.Close()
 	return ln.Addr().(*net.TCPAddr).Port
 }
+
+// A state nobody could read (systemd did not answer) does not take a
+// walled server's relay and routes away: "could not ask" is not "runs
+// open". A server that is known to be off loses them.
+func TestAnUnknownStateKeepsAWalledServersRoutes(t *testing.T) {
+	r := newDevRig(t)
+	h := r.host(t)
+	h.relay = devhost.NewRelay()
+	t.Cleanup(func() { _ = h.relay.Close() })
+	port := freePort(t)
+	if _, err := r.mgr.SetHostnames("ws-app", []model.Hostname{{Name: "app", Port: port}}); err != nil {
+		t.Fatal(err)
+	}
+	fakeDevMux(t, h.devMuxOf("ws-app"), port)
+	h.Changed("ws-app", &devserver.Status{State: devserver.Running, Walls: "standard", Ports: []int{port}})
+	if got := h.relayOwner(port); got != "ws-app" || len(h.devMuxSockets("ws-app")) != 1 {
+		t.Fatalf("a walled running server: owner %q, sockets %v", got, h.devMuxSockets("ws-app"))
+	}
+	h.Changed("ws-app", &devserver.Status{State: devserver.Unknown, Why: "systemd did not say"})
+	if got := h.relayOwner(port); got != "ws-app" || len(h.devMuxSockets("ws-app")) != 1 {
+		t.Errorf("after an unknown state: owner %q, sockets %v", got, h.devMuxSockets("ws-app"))
+	}
+	if stamp := string(r.mgr.Workspace("ws-app").DevServer); !strings.Contains(stamp, `"unknown"`) {
+		t.Errorf("the lists were not told the state is unknown: %s", stamp)
+	}
+	h.Changed("ws-app", &devserver.Status{State: devserver.Failed, Walls: "standard", ExitCode: 1})
+	if got := h.relayOwner(port); got != "" || len(h.devMuxSockets("ws-app")) != 0 {
+		t.Errorf("a server that is off keeps its routes: owner %q, sockets %v", got, h.devMuxSockets("ws-app"))
+	}
+}

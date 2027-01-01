@@ -130,6 +130,10 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
   A session that still runs walled in a repo a person has since switched to
   Off starts the server open. That is the person's switch taking effect; the
   session's own next start is open too.
+- **"Could not tell" never reads as "runs open".** A state systemd did not
+  answer for leaves the relay and the routes as they are (`devHost.Changed`),
+  and a running unit whose spec cannot be read (garbled, or of another
+  format) keeps the state the lists have and says what is not known.
 - **The walls are a state, not a check at the start.** The boot's restore and
   a restart go through the same gate. A server that runs open in a repo whose
   sandbox is then switched on is stopped by the watch (walls that cannot be
@@ -190,7 +194,8 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
 ## Removing a repo
 
 `DELETE /v1/workspaces/{id}` stops the unit first and a server that will not
-stop keeps its repo. Then its spec, log, record and sandbox files go
+stop keeps its repo, and its files: a unit that may still run can then still
+be read and stopped. Then its spec, log, record and sandbox files go
 (`devserver.Forget`). Archiving a workspace's tmux session does the same.
 
 ## A scratch daemon

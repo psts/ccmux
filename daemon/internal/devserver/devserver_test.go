@@ -25,9 +25,10 @@ type fakeUnits struct {
 	// killedOnStop makes a stop end as systemd ends one that ran into the
 	// unit's stop timeout: the unit reads failed, and the stop succeeded.
 	killedOnStop bool
-	// startErr and reloadErrs fail a start, and the next reloads.
-	startErr   error
-	reloadErrs int
+	// startErr, stopErr and reloadErrs fail a start, a stop, and the next
+	// reloads.
+	startErr, stopErr error
+	reloadErrs        int
 }
 
 func newFakeUnits() *fakeUnits {
@@ -51,6 +52,9 @@ func (f *fakeUnits) Start(unit string) error {
 func (f *fakeUnits) Stop(unit string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stopErr != nil {
+		return f.stopErr
+	}
 	f.stops[unit]++
 	f.state[unit] = UnitState{Active: "inactive", Result: "success"}
 	if f.killedOnStop {
@@ -124,6 +128,7 @@ type fakeHost struct {
 	wallsErr            error
 	changed             map[string][]*Status
 	told                []string
+	gone                []string
 }
 
 func (h *fakeHost) Repo(id string) (Repo, bool) { r, ok := h.repos[id]; return r, ok }
@@ -171,7 +176,7 @@ func (h *fakeHost) Changed(id string, st *Status) {
 	h.changed[id] = append(h.changed[id], st)
 	h.mu.Unlock()
 }
-func (h *fakeHost) Gone(string)         {}
+func (h *fakeHost) Gone(id string)      { h.mu.Lock(); h.gone = append(h.gone, id); h.mu.Unlock() }
 func (h *fakeHost) Tell(_, text string) { h.mu.Lock(); h.told = append(h.told, text); h.mu.Unlock() }
 
 // memStore keeps the records in memory.
@@ -865,5 +870,60 @@ func TestHoldersThatCannotBeReadAreNotNobody(t *testing.T) {
 	}
 	if r.store.rows[repoA].Wanted {
 		t.Error("the stop that could tell did not record it")
+	}
+}
+
+// A walled server whose spec cannot be read (garbled, or written by a
+// daemon with another format) is not taken for an open one: the lists keep
+// the state they have, walls and all, and the state says what is not known.
+func TestARunningServerWithNoReadableSpecIsNotTakenForOpen(t *testing.T) {
+	r := newRig(t)
+	r.host.mode, r.host.sig = "standard", "sig-1"
+	r.do(t, "start", pat)
+	r.host.ports = fakePorts{Own: []int{3000}}
+	r.svc.pass(false)
+	last := func() *Status { got := r.host.changed[repoA]; return got[len(got)-1] }
+	if last() == nil || last().State != Running || last().Walls != "standard" {
+		t.Fatalf("the lists have %+v", last())
+	}
+	told := len(r.host.changed[repoA])
+	if err := os.WriteFile(r.svc.paths.Spec(repoA), []byte(`{"version":99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.svc.pass(false)
+	r.svc.pass(true)
+	if len(r.host.changed[repoA]) != told {
+		t.Errorf("a state read without its spec reached the lists: %+v", last())
+	}
+	st, _ := r.svc.Status(repoA)
+	if !strings.Contains(st.Why, "spec could not be read") {
+		t.Errorf("status = %+v", st)
+	}
+	if n := r.units.count(r.units.stops, r.unit); n != 0 {
+		t.Errorf("a server whose spec could not be read was stopped %d times", n)
+	}
+}
+
+// A repo whose server will not stop keeps its files: a unit that may still
+// run can then still be read and stopped. One that stopped loses them.
+func TestForgetKeepsTheFilesOfAUnitThatWouldNotStop(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.units.stopErr = errors.New("systemctl stop: timed out")
+	if err := r.svc.Forget(repoA); err == nil || !strings.Contains(err.Error(), "files are kept") {
+		t.Fatalf("forget = %v", err)
+	}
+	if _, ok := r.svc.readSpec(repoA); !ok {
+		t.Error("the spec of a unit that still runs was deleted")
+	}
+	if !r.store.rows[repoA].Wanted || len(r.host.gone) != 0 {
+		t.Errorf("record %+v, walls' files gone for %v", r.store.rows[repoA], r.host.gone)
+	}
+	r.units.stopErr = nil
+	if err := r.svc.Forget(repoA); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := r.svc.readSpec(repoA); ok || len(r.host.gone) != 1 {
+		t.Errorf("after a stop that worked: spec still there, or walls' files kept (%v)", r.host.gone)
 	}
 }

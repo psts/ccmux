@@ -2,6 +2,7 @@ package devserver
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"time"
@@ -160,19 +161,23 @@ func (s *Service) Forget(id string) error {
 	l := s.lock(id)
 	l.Lock()
 	defer l.Unlock()
-	var stopErr error
 	if s.units != nil {
 		unit := s.paths.Unit(id)
 		if st, err := s.units.State(unit); err != nil || !st.Dead() {
-			stopErr = s.units.Stop(unit)
+			if err := s.units.Stop(unit); err != nil {
+				// It may still run: its spec and its walls' files stay, so
+				// what runs can still be read, reached and stopped.
+				return fmt.Errorf("it did not stop, and its files are kept: %w", err)
+			}
 		}
 		_ = s.units.ResetFailed(unit)
 	}
-	if err := os.RemoveAll(s.paths.Dir(id)); err != nil && stopErr == nil {
-		stopErr = err
+	var left error
+	if err := os.RemoveAll(s.paths.Dir(id)); err != nil {
+		left = err
 	}
-	if err := s.store.Delete(id); err != nil && stopErr == nil {
-		stopErr = err
+	if err := s.store.Delete(id); err != nil && left == nil {
+		left = err
 	}
 	s.mu.Lock()
 	delete(s.seen, id)
@@ -180,5 +185,5 @@ func (s *Service) Forget(id string) error {
 	s.mu.Unlock()
 	s.host.Changed(id, nil)
 	s.host.Gone(id)
-	return stopErr
+	return left
 }
