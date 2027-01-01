@@ -134,7 +134,8 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
   answer for leaves the relay and the routes as they are (`devHost.Changed`),
   and a running unit whose spec cannot be read (garbled, or of another
   format after a deploy) is listed as it runs with its walls marked
-  `unknown`: its routes are still tried through its sandbox first, the page
+  `unknown`: its ports are looked for both ways, its routes are still tried
+  through its sandbox first, the page
   says "sandbox unknown", and the daemon's log says why once.
 - **The walls are a state, not a check at the start.** The boot's restore and
   a restart go through the same gate. A server that runs open in a repo whose

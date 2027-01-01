@@ -86,11 +86,25 @@ func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
 	if !unit.Since.IsZero() {
 		st.Since = unit.Since.UnixMilli()
 	}
-	st.Ports = s.host.Own(repo.ID, st.Walls != "")
+	st.Ports = s.ownPorts(repo.ID, st.Walls)
 	st.State = stateOf(unit, st.Ports, s.now())
 	if _, sig, modeErr := s.host.Mode(repo); err == nil && modeErr == nil && sig != spec.WallsSig {
 		st.Stale = true
 	}
+}
+
+// ownPorts is the ports a running unit holds, seen the way its walls call
+// for. With its walls unknown it is asked both ways: an open server's ports
+// are in the listener scan and a walled one's behind its sandbox, and which
+// of the two it is could not be read.
+func (s *Service) ownPorts(id, walls string) []int {
+	if walls != WallsUnknown {
+		return s.host.Own(id, walls != "")
+	}
+	if ports := s.host.Own(id, true); len(ports) > 0 {
+		return ports
+	}
+	return s.host.Own(id, false)
 }
 
 // deadStatus fills in a unit that does not run: how it ended, who holds

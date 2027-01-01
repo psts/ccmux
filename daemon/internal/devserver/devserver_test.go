@@ -112,6 +112,9 @@ func (f *fakeUnits) count(m map[string]int, unit string) int {
 type fakePorts struct {
 	Own  []int
 	Held *Holder
+	// OnlyOpen says Own is what the listener scan sees: asked as a walled
+	// unit's, there is none.
+	OnlyOpen bool
 }
 
 // fakeHost is the daemon around the service.
@@ -142,10 +145,13 @@ func (h *fakeHost) Repos() []Repo {
 func (h *fakeHost) Command(string) (string, string, error) {
 	return h.command, "package.json", nil
 }
-func (h *fakeHost) Own(string, bool) []int {
+func (h *fakeHost) Own(_ string, walled bool) []int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.ownAsked++
+	if h.ports.OnlyOpen && walled {
+		return nil // an open server: nothing answers behind a sandbox
+	}
 	return h.ports.Own
 }
 func (h *fakeHost) Held(string) (*Holder, error) {
@@ -939,5 +945,29 @@ func TestForgetKeepsTheFilesOfAUnitThatWouldNotStop(t *testing.T) {
 	}
 	if _, ok := r.svc.readSpec(repoA); ok || len(r.host.gone) != 1 {
 		t.Errorf("after a stop that worked: spec still there, or walls' files kept (%v)", r.host.gone)
+	}
+}
+
+// An open server whose spec cannot be read still shows its port: with its
+// walls unknown the unit is asked both ways. A server whose spec reads is
+// asked one way only, the way its walls call for.
+func TestAnOpenServerWithNoReadableSpecKeepsItsPort(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.host.ports = fakePorts{Own: []int{3000}, OnlyOpen: true}
+	if st, _ := r.svc.Status(repoA); st.State != Running || len(st.Ports) != 1 || st.Walls != "" {
+		t.Fatalf("an open server with a good spec = %+v", st)
+	}
+	r.host.ownAsked = 0
+	r.svc.Status(repoA)
+	if r.host.ownAsked != 1 {
+		t.Errorf("a server whose walls are known was asked for its ports %d ways", r.host.ownAsked)
+	}
+	if err := os.WriteFile(r.svc.paths.Spec(repoA), []byte(`{"version":99}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := r.svc.Status(repoA)
+	if st.State != Running || len(st.Ports) != 1 || st.Ports[0] != 3000 || st.Walls != WallsUnknown {
+		t.Errorf("with its spec unreadable = %+v", st)
 	}
 }
