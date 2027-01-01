@@ -2871,7 +2871,7 @@ test("public links that cannot be read are never shown as not public", async () 
   const again = async () => { p.book.timers.filter((t) => t.ms === 2000).pop().fn(); await p.settle(); };
   assert.deepEqual(links(), [], "no offer on a guess");
   assert.equal(sheet.querySelector(".hn-pub-bad").textContent, "Could not read the public links: disk");
-  answer = { shares: [share], origin: "" };
+  answer = { shares: [share], origins: [] };
   await again();
   assert.deepEqual(links(), ["Copy link", "Stop"]);
   assert.equal(sheet.querySelector(".hn-pub-bad"), null, "a read that works takes the complaint down");
@@ -2879,14 +2879,14 @@ test("public links that cannot be read are never shown as not public", async () 
   await again();
   assert.deepEqual(links(), ["Copy link", "Stop"], "a later failure keeps what was read");
   assert.match(sheet.querySelector(".hn-pub-bad").textContent, /disk/);
-  answer = { shares: [], origin: "" };
+  answer = { shares: [], origins: [] };
   await again();
   assert.deepEqual(links(), ["Make public"], "an empty list that was read is an offer");
 });
 
 test("Make public leads to the main address from any other", async () => {
   const ws = { ...repo, hostnames: [{ name: "app", port: 3000 }] };
-  const p = await boot({ workspaces: [ws], routes: [[/^GET \/v1\/public-shares$/, () => ({ shares: [], origin: "https://main.example.invalid" })]] });
+  const p = await boot({ workspaces: [ws], routes: [[/^GET \/v1\/public-shares$/, () => ({ shares: [], origins: ["https://main.example.invalid"] })]] });
   itemNamed(menuOf(p, "app"), "Hostnames…").click();
   await p.settle();
   const a = p.$("hosts-sheet").querySelector(".hn-share .hn-link");

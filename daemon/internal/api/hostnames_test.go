@@ -46,7 +46,8 @@ func TestHostnames_Validation(t *testing.T) {
 }
 
 func TestSettings_DevKeys(t *testing.T) {
-	s := settingsServer(t)
+	s := newKeysRig(t)
+	person := s.browser("pat@example.com") // only a person away sets the domain
 
 	type settingsResp struct {
 		DevDomain           string `json:"devDomain"`
@@ -55,8 +56,7 @@ func TestSettings_DevKeys(t *testing.T) {
 		DevCertStatus       string `json:"devCertStatus"`
 	}
 	put := func(body string) (int, settingsResp, string) {
-		rec := httptest.NewRecorder()
-		s.putSettings(rec, httptest.NewRequest("PUT", "/v1/settings", strings.NewReader(body)))
+		rec := person.send("PUT", "/v1/settings", body)
 		var got settingsResp
 		_ = json.Unmarshal(rec.Body.Bytes(), &got)
 		return rec.Code, got, rec.Body.String()

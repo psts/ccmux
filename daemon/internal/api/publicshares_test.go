@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -43,9 +44,84 @@ func newShareRig(t *testing.T) *keysRig {
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	desk := publicshare.New(ctx, k.st, shareTestHost{k.mgr}, noNodes{})
+	if err := errors.Join(k.mgr.SetDevDomain("dev.example.com"), k.mgr.SetCloudflareToken("cf-MARKER"), k.mgr.SetLensHostname("ccmux")); err != nil {
+		t.Fatal(err)
+	}
 	k.SetPublicShares(desk)
 	t.Cleanup(func() { stop(); desk.Wait() })
 	return k
+}
+
+// at is a person away whose page is at a dev name.
+func (k *keysRig) at(host string) *browser {
+	b := k.browser("pat@example.com")
+	b.host, b.origin = host, "https://"+host
+	return b
+}
+
+func TestPublicShares_TheLensUnderItsDevNameMayToo(t *testing.T) {
+	k := newShareRig(t)
+	lens := k.at("ccmux.dev.example.com")
+	got(t, lens.send("POST", makePublic, ""))
+	lens.origin = "" // a browser names none on a read
+	if link := got(t, lens.send("GET", "/v1/public-shares/1/link", ""))["link"].(string); !strings.Contains(link, "ccmux_key=") {
+		t.Fatal(link)
+	}
+	here := k.at("ccmux.dev.example.com")
+	here.from, here.token = "127.0.0.1:5000", gateToken
+	if rec := here.send("POST", makePublic, ""); refusal(rec) != "403 this-machine" {
+		t.Fatal(rec.Code, rec.Body)
+	}
+}
+
+func TestPublicShares_AnAppsOwnPageReadsNoLink(t *testing.T) {
+	k := newShareRig(t)
+	got(t, k.browser("pat@example.com").send("POST", makePublic, ""))
+	page := k.at("app.dev.example.com")
+	page.origin = ""
+	if rec := page.send("GET", "/v1/public-shares/1/link", ""); refusal(rec) != "403 wrong-address" {
+		t.Error("it read a link:", rec.Code)
+	}
+}
+
+// The lens's address is trusted, so a session that could move it could put
+// its own app's page there.
+func TestSettings_OnlyAPersonAwayMovesTheLens(t *testing.T) {
+	k := newShareRig(t)
+	session := k.browser("pat@example.com")
+	session.from, session.token = "127.0.0.1:5000", gateToken
+	moves := []string{`{"lensHostname":"other"}`, `{"lensHostname":""}`, `{"devDomain":"dev.example.org"}`, `{"devDomain":""}`, `{"owner":"eve","lensHostname":"other"}`}
+	for _, body := range moves {
+		if rec := session.send("PUT", "/v1/settings", body); refusal(rec) != "403 this-machine" {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if name, domain, err := k.mgr.LensAddress(); name != "ccmux" || domain != "dev.example.com" || err != nil || k.mgr.Owner() != "" {
+		t.Fatal("a refused save changed something:", name, domain, err, k.mgr.Owner())
+	}
+	// What leaves the address as it is stays open to a session.
+	for _, body := range []string{`{"owner":"pat@example.com"}`, `{"lensHostname":" CCMUX ","devDomain":"Dev.Example.com"}`, `{"cloudflareToken":"cf-2"}`} {
+		if rec := session.send("PUT", "/v1/settings", body); rec.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	if rec := k.browser("pat@example.com").send("PUT", "/v1/settings", `{"lensHostname":"lens"}`); rec.Code != http.StatusOK {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	got(t, k.at("lens.dev.example.com").send("POST", makePublic, ""))
+}
+
+func TestPublicShares_ALensAddressThatCannotBeReadIsNoGuess(t *testing.T) {
+	k := newShareRig(t)
+	k.st.Close()
+	for _, c := range [][2]string{{"GET", "/v1/public-shares/1/link"}, {"POST", makePublic}} {
+		if rec := k.at("ccmux.dev.example.com").send(c[0], c[1], ""); rec.Code != http.StatusInternalServerError {
+			t.Errorf("%v: %d %s", c, rec.Code, rec.Body)
+		}
+	}
+	if rec := k.browser("pat@example.com").send("PUT", "/v1/settings", `{"lensHostname":"ccmux"}`); rec.Code != http.StatusServiceUnavailable {
+		t.Error(rec.Code, rec.Body)
+	}
 }
 
 const makePublic = "/v1/workspaces/ws-app/hostnames/app/public"
@@ -97,7 +173,7 @@ func TestPublicShares_TheListAndStopWantTheAPIToken(t *testing.T) {
 		}
 	}
 	list := got(t, k.call("GET", "/v1/public-shares", here, gateToken, ""))
-	if len(list["shares"].([]any)) != 1 || list["origin"] != passkeyOrigin {
+	if len(list["shares"].([]any)) != 1 || !reflect.DeepEqual(list["origins"], []any{"https://ccmux.dev.example.com", passkeyOrigin}) {
 		t.Fatal(list)
 	}
 	got(t, k.call("DELETE", "/v1/public-shares/1", here, gateToken, ""))
@@ -157,7 +233,7 @@ func TestPublicShares_TheSecretsAreInNoAnswerOrLog(t *testing.T) {
 	var after map[string]any
 	_ = json.Unmarshal(pat.send("PUT", "/v1/settings", `{"publicShareClientSecret":""}`).Body.Bytes(), &after)
 	if after["publicShareClientSecretSet"] != false {
-		t.Fatal(after["publicShareClientSecretSet"])
+		t.Fatal(after)
 	}
 	if rec := pat.send("POST", makePublic, ""); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "not set up") {
 		t.Fatal(rec.Code, rec.Body)

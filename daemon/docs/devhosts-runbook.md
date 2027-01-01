@@ -76,7 +76,8 @@ node with an automatic ts.net cert.
 
 ## Switching modes
 
-Just set or clear the domain in Settings. Routing flips atomically; fallback
+Just set or clear the domain in Settings, from another device on the tailnet:
+the daemon's own machine is refused (`docs/public-shares.md`). Routing flips atomically; fallback
 node identities are kept on disk when entering domain mode, so flipping back
 re-adopts them without re-registration.
 

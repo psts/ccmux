@@ -49,6 +49,14 @@ func (m *Manager) SetDevDomain(v string) error {
 // already at the daemon node's own name.
 func (m *Manager) LensHostname() string { return m.getSetting(settingLensHostname) }
 
+// LensAddress is the lens's label and the dev domain it is under, either ""
+// when not set. A failed read is an error, never "not set".
+func (m *Manager) LensAddress() (name, domain string, err error) {
+	name, nameErr := m.store.GetSetting(settingLensHostname)
+	domain, domainErr := m.store.GetSetting(settingDevDomain)
+	return name, domain, errors.Join(nameErr, domainErr)
+}
+
 // ValidateLensHostname reports why v can't be the lens label ("" = it can).
 // Split from the setter so the API can answer 400, not 500, on a bad value.
 func (m *Manager) ValidateLensHostname(v string) string {
@@ -178,12 +186,16 @@ func (m *Manager) SetHostnames(wsID string, hs []model.Hostname) (*model.Workspa
 // names, port range, the reserved lens label, in-request dups. Runtime fields
 // a client echoed back are cleared — the daemon stamps them.
 func (m *Manager) validateHostnames(hs []model.Hostname) error {
+	lens, _, err := m.LensAddress()
+	if err != nil {
+		return err
+	}
 	for i := range hs {
 		hs[i] = model.Hostname{Name: strings.ToLower(strings.TrimSpace(hs[i].Name)), Port: hs[i].Port}
 		if !hostnameLabel.MatchString(hs[i].Name) {
 			return fmt.Errorf("invalid hostname %q: must be a DNS label (a-z, 0-9, inner hyphens)", hs[i].Name)
 		}
-		if lens := m.LensHostname(); lens != "" && hs[i].Name == lens {
+		if lens != "" && hs[i].Name == lens {
 			return fmt.Errorf("hostname %q is reserved for the ccmux web lens", lens)
 		}
 		if hs[i].Port < 1 || hs[i].Port > 65535 {

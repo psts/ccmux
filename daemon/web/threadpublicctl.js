@@ -20,7 +20,7 @@
   // create wires it: d.call is the page's fetch, d.changed() draws what
   // shows shares again, d.here is this page's origin, d.now() the clock.
   function create(d) {
-    const st = { shares: null, unread: "", origin: "", asking: "", note: null, busy: false }; // shares is null until a read worked
+    const st = { shares: null, unread: "", origins: [], asking: "", note: null, busy: false }; // shares is null until a read worked
     const key = (wsId, name) => `${wsId}/${name}`;
 
     // load reads the open shares. A list that cannot be read keeps its last
@@ -29,7 +29,7 @@
       try {
         const got = await d.call("GET", "/v1/public-shares");
         if (!Array.isArray(got.shares)) throw new Error("the daemon sent no list");
-        Object.assign(st, { shares: got.shares, origin: got.origin || "", unread: "" });
+        Object.assign(st, { shares: got.shares, origins: got.origins || [], unread: "" });
       } catch (e) { st.unread = `Could not read the public links: ${e.message}`; }
       d.changed();
     }
@@ -66,7 +66,7 @@
     }
 
     function elsewhere() {
-      const to = P.elsewhere(st.origin, d.here);
+      const to = P.elsewhere(st.origins, d.here);
       if (!to) return null;
       const a = el("a", "hn-link", "Public links are made and copied at the main address");
       a.href = to;

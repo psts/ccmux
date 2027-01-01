@@ -30,9 +30,10 @@ test("only a row that is saved as it stands can be made public", () => {
 });
 
 test("on another address the button leads to the one where it works", () => {
-  assert.equal(P.elsewhere("https://ccmux.t.ts.net", "https://ccmux.dev.example.com"), "https://ccmux.t.ts.net/threads.html");
-  assert.equal(P.elsewhere("https://a", "https://a"), "");
-  assert.equal(P.elsewhere("", "https://a"), "");
+  const both = ["https://ccmux.dev.example.com", "https://ccmux.t.ts.net"];
+  assert.equal(P.elsewhere(both, "http://127.0.0.1:7900"), "https://ccmux.dev.example.com/threads.html");
+  for (const here of both) assert.equal(P.elsewhere(both, here), "");
+  assert.equal(P.elsewhere([], "https://a"), "");
   assert.match(P.failed({ code: "this-machine", message: "x" }), /another device/);
   assert.equal(P.failed({ message: "not set up" }), "not set up");
 });

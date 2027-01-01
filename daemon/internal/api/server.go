@@ -915,6 +915,9 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if !s.mayMoveLens(w, r, req) {
+		return
+	}
 	if msg, ok := s.rejectSettings(req); !ok {
 		writeError(w, http.StatusBadRequest, msg)
 		return

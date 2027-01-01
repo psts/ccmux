@@ -36,9 +36,15 @@ once. Rules: `internal/publicshare`; rows: `store/publicshares.go`; routes:
   `X-Forwarded-Host`, and neither the share's cookie nor any `Tailscale-*`
   header.
 - **Who may:** starting a share and reading its link need a person on another
-  device at the daemon's own ts.net page (`personOf`, as for Copy and Show in
-  `keys.md`). A session cannot, even with the API token. Ending one needs only
-  the API token. On the dev alias the dialog links to the page where it works.
+  device (`sharer` in `api/publicshares.go`). A session cannot, even with the
+  API token. Ending one needs only the API token.
+- **Where:** at the lens's dev name (`ccmux.dev.sanlabs.io`) or the daemon's
+  own ts.net page, and nowhere else: a dev app's page under the same domain is
+  refused. At any other address the dialog links to the first. Keys are
+  stricter (`keys.md`), as a passkey belongs to one name. **Only a person on
+  another device changes `lensHostname` or `devDomain`** (`mayMoveLens`): a
+  session that could move the lens could put its own app at the address people
+  open, and that page would then pass. Add no other way to change them.
 - **What ends a share:** Stop, 24 hours, or its hostname being deleted,
   renamed or given another port (the save pokes the sweep). Its open
   requests and websockets are cut.

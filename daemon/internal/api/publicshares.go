@@ -5,11 +5,11 @@ package api
 //
 //	POST   /v1/workspaces/{id}/hostnames/{name}/public  -> the share, starting
 //	GET    /v1/public-shares/{id}/link                  -> {link}: the one answer with a share's secret
-//	GET    /v1/public-shares                            -> {shares, origin}
+//	GET    /v1/public-shares                            -> {shares, origins}
 //	DELETE /v1/public-shares/{id}                       ends one
 //
-// The first two are for a person on another device at the page's own
-// address (personOf): what they do puts an app on the internet, so a session
+// The first two are for a person on another device at one of the page's own
+// addresses (sharer): what they do puts an app on the internet, so a session
 // with the API token may not. Seeing the list and ending a share are gated
 // by the API token like any route: closing one is always allowed.
 
@@ -17,6 +17,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -26,6 +27,77 @@ import (
 
 // SetPublicShares turns public shares on.
 func (s *Server) SetPublicShares(d *publicshare.Desk) { s.publicShares = d }
+
+// shareOrigins are the addresses of the page where a share is made and its
+// link read: the lens under its dev name first, as people use that one, then
+// the daemon's own on the tailnet. The dev name can be trusted because only
+// a person on another device moves it (mayMoveLens).
+func (s *Server) shareOrigins() ([]string, error) {
+	all := []string{}
+	name, domain, err := s.mgr.LensAddress()
+	if err != nil {
+		return nil, err
+	}
+	if name != "" && domain != "" {
+		all = append(all, "https://"+name+"."+domain)
+	}
+	if s.passkeys != nil && s.passkeys.Site().ID != "" {
+		all = append(all, s.passkeys.Site().Origin)
+	}
+	return all, nil
+}
+
+// mayMoveLens refuses a save that changes where the lens is served, unless a
+// person on another device sends it: a session could otherwise put its own
+// app's page at the lens's address. The page's origin is not asked for here,
+// as crossOrigin has refused every other page by now.
+func (s *Server) mayMoveLens(w http.ResponseWriter, r *http.Request, req settingsRequest) bool {
+	if req.LensHostname == nil && req.DevDomain == nil {
+		return true
+	}
+	name, domain, err := s.mgr.LensAddress()
+	if err != nil {
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+		return false
+	}
+	moves := func(to *string, from string) bool {
+		return to != nil && strings.ToLower(strings.TrimSpace(*to)) != from
+	}
+	if !moves(req.LensHostname, name) && !moves(req.DevDomain, domain) {
+		return true
+	}
+	if _, err := s.away(r); err != nil {
+		writeShareError(w, err)
+		return false
+	}
+	return true
+}
+
+// sharer is the login of a person on another device, at one of
+// shareOrigins. Keys and passkeys are stricter (personOf): a passkey belongs
+// to one name. A browser names no origin on a read, so there the address
+// asked is what counts: another site cannot read the answer.
+func (s *Server) sharer(r *http.Request) (string, error) {
+	login, err := s.away(r)
+	if err != nil {
+		return "", err
+	}
+	from := r.Header.Get("Origin")
+	if r.Method == http.MethodGet {
+		from = "https://" + strings.ToLower(r.Host)
+	}
+	all, err := s.shareOrigins()
+	if err != nil {
+		return "", err
+	}
+	if len(all) == 0 {
+		return "", publicshare.ErrNoTailnet
+	}
+	if !slices.Contains(all, from) {
+		return "", &refused{http.StatusForbidden, codeWrongAddress, "this works only on the page at " + strings.Join(all, " or ")}
+	}
+	return login, nil
+}
 
 func (s *Server) publicShareRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/workspaces/{id}/hostnames/{name}/public", s.shareRoute(s.byPerson(s.startShare)))
@@ -51,17 +123,14 @@ func (s *Server) shareRoute(do func(*http.Request) (any, error)) http.HandlerFun
 	}
 }
 
-// byPerson lets only a person through who is on another device, at the page.
+// byPerson lets only a sharer through.
 func (s *Server) byPerson(do func(*http.Request, string) (any, error)) func(*http.Request) (any, error) {
 	return func(r *http.Request) (any, error) {
-		if s.passkeys == nil {
-			return nil, publicshare.ErrNoTailnet
-		}
-		c, err := s.personOf(r)
+		login, err := s.sharer(r)
 		if err != nil {
 			return nil, err
 		}
-		return do(r, c.login)
+		return do(r, login)
 	}
 }
 
@@ -105,17 +174,14 @@ func (s *Server) shareLink(r *http.Request, _ string) (any, error) {
 	return map[string]string{"link": link}, err
 }
 
-// listShares also says where Make public works: the page's own address.
+// listShares also says where Make public works.
 func (s *Server) listShares(*http.Request) (any, error) {
 	list, err := s.publicShares.List()
 	if err != nil {
 		return nil, err
 	}
-	origin := ""
-	if s.passkeys != nil {
-		origin = s.passkeys.Site().Origin
-	}
-	return map[string]any{"shares": list, "origin": origin}, nil
+	origins, err := s.shareOrigins()
+	return map[string]any{"shares": list, "origins": origins}, err
 }
 
 func (s *Server) stopShare(r *http.Request) (any, error) {
