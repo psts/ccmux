@@ -91,3 +91,23 @@ func TestSocketsForLeavesOutASandboxThatBridgesThePort(t *testing.T) {
 		t.Errorf("port 8000 = %v", got)
 	}
 }
+
+// A repo that is removed tells the dev servers, so its unit is stopped and
+// its files go. A repo that stays tells nothing.
+func TestARemovedRepoTellsTheDevServers(t *testing.T) {
+	m, _ := devhostManager(t)
+	var gone []string
+	m.DevServerGone = func(id string) { gone = append(gone, id) }
+	if _, err := m.ArchiveWorkspace("w2"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gone) != 0 {
+		t.Fatalf("archiving a repo that has no live tmux session told the dev servers: %v", gone)
+	}
+	if err := m.KillWorkspace("w1"); err != nil {
+		t.Fatal(err)
+	}
+	if len(gone) != 1 || gone[0] != "w1" {
+		t.Errorf("gone = %v, want w1 alone", gone)
+	}
+}

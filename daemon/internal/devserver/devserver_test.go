@@ -753,3 +753,27 @@ func TestRestoreTriesAgainWhenSystemdDidNotAnswer(t *testing.T) {
 		t.Errorf("a restored server was started again: %d starts", n)
 	}
 }
+
+// Right after a restart the ports filed under the unit may still be the
+// ones its last run held: until the scan has looked again the unit reads
+// starting, not running on a port nothing serves yet.
+func TestPortsSeenAtTheStartAreNotTrustedYet(t *testing.T) {
+	now := time.Unix(2000, 0)
+	fresh := UnitState{Active: "active", Since: now.Add(-1 * time.Second)}
+	if got := stateOf(fresh, []int{3000}, now); got != Starting {
+		t.Errorf("one second after its start, with its last run's port still listed: %s", got)
+	}
+	settled := UnitState{Active: "active", Since: now.Add(-5 * time.Second)}
+	if got := stateOf(settled, []int{3000}, now); got != Running {
+		t.Errorf("five seconds in, with a port: %s", got)
+	}
+	if got := stateOf(settled, nil, now); got != Starting {
+		t.Errorf("five seconds in, no port yet: %s", got)
+	}
+	if got := stateOf(UnitState{Active: "active", Since: now.Add(-2 * startGrace)}, nil, now); got != Running {
+		t.Errorf("long up with no port seen: %s", got)
+	}
+	if got := stateOf(UnitState{Active: "deactivating", Since: now.Add(-time.Hour)}, []int{3000}, now); got != Stopping {
+		t.Errorf("on its way down: %s", got)
+	}
+}

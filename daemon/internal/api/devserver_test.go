@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -206,5 +207,57 @@ func TestADaemonWithNoDevServersSaysSo(t *testing.T) {
 	}
 	if code, _ := k.paneDev("dp-main", `{"action":"start"}`); code != 503 {
 		t.Errorf("session's door = %d", code)
+	}
+}
+
+// Only a session the door would take is told of its repo's dev server.
+func TestOnlyTheReposOwnSessionsAreToldOfTheDevServer(t *testing.T) {
+	k, _ := devRig(t)
+	for pane, want := range map[string]bool{
+		"dp-main": true, "dp-co": true, "dp-help": true,
+		"dp-build": false, "dp-plan": false, "dp-radar": false, "p-main": false, "nope": false,
+	} {
+		if got := k.readerOfPane(pane, "fallback").DevServer; got != want {
+			t.Errorf("%s: told of the dev server = %v, want %v", pane, got, want)
+		}
+	}
+	k.dev = nil
+	if k.readerOfPane("dp-main", "").DevServer {
+		t.Error("a daemon that runs no dev servers told a session it has one")
+	}
+}
+
+// failingDev is a dev servers' service whose unit will not stop.
+type failingDev struct{ fakeDev }
+
+func (f *failingDev) Forget(id string) error {
+	f.forgot = append(f.forgot, id)
+	return errors.New("systemctl stop: timed out")
+}
+
+// Removing a repo stops its dev server first, and a server that will not
+// stop keeps its repo. A role agent has none to stop.
+func TestRemovingARepoStopsItsDevServer(t *testing.T) {
+	r := newRemoveRig(t, store.RunnerSession{ID: "main", WorkspaceID: "ws-app", Kind: store.SessionLead})
+	dev := &fakeDev{}
+	r.SetDevServers(dev)
+	if code, msg, _ := r.remove(t, "ws-radar", ""); code != 204 || len(dev.forgot) != 0 {
+		t.Fatalf("removing an agent = %d %s, forgot %v", code, msg, dev.forgot)
+	}
+	if code, msg, _ := r.remove(t, "ws-app", ""); code != 204 {
+		t.Fatalf("remove = %d %s", code, msg)
+	}
+	if len(dev.forgot) != 1 || dev.forgot[0] != "ws-app" {
+		t.Errorf("forgot = %v, want ws-app alone", dev.forgot)
+	}
+
+	stuck := &failingDev{}
+	r.SetDevServers(stuck)
+	code, msg, _ := r.remove(t, "ws-blog", "")
+	if code != 500 || !strings.Contains(msg, "its dev server") {
+		t.Fatalf("a server that will not stop: %d %s", code, msg)
+	}
+	if r.mgr.Workspace("ws-blog") == nil {
+		t.Error("the repo was removed though its dev server did not stop")
 	}
 }

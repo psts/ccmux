@@ -140,7 +140,7 @@ func Exec(specPath string) int {
 		return 2
 	}
 	defer log.Close()
-	fmt.Fprintf(log, "\n--- %s: %s ---\n", time.Now().Format("2006-01-02 15:04:05"), spec.Command)
+	log.header(fmt.Sprintf("--- %s: %s ---\n", time.Now().Format("2006-01-02 15:04:05"), spec.Command))
 	argv := append(append([]string{}, spec.Wrap...), "bash", "-lc", spec.Command)
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir, cmd.Env = spec.Dir, childEnv(spec, os.Getenv)
@@ -246,6 +246,18 @@ func (l *cappedLog) write(p []byte) error {
 	n, err := l.f.Write(p)
 	l.size += int64(n)
 	return err
+}
+
+// header writes the line that opens a run, set off from the run before it
+// by an empty line.
+func (l *cappedLog) header(line string) {
+	l.mu.Lock()
+	first := l.size == 0
+	l.mu.Unlock()
+	if !first {
+		line = "\n" + line
+	}
+	_, _ = l.Write([]byte(line))
 }
 
 // halve keeps the newer half of the log, from the start of a line.

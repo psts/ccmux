@@ -15,6 +15,11 @@ import (
 // whose port ccmux cannot see is still a running server.
 const startGrace = 90 * time.Second
 
+// portSettle is how long after a unit's start the ports filed under it may
+// still be its last run's: the listener scan reads them every two seconds.
+// Until then the unit reads starting, whatever ports are listed.
+const portSettle = 3 * time.Second
+
 // tailLines is how much of the log a failed server's state carries.
 const tailLines = 15
 
@@ -115,6 +120,8 @@ func stateOf(unit UnitState, ports []int, now time.Time) string {
 	case unit.Active == "deactivating":
 		return Stopping
 	case unit.Active == "activating" || unit.Active == "reloading":
+		return Starting
+	case !unit.Since.IsZero() && now.Sub(unit.Since) < portSettle:
 		return Starting
 	case len(ports) > 0:
 		return Running

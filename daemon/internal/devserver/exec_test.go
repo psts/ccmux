@@ -163,3 +163,23 @@ func TestALogThatCannotBeWrittenDoesNotFailTheCommand(t *testing.T) {
 		t.Error("the failure was not noted")
 	}
 }
+
+func TestTheFirstRunsHeaderOpensTheLog(t *testing.T) {
+	path := writeTestSpec(t, Spec{Command: "echo one"})
+	for i := 0; i < 2; i++ {
+		if code := Exec(path); code != 0 {
+			t.Fatalf("run %d ended with %d", i, code)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := string(data)
+	if !strings.HasPrefix(log, "--- ") {
+		t.Errorf("the log opens with an empty line:\n%q", log)
+	}
+	if strings.Count(log, "\n\n--- ") != 1 || strings.Count(log, "one\n") != 2 {
+		t.Errorf("two runs are not set off by one empty line:\n%q", log)
+	}
+}
