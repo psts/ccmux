@@ -46,7 +46,7 @@
   // "nothing listens".
   function liveNote(listening) {
     if (!listening) return "Could not read what listens from the daemon.";
-    if (!listening.length) return "Nothing yet. Start the dev server from this repo's session and it shows up here.";
+    if (!listening.length) return "Nothing yet. Start the dev server on the repo's Dashboard and it shows up here.";
     return "";
   }
 
@@ -78,7 +78,28 @@
     return ((ws && ws.hostnames) || []).filter((h) => h.url).map((h) => ({ label: `${h.listening ? "●" : "○"} ${h.name} : ${h.port}${where(h)}${isPublic(h.name) ? " · public" : ""}`, url: h.url }));
   }
 
-  const api = { startRows, parseRows, liveRows, liveNote, mapRow, suggestLabel, where, links };
+  // commandField is the dialog's dev command: the saved one to edit, and
+  // what the repo's files say when none is saved. suggested is the answer
+  // to port-suggestions, null while it has not come.
+  function commandField(ws, suggested) {
+    const saved = String((ws && ws.devCommand) || "");
+    const detected = String((suggested && suggested.detectedCommand) || "");
+    let hint = "ccmux runs this as the repo's dev server. Empty uses the one found in the repo's files.";
+    if (!saved && suggested) hint = detected ? `Empty uses the one found in the repo's files: ${detected}` : "None was found in the repo's files: type the command that starts the dev server.";
+    return { saved, value: saved, placeholder: detected || "npm run dev", hint };
+  }
+
+  // saveBody is what a save sends. The command is sent only when it was
+  // changed here: left out means unchanged, so a dialog opened before the
+  // command was read can never clear it.
+  function saveBody(hostnames, cmd) {
+    const body = { hostnames };
+    const value = String((cmd && cmd.value) || "").trim();
+    if (cmd && value !== cmd.saved) body.devCommand = value;
+    return body;
+  }
+
+  const api = { startRows, parseRows, liveRows, liveNote, mapRow, suggestLabel, where, links, commandField, saveBody };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof window !== "undefined") window.ccmuxThreadHostnames = api;
 })();

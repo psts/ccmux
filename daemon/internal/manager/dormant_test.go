@@ -53,10 +53,6 @@ func TestIsDormant(t *testing.T) {
 	if isDormant(&model.Pane{RawCommand: "zsh"}) {
 		t.Error("a plain terminal pane must never be dormant")
 	}
-	// The dev-server pane has its own lifecycle and its own UI affordance.
-	if isDormant(&model.Pane{HostedClaude: true, RawCommand: "zsh", DevServer: true}) {
-		t.Error("the dev pane is not a dormant claude")
-	}
 	// The whole point of the change: a hand-launched Claude carries no startup
 	// command, and must still go dormant once it exits.
 	handLaunched := &model.Pane{HostedClaude: true, StartupCommand: "", RawCommand: "zsh"}

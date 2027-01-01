@@ -139,6 +139,7 @@ async function boot(opts = {}) {
     [/^GET \/v1\/windows/, () => lists.windows], [/^GET \/v1\/workspaces$/, () => lists.workspaces], [/^GET \/v1\/sessions$/, () => ({ sessions: lists.sessions })],
     [/^GET \/v1\/workspaces\/[^/]+\/docs$/, () => ({ dir: "/p/app/.ccmux/docs", tracked: false, docs: [], recent: [] })],
     [/^GET \/v1\/workspaces\/[^/]+\/scratchpad/, () => ({ content: "", updatedAt: 0, updatedBy: "" })],
+    [/^GET \/v1\/workspaces\/[^/]+\/dev-server$/, () => ({ state: "stopped", wanted: false, why: "No dev command: none is saved and none was found in the repo's files." })],
     [/^GET \/v1\/whoami/, () => ({ vouched: true, login: "pat@example.invalid", display: "Pat" })],
     [/^POST \/v1\/sessions$/, (body) => { const made = { ...lead, id: body.kind === "lead" ? "lead1" : body.kind === "coworker" ? "cw1" : "t1", kind: body.kind || "", title: body.title || "", name: body.name || "", sdk: body.sdk || "", model: body.model || "" }; lists.sessions = [...lists.sessions, made]; return made; }],
     [/^POST \/v1\/sessions\/[^/]+\/images$/, () => ({ name: "0123456789abcdef0123456789abcdef.png" })],
@@ -1259,7 +1260,7 @@ test("a right-click on a repo opens its menu, and Skills and plugins its panel; 
   p.$("tree").querySelector(".row").oncontextmenu({ preventDefault: () => { prevented = true; }, clientX: 40, clientY: 80 });
   assert.equal(prevented, true, "the browser's own menu stays shut");
   assert.equal(p.$("caps-menu").classList.contains("hidden"), false);
-  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "What it owns…", "Move to group›", "No group (Other)", "New group…", "Remove repo…"], "a repo in the only group can leave it or make a new one");
+  assert.deepEqual(p.$("caps-menu").querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "Start dev server", "What it owns…", "Move to group›", "No group (Other)", "New group…", "Remove repo…"], "a repo in the only group can leave it or make a new one");
   p.$("caps-menu").querySelector(".ctx-item").click();
   await p.settle();
   assert.equal(p.$("caps-menu").classList.contains("hidden"), true);
@@ -2061,7 +2062,7 @@ test("a repo moves to another group from its menu, after the person says yes, an
   const p = await boot({ ...twoGroups(), confirm: (q) => { asked.push(q); return answer; },
     routes: [[/^PUT \/v1\/workspaces\/ws1\/group$/, (body) => { moved.push(body); return {}; }]] });
   const box = menuOf(p, "app");
-  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "What it owns…", "Move to group›", "dasha", "No group (Other)", "New group…", "Remove repo…"]);
+  assert.deepEqual(box.querySelectorAll(".ctx-item").map((b) => b.textContent), ["Skills and plugins…", "Nightly memory: …", "Sandbox: …", "Keys…", "Hostnames…", "Start dev server", "What it owns…", "Move to group›", "dasha", "No group (Other)", "New group…", "Remove repo…"]);
   const sub = box.querySelector(".ctx-sub");
   assert.ok(sub.classList.contains("hidden"), "its groups wait behind the arrow");
   itemNamed(box, "Move to group›").click();
@@ -5685,4 +5686,187 @@ test("messages that cannot be read say so, not that there are none", async () =>
   await p.settle();
   assert.match(p.$("messages").textContent, /can't read the reply/);
   assert.ok(!p.book.sockets.some((s) => s.url.includes("/v1/peers/ws")), "and no live rows hide it");
+});
+
+// --- a repo's dev server ---
+
+// The daemon's answers, as GET and POST /v1/workspaces/{id}/dev-server
+// give them (devserver.Status).
+const devStopped = { state: "stopped", command: "npm run dev", source: "package.json dev script", wanted: false };
+const devStarting = { state: "starting", command: "npm run dev", source: "package.json dev script", wanted: true, since: 1, last: { action: "start", by: "Pat", kind: "person", at: Date.now() - 1000 } };
+const devRunning = { ...devStarting, state: "running", ports: [3000] };
+const devFailed = { state: "failed", command: "npm run dev", exitCode: 1, result: "exit-code", tail: ["> next dev", "Error: boom"], wanted: true, last: { action: "restart", by: "app-agy", kind: "session", at: Date.now() - 1000 } };
+const devRepo = { ...repo, hostnames: [{ name: "app", port: 3000, url: "https://app.example.invalid", listening: false }] };
+
+test("the Dashboard's Dev server line shows the daemon's state, starts it, and follows the feed", async () => {
+  let state = devStopped;
+  const posts = [];
+  const p = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => state],
+    [/^POST \/v1\/workspaces\/ws1\/dev-server\?user=/, (body, url) => { posts.push([url, body]); state = devStarting; return { message: "Started app's dev server (npm run dev)", devServer: devStarting }; }],
+  ] });
+  const line = () => p.$("repo-dash").querySelector(".dash-dev");
+  const text = (cls) => (line().querySelector(cls) || { textContent: "" }).textContent;
+  const buttons = () => line().querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent);
+  assert.equal(text(".dev-title"), "Dev server");
+  assert.equal(text(".dev-state"), "Stopped");
+  assert.equal(text(".dev-cmd"), "npm run dev");
+  assert.deepEqual(buttons(), ["Start", "Log"]);
+  const reads = () => p.book.calls.filter((c) => c.method === "GET" && c.url === "/v1/workspaces/ws1/dev-server").length;
+  assert.equal(reads(), 1, "the state is read once, not at every draw");
+
+  line().querySelectorAll(".dev-acts .dash-btn")[0].click();
+  await p.settle();
+  assert.deepEqual(posts, [["/v1/workspaces/ws1/dev-server?user=Pat", { action: "start" }]], "the action and nothing else, under the person's name");
+  assert.equal(text(".dev-state"), "Starting…");
+  assert.match(text(".dev-sub"), /^Started by Pat · just now/);
+  assert.deepEqual(buttons(), ["Restart", "Stop", "Log"]);
+  assert.equal(reads(), 1, "the answer to the action is the new state");
+
+  // The daemon says the repo changed: the lists are read again, and the
+  // line with them. Its port is now the hostname that leads there.
+  state = devRunning;
+  p.lists.workspaces = [{ ...devRepo, devServer: { state: "running", ports: [3000], wanted: true }, hostnames: [{ ...devRepo.hostnames[0], listening: true }] }];
+  p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "workspace-status", workspace: "ws1" }) });
+  p.book.timers.filter((t) => t.ms === 250).pop().fn();
+  await p.settle();
+  assert.equal(reads(), 2);
+  assert.equal(text(".dev-state"), "Running");
+  const place = line().querySelector("a.dev-place");
+  assert.deepEqual([place.textContent, place.href, place.target], ["app : 3000", "https://app.example.invalid", "_blank"]);
+
+  // A crash: the exit code and its last lines, who restarted it last, and
+  // Start again. Nothing restarts it by itself.
+  state = devFailed;
+  p.lists.workspaces = [{ ...devRepo, devServer: { state: "failed", exitCode: 1, wanted: true } }];
+  p.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "workspace-status", workspace: "ws1" }) });
+  p.book.timers.filter((t) => t.ms === 250).pop().fn();
+  await p.settle();
+  assert.equal(text(".dev-state"), "Failed (exit 1)");
+  assert.equal(text(".dev-tail"), "> next dev\nError: boom");
+  assert.match(text(".dev-sub"), /^Restarted by session app-agy/);
+  assert.deepEqual(buttons(), ["Start again", "Log"]);
+  assert.equal(posts.length, 1, "a crashed server is not started again by the page");
+});
+
+test("a refused start says why on the line, and a repo with no command links to where it is set", async () => {
+  const p = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => devStopped],
+    [/^POST \/v1\/workspaces\/ws1\/dev-server/, () => ({ fail: 409, code: "port-held", error: "app's dev server is already running in app-codex (port 3000). ccmux starts no second one." })],
+  ] });
+  const line = () => p.$("repo-dash").querySelector(".dash-dev");
+  line().querySelectorAll(".dev-acts .dash-btn")[0].click();
+  await p.settle();
+  assert.equal(line().querySelector(".dash-err").textContent, "app's dev server is already running in app-codex (port 3000). ccmux starts no second one.");
+  assert.equal(line().querySelector(".dev-state").textContent, "Stopped", "a refusal changes nothing");
+
+  // The usual answer in these tests: no command saved or found.
+  const none = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard" });
+  const bare = none.$("repo-dash").querySelector(".dash-dev");
+  assert.deepEqual(bare.querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent), ["Set a command…", "Log"]);
+  assert.match(bare.querySelector(".dev-sub").textContent, /No dev command/);
+  bare.querySelectorAll(".dev-acts .dash-btn")[0].click();
+  await none.settle();
+  assert.ok(!none.$("hosts-overlay").classList.contains("hidden"), "the command is set in the Hostnames dialog");
+  assert.equal(none.$("hosts-sheet").querySelector(".sheet-title").textContent, "app · hostnames");
+});
+
+test("a dev server state that cannot be read is not drawn as stopped", async () => {
+  const p = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => ({ fail: 500, error: "database is locked" })],
+  ] });
+  const line = p.$("repo-dash").querySelector(".dash-dev");
+  assert.equal(line.querySelector(".dev-state").textContent, "Could not be read");
+  assert.match(line.querySelector(".dev-sub").textContent, /database is locked/);
+  assert.deepEqual(line.querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent), []);
+});
+
+test("Log opens the end of the dev server's output and reads it again while open", async () => {
+  let lines = ["ready on 3000"];
+  const p = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => devRunning],
+    [/^GET \/v1\/workspaces\/ws1\/dev-server\/log\?lines=300$/, () => ({ lines })],
+  ] });
+  const btn = p.$("repo-dash").querySelectorAll(".dev-acts .dash-btn").find((b) => b.textContent === "Log");
+  btn.click();
+  await p.settle();
+  assert.ok(!p.$("devlog-overlay").classList.contains("hidden"));
+  const sheet = p.$("devlog-sheet");
+  assert.equal(sheet.querySelector(".sheet-title").textContent, "app · dev server log");
+  assert.equal(sheet.querySelector(".dev-log").textContent, "ready on 3000");
+  lines = ["ready on 3000", "GET / 200"];
+  p.book.timers.filter((t) => t.ms === 2000).pop().fn();
+  await p.settle();
+  assert.equal(sheet.querySelector(".dev-log").textContent, "ready on 3000\nGET / 200");
+  const logReads = () => p.book.calls.filter((c) => c.url.includes("/dev-server/log")).length;
+  const before = logReads();
+  sheet.querySelector(".sheet-close").click();
+  assert.ok(p.$("devlog-overlay").classList.contains("hidden"));
+  p.book.timers.filter((t) => t.ms === 2000).pop().fn();
+  await p.settle();
+  assert.equal(logReads(), before, "a closed log is not read again");
+});
+
+test("a repo's menu starts its dev server, and offers Stop while one is on", async () => {
+  const posts = [];
+  const routes = [[/^POST \/v1\/workspaces\/ws1\/dev-server\?user=/, (body) => { posts.push(body); return { message: "ok", devServer: devStarting }; }]];
+  const off = await boot({ workspaces: [devRepo], routes });
+  itemNamed(menuOf(off, "app"), "Start dev server").click();
+  await off.settle();
+  assert.deepEqual(posts, [{ action: "start" }]);
+  assert.equal(itemNamed(menuOf(off, "app"), "Stop dev server"), undefined);
+
+  const on = await boot({ workspaces: [{ ...devRepo, devServer: { state: "running", ports: [3000], wanted: true } }], routes });
+  const box = menuOf(on, "app");
+  assert.equal(itemNamed(box, "Start dev server"), undefined);
+  itemNamed(box, "Stop dev server").click();
+  await on.settle();
+  assert.deepEqual(posts, [{ action: "start" }, { action: "stop" }]);
+
+  // A refusal from the menu is said above the sidebar: the line is not on screen.
+  const refused = await boot({ workspaces: [devRepo], sessions: [lead], search: "?session=lead1", routes: [
+    [/^POST \/v1\/workspaces\/ws1\/dev-server/, () => ({ fail: 409, code: "no-command", error: "app has no dev command: none is saved and none was found in the repo's files." })],
+  ] });
+  itemNamed(menuOf(refused, "app"), "Start dev server").click();
+  await refused.settle();
+  assert.match(sideNote(refused), /app has no dev command/);
+});
+
+test("the Hostnames dialog sets the dev command, and leaves it out of a save that did not change it", async () => {
+  const saved = [];
+  const ws = { ...devRepo, devCommand: "make dev" };
+  const p = await boot({ workspaces: [ws], routes: [
+    [/^GET \/v1\/workspaces\/ws1\/port-suggestions$/, () => ({ listening: [], suggestions: [], devCommand: "make dev", devCommandSource: "workspace setting", detectedCommand: "npm run dev" })],
+    [/^PUT \/v1\/workspaces\/ws1\/hostnames$/, (body) => { saved.push(body); return {}; }],
+  ] });
+  const open = async () => { itemNamed(menuOf(p, "app"), "Hostnames…").click(); await p.settle(); return p.$("hosts-sheet"); };
+  let sheet = await open();
+  const input = () => sheet.querySelector(".hn-cmd");
+  assert.deepEqual([input().value, input().placeholder], ["make dev", "npm run dev"]);
+  sheet.querySelector(".hn-actions .primary").click();
+  await p.settle();
+  assert.deepEqual(saved.pop(), { hostnames: [{ name: "app", port: 3000 }] }, "untouched: left out, which keeps the saved one");
+
+  sheet = await open();
+  input().value = "  pnpm dev  ";
+  input().oninput();
+  sheet.querySelector(".hn-actions .primary").click();
+  await p.settle();
+  assert.deepEqual(saved.pop(), { hostnames: [{ name: "app", port: 3000 }], devCommand: "pnpm dev" });
+
+  sheet = await open();
+  input().value = "";
+  input().oninput();
+  sheet.querySelector(".hn-actions .primary").click();
+  await p.settle();
+  assert.deepEqual(saved.pop(), { hostnames: [{ name: "app", port: 3000 }], devCommand: "" }, "emptied: back to the one found in the repo's files");
+
+  // A repo with none saved says what its files give.
+  const bare = await boot({ workspaces: [devRepo], routes: [
+    [/^GET \/v1\/workspaces\/ws1\/port-suggestions$/, () => ({ listening: [], suggestions: [], devCommand: "npm run dev", detectedCommand: "npm run dev" })],
+  ] });
+  itemNamed(menuOf(bare, "app"), "Hostnames…").click();
+  await bare.settle();
+  assert.equal(bare.$("hosts-sheet").querySelector(".hn-cmd").value, "");
+  assert.match(bare.$("hosts-sheet").querySelector(".hn-cmd-hint").textContent, /found in the repo's files: npm run dev/);
 });

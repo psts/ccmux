@@ -84,6 +84,7 @@ var subcommands = map[string]func(args []string) error{
 	"runner-exec":   cmdRunnerExec, // a session runner's systemd unit (internal/runner)
 	"llm-proxy":     llmserve.Main, // the LLM proxy's systemd unit (internal/llmserve)
 	"job-exec":      cmdJobExec,    // a job's systemd unit (internal/jobs)
+	"dev-exec":      cmdDevExec,    // a repo's dev server's systemd unit (internal/devserver)
 	walls.ProbeVerb: cmdWallsProbe, // the trial unit that tells whether this host walls one (internal/walls)
 	"api-token":     cmdAPIToken,   // the token a script on this machine sends the daemon (apitoken.go)
 	"passkeys":      cmdPasskeys,   // for a lost device: a person's passkeys away (passkeys.go)

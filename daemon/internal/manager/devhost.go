@@ -300,8 +300,9 @@ func suggestionLabel(slug, service string) string {
 	return slug + "-" + service
 }
 
-// SetDevCommand persists the workspace's dev-server command override ("" =
-// back to detection) and broadcasts so lenses refresh.
+// SetDevCommand persists the repo's dev-server command override ("" = back
+// to detection) and broadcasts so lenses refresh. The command is what the
+// repo's dev server unit runs (internal/devserver); nothing here starts it.
 func (m *Manager) SetDevCommand(wsID, cmd string) error {
 	m.mu.Lock()
 	e := m.byID[wsID]
@@ -323,9 +324,9 @@ func (m *Manager) SetDevCommand(wsID, cmd string) error {
 	return nil
 }
 
-// ResolveDevCommand returns what ▶ would run: the stored override, else
-// detection from the repo's config files. source explains the choice for the
-// sheet ("" when nothing was found).
+// ResolveDevCommand returns what the repo's dev server runs: the stored
+// override, else detection from the repo's config files. source explains the
+// choice ("" when nothing was found).
 func (m *Manager) ResolveDevCommand(wsID string) (command, source string, err error) {
 	ws := m.Workspace(wsID)
 	if ws == nil {
@@ -348,125 +349,6 @@ func (m *Manager) DetectedDevCommand(wsID string) (string, error) {
 	}
 	command, _ := portdetect.DetectCommand(ws.RepoPath)
 	return command, nil
-}
-
-// devCommandToRun resolves what ▶ actually types: the stored override or
-// detection, refused when neither yields anything. The single source for
-// start and restart. The command is typed as-is: where the server binds is
-// its own business, discovery finds it (see listeners.go).
-func (m *Manager) devCommandToRun(wsID string) (string, error) {
-	command, _, err := m.ResolveDevCommand(wsID)
-	if err != nil {
-		return "", err
-	}
-	if command == "" {
-		return "", fmt.Errorf("no dev command: none stored and none detected in the repo")
-	}
-	return command, nil
-}
-
-// StartDevServer spawns the workspace's dev-server pane running the resolved
-// command. The pane IS the log surface: stdout/colors/interactivity render in
-// every lens, tmux keeps it across daemon restarts, and revive replays it.
-func (m *Manager) StartDevServer(wsID string) (*model.Workspace, error) {
-	if pane := m.devPane(wsID); pane != nil {
-		return m.restartDevServer(wsID, pane)
-	}
-	command, err := m.devCommandToRun(wsID)
-	if err != nil {
-		return nil, err
-	}
-	pane, err := m.SpawnPane(wsID, "", command, "devhost")
-	if err != nil {
-		return nil, err
-	}
-	m.mu.Lock()
-	pane.DevServer = true
-	pane.Title = "dev ▸ " + command
-	m.mu.Unlock()
-	_ = m.savePane(pane)
-	m.events.publish(Event{Kind: "workspace-status", WorkspaceID: wsID})
-	return m.Workspace(wsID), nil
-}
-
-// restartDevServer handles ▶ with a dev pane already present. A server that
-// answers on a mapped port → idempotent no-op, as before. A DEAD server whose
-// pane sits back at a bare shell — the crash case where ▶ used to silently do
-// nothing while the pane kept claiming "running" — gets the command typed
-// again into the same pane, keeping its scrollback as the crash log. A busy
-// non-listening pane is a server still starting (or compiling): left alone.
-func (m *Manager) restartDevServer(wsID string, pane *model.Pane) (*model.Workspace, error) {
-	m.mu.RLock()
-	e := m.byID[wsID]
-	if e == nil {
-		m.mu.RUnlock()
-		return nil, fmt.Errorf("%w %s", ErrUnknownWorkspace, wsID)
-	}
-	ctrl := e.ctrl
-	listening := false
-	for _, h := range e.ws.Hostnames {
-		listening = listening || h.Listening
-	}
-	idle := atBareShell(pane)
-	m.mu.RUnlock()
-	if listening || !idle || ctrl == nil {
-		return m.Workspace(wsID), nil
-	}
-	command, err := m.devCommandToRun(wsID)
-	if err != nil {
-		return nil, err
-	}
-	m.mu.Lock()
-	pane.StartupCommand = command
-	pane.Title = "dev ▸ " + command
-	saved := *pane
-	m.mu.Unlock()
-	_ = m.savePane(&saved)
-	m.deliverStartup(ctrl, pane.ID, command, false)
-	m.events.publish(Event{Kind: "workspace-status", WorkspaceID: wsID})
-	return m.Workspace(wsID), nil
-}
-
-// StopDevServer kills the dev-server pane (SIGTERM through tmux — compose and
-// friends shut down cleanly). Idempotent: no pane, no error.
-func (m *Manager) StopDevServer(wsID string) (*model.Workspace, error) {
-	e := m.entry(wsID)
-	if e == nil {
-		return nil, fmt.Errorf("%w %s", ErrUnknownWorkspace, wsID)
-	}
-	pane := m.devPane(wsID)
-	if pane == nil {
-		return e.ws, nil
-	}
-	// Stop is not close. KillPane archives the workspace when it takes the last
-	// pane, which would turn this button into "end my session" — and the caller
-	// would still see 200. Refuse instead, and name the way out.
-	m.mu.RLock()
-	onlyPane := len(e.ws.Panes) == 1
-	m.mu.RUnlock()
-	if onlyPane {
-		return nil, fmt.Errorf("the dev server is this session's only pane; closing it would end the session — use Close Session instead")
-	}
-	if err := m.KillPane(wsID, pane.ID); err != nil {
-		return nil, err
-	}
-	return m.Workspace(wsID), nil
-}
-
-// devPane returns the workspace's dev-server pane, nil when none is running.
-func (m *Manager) devPane(wsID string) *model.Pane {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	e := m.byID[wsID]
-	if e == nil {
-		return nil
-	}
-	for _, p := range e.ws.Panes {
-		if p.DevServer {
-			return p
-		}
-	}
-	return nil
 }
 
 // StampHostnameRuntime fills the runtime URL/Listening fields on every mapping

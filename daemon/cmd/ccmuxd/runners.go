@@ -51,6 +51,10 @@ type runnerWiring struct {
 	// (-job-unit-prefix); "" is the installed daemon's, and a scratch
 	// daemon that names none runs no jobs (jobs.go).
 	jobPrefix string
+	// devPrefix names the systemd unit template the repos' dev servers run
+	// under (-dev-unit-prefix); "" is the installed daemon's, and a scratch
+	// daemon that names none runs none (devservers.go).
+	devPrefix string
 	// refreshHour is the local hour from which each night a session that
 	// started before it is restarted at its first idle moment, to pick up
 	// what was installed since (-session-refresh-hour; runner/refresh.go).
@@ -165,6 +169,8 @@ func wireRunners(ctx context.Context, w runnerWiring) jobWiring {
 	}
 	sup := runner.New(w.st, units, paths, cfg)
 	w.mgr.WorkspaceDevMux = sup.WorkspaceDevMuxSockets
+	// After the line above: the dev servers put their own socket first.
+	w.api.SetDevServers(wireDevServers(ctx, devWiring{st: w.st, mgr: w.mgr, bus: w.peers, sb: sb, sup: sup, paths: paths, flag: w.devPrefix}))
 	w.api.SetTaskServers(newTaskRelay(ctx, w.mgr, sup).set)
 	sup.SandboxChanged = func(string) {
 		w.mgr.NotifyDevhost()

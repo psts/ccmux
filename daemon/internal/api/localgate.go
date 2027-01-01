@@ -108,6 +108,14 @@ var paneOwn = map[string]bool{
 	// answer holds a password or chrome-pool's key. The handler checks the
 	// token again.
 	"POST logins": true,
+	// The repo's dev server (devserver.go): the one route here that starts
+	// something, which a person asked for. It acts only on the calling
+	// pane's own repo, runs only the command saved for that repo or found
+	// in its files, and takes no command, folder or environment: the body
+	// may name an action and nothing else. A builder and a role agent are
+	// refused. Where the repo's sessions are walled, so is the server. The
+	// handler checks the token again.
+	"POST dev-server": true,
 }
 
 // loginDoorOpen reports whether a route under /v1/panes/{id}/ is the MCP

@@ -22,6 +22,12 @@ type fakeUnits struct {
 	unreadable bool
 	// slow holds a Start open, so a second call can arrive meanwhile.
 	slow chan struct{}
+	// killedOnStop makes a stop end as systemd ends one that ran into the
+	// unit's stop timeout: the unit reads failed, and the stop succeeded.
+	killedOnStop bool
+	// startErr and reloadErrs fail a start, and the next reloads.
+	startErr   error
+	reloadErrs int
 }
 
 func newFakeUnits() *fakeUnits {
@@ -34,6 +40,9 @@ func (f *fakeUnits) Start(unit string) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.startErr != nil {
+		return f.startErr
+	}
 	f.starts[unit]++
 	f.state[unit] = UnitState{Active: "active", Since: time.Unix(1990, 0)}
 	return nil
@@ -44,6 +53,9 @@ func (f *fakeUnits) Stop(unit string) error {
 	defer f.mu.Unlock()
 	f.stops[unit]++
 	f.state[unit] = UnitState{Active: "inactive", Result: "success"}
+	if f.killedOnStop {
+		f.state[unit] = UnitState{Active: "failed", Result: "timeout"}
+	}
 	return nil
 }
 
@@ -59,8 +71,25 @@ func (f *fakeUnits) State(unit string) (UnitState, error) {
 	return UnitState{Active: "inactive"}, nil
 }
 
-func (f *fakeUnits) ResetFailed(string) error { return nil }
-func (f *fakeUnits) Reload() error            { f.mu.Lock(); f.reloads++; f.mu.Unlock(); return nil }
+func (f *fakeUnits) ResetFailed(unit string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.state[unit].Active == "failed" {
+		f.state[unit] = UnitState{Active: "inactive"}
+	}
+	return nil
+}
+
+func (f *fakeUnits) Reload() error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloads++
+	if f.reloadErrs > 0 {
+		f.reloadErrs--
+		return errors.New("Failed to reload daemon")
+	}
+	return nil
+}
 
 func (f *fakeUnits) set(unit string, st UnitState) {
 	f.mu.Lock()
@@ -126,6 +155,7 @@ func (h *fakeHost) Changed(id string, st *Status) {
 	h.changed[id] = append(h.changed[id], st)
 	h.mu.Unlock()
 }
+func (h *fakeHost) Gone(string)         {}
 func (h *fakeHost) Tell(_, text string) { h.mu.Lock(); h.told = append(h.told, text); h.mu.Unlock() }
 
 // memStore keeps the records in memory.
@@ -183,7 +213,7 @@ func newRig(t *testing.T) *rig {
 	}
 	paths := Paths{Prefix: "ccmux-dev-test", State: filepath.Join(dir, "state"), UnitDir: filepath.Join(dir, "units")}
 	r.svc = New(Config{
-		Paths: paths, Units: r.units, Host: r.host, Store: r.store, Exe: "/bin/ccmuxd", Caps: "TasksMax=10\n",
+		Paths: paths, Units: r.units, Host: r.host, Store: r.store, Exe: "/bin/ccmuxd", Caps: func() string { return "TasksMax=10\n" },
 		Now: func() time.Time { return time.Unix(2000, 0) }, Boot: func() string { return r.boot },
 	})
 	r.unit = paths.Unit(repoA)
@@ -600,5 +630,126 @@ func TestAnotherDaemonsTemplateIsLeftAlone(t *testing.T) {
 	}
 	if have, _ := os.ReadFile(path); string(have) != theirs {
 		t.Error("another daemon's template was rewritten")
+	}
+}
+
+func TestASlowStopIsStoppedNotFailed(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.units.killedOnStop = true
+	if _, st := r.do(t, "stop", pat); st.State != Stopped {
+		t.Errorf("a server killed at the stop timeout reads %s, want stopped", st.State)
+	}
+	// A crash nobody asked for still reads failed: the mark is only
+	// cleared by a stop.
+	r.units.set(r.unit, UnitState{Active: "failed", Result: "exit-code", ExitStatus: 1})
+	r.svc.pass(false)
+	if st, _ := r.svc.Status(repoA); st.State != Failed {
+		t.Errorf("a crashed server reads %s, want failed", st.State)
+	}
+}
+
+func TestARefusedRestartLeavesTheServerRunning(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.host.command = ""
+	if _, _, err := r.svc.Do(repoA, "restart", lead); refusalCode(err) != NoCommand {
+		t.Fatalf("restart = %v", err)
+	}
+	r.host.command, r.host.wallsErr = "npm run dev", errors.New("the sandbox settings could not be read")
+	if _, _, err := r.svc.Do(repoA, "restart", lead); refusalCode(err) != Walled {
+		t.Fatalf("restart = %v", err)
+	}
+	if n := r.units.count(r.units.stops, r.unit); n != 0 {
+		t.Errorf("a refused restart stopped the running server (%d stops)", n)
+	}
+	if st, _ := r.svc.Status(repoA); st.State == Stopped || !st.Wanted {
+		t.Errorf("status after refused restarts = %+v", st)
+	}
+}
+
+func TestARestartThatStopsAndCannotStartSaysSo(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.units.startErr = errors.New("unit masked")
+	_, st, err := r.svc.Do(repoA, "restart", lead)
+	if err == nil || !strings.Contains(err.Error(), "was stopped and did not start again") {
+		t.Fatalf("restart = %v", err)
+	}
+	if st.State != Stopped || st.Wanted {
+		t.Errorf("state handed back = %+v", st)
+	}
+	if rec := r.store.rows[repoA]; rec.Wanted || rec.Last == nil || rec.Last.By != "app" || rec.Last.Action != "stop" {
+		t.Errorf("record = %+v (last %+v)", rec, rec.Last)
+	}
+	got := r.host.changed[repoA]
+	if len(got) < 2 || got[len(got)-1] != nil {
+		t.Errorf("the lists were not told the server is down: %+v", got)
+	}
+	if len(r.host.told) != 1 {
+		t.Errorf("a failed action sent a notice: %q", r.host.told)
+	}
+}
+
+func TestAnUnreadableRecordIsNeverOff(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	before := len(r.host.changed[repoA])
+	r.units.set(r.unit, UnitState{Active: "inactive"})
+	r.store.err = errors.New("database is locked")
+	st, err := r.svc.Status(repoA)
+	if err != nil || !strings.Contains(st.Why, "could not be read") {
+		t.Errorf("status = %+v, %v", st, err)
+	}
+	r.svc.pass(true)
+	r.svc.pass(false)
+	if got := r.host.changed[repoA]; len(got) != before {
+		t.Errorf("a state built from a failed read reached the lists: %+v", got[before:])
+	}
+	// Once it reads again, the lists learn the truth: stopped, still wanted.
+	r.store.err = nil
+	r.svc.pass(false)
+	got := r.host.changed[repoA]
+	if len(got) != before+1 || got[len(got)-1] == nil || got[len(got)-1].State != Stopped || !got[len(got)-1].Wanted {
+		t.Errorf("after the record read again the lists got %+v", got[before:])
+	}
+}
+
+func TestAFailedReloadIsTriedAgain(t *testing.T) {
+	r := newRig(t)
+	r.units.reloadErrs = 1
+	if err := r.svc.Ensure(); err == nil {
+		t.Fatal("a failed daemon-reload was not reported")
+	}
+	if err := r.svc.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if r.units.reloads != 2 {
+		t.Errorf("systemd was reloaded %d times, want 2", r.units.reloads)
+	}
+	// An unchanged template reloads nothing.
+	if err := r.svc.Ensure(); err != nil || r.units.reloads != 2 {
+		t.Errorf("an unchanged template reloaded systemd: %d reloads, %v", r.units.reloads, err)
+	}
+}
+
+func TestRestoreTriesAgainWhenSystemdDidNotAnswer(t *testing.T) {
+	r := newRig(t)
+	r.do(t, "start", pat)
+	r.units.set(r.unit, UnitState{Active: "inactive"})
+	r.boot = "boot-2"
+	r.units.unreadable = true
+	r.svc.Restore()
+	if n := r.units.count(r.units.starts, r.unit); n != 1 {
+		t.Fatalf("started %d times while systemd could not be read", n)
+	}
+	r.units.unreadable = false
+	r.svc.pass(true)
+	if n := r.units.count(r.units.starts, r.unit); n != 2 {
+		t.Errorf("the restore was not tried again: %d starts", n)
+	}
+	r.svc.pass(true)
+	if n := r.units.count(r.units.starts, r.unit); n != 2 {
+		t.Errorf("a restored server was started again: %d starts", n)
 	}
 }

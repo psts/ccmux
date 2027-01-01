@@ -71,7 +71,7 @@ func (s *Server) readerOfPane(paneID, fallback string) buscontext.Reader {
 			return buscontext.Reader{
 				Self: repoBusName(ws.Name, ws.RepoPath), Main: main, Planner: info.Planner, Coworker: coworker,
 				Partners: partners, CanUseKeys: can, Keys: list, Logins: s.loginsToTell(ws, paneID),
-				Tunnels: tuns, DocsDir: docsDir, DocsTracked: docsTracked,
+				Tunnels: tuns, DocsDir: docsDir, DocsTracked: docsTracked, DevServer: s.mayDriveDevServer(paneID),
 			}
 		}
 	}

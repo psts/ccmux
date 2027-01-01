@@ -272,6 +272,7 @@ var toolsList = []map[string]any{
 		},
 	},
 	todoTool,
+	devServerTool,
 	loginTool,
 	{
 		"name":        "thread",
@@ -357,6 +358,7 @@ var toolHandlers = map[string]func(*app, json.RawMessage) any{
 	"schedule":       (*app).toolSchedule,
 	"tasks":          (*app).toolTasks,
 	"todo":           (*app).toolTodo,
+	"dev_server":     (*app).toolDevServer,
 	"login":          (*app).toolLogin,
 	"thread":         (*app).toolThread,
 	"page":           (*app).toolPage,

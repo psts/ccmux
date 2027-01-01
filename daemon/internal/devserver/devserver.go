@@ -11,6 +11,7 @@
 package devserver
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
@@ -129,6 +130,9 @@ type Host interface {
 	Changed(id string, st *Status)
 	// Tell gives the repo's sessions a quiet notice.
 	Tell(id, text string)
+	// Gone is told a repo's dev server was forgotten: what the host keeps
+	// for it (its walls' files) goes too.
+	Gone(id string)
 }
 
 // Status is a repo's dev server as both doors read it.
@@ -151,6 +155,8 @@ type Status struct {
 	// Why says what stands in the way: why the state is unknown, why a
 	// start would be refused.
 	Why string `json:"why,omitempty"`
+	// unread marks a state built without the repo's record.
+	unread bool
 }
 
 // Refusal is an action that was not done, with a sentence for the caller.
@@ -182,8 +188,8 @@ type Service struct {
 	units Units
 	host  Host
 	store Store
-	exe   string // the daemon binary the unit runs (dev-exec)
-	caps  string // the caps' lines of the unit template
+	exe   string        // the daemon binary the unit runs (dev-exec)
+	caps  func() string // the caps' lines of the unit template, as they are now
 	now   func() time.Time
 	boot  func() string
 
@@ -192,6 +198,8 @@ type Service struct {
 	// seen is each repo's last state as the lists carry it, by id: what
 	// the watch compares against, and who it keeps an eye on.
 	seen map[string]string
+	// logged is the last line the watch wrote to the log about each repo.
+	logged map[string]string
 }
 
 // Config is what New needs.
@@ -200,11 +208,12 @@ type Config struct {
 	Units Units
 	Host  Host
 	Store Store
-	// Exe is the daemon binary, and Caps the unit's cap lines
-	// (walls.Caps.Lines).
-	Exe, Caps string
-	Now       func() time.Time
-	Boot      func() string
+	// Exe is the daemon binary, and Caps the unit's cap lines as they are
+	// now (walls.Caps.Lines); nil for none.
+	Exe  string
+	Caps func() string
+	Now  func() time.Time
+	Boot func() string
 }
 
 // New makes the service. It writes nothing: Ensure writes the template.
@@ -215,9 +224,12 @@ func New(c Config) *Service {
 	if c.Boot == nil {
 		c.Boot = bootID
 	}
+	if c.Caps == nil {
+		c.Caps = func() string { return "" }
+	}
 	return &Service{
 		paths: c.Paths, units: c.Units, host: c.Host, store: c.Store, exe: c.Exe, caps: c.Caps,
-		now: c.Now, boot: c.Boot, locks: map[string]*sync.Mutex{}, seen: map[string]string{},
+		now: c.Now, boot: c.Boot, locks: map[string]*sync.Mutex{}, seen: map[string]string{}, logged: map[string]string{},
 	}
 }
 
@@ -269,10 +281,12 @@ func (s *Service) Do(id, action string, who Who) (string, Status, error) {
 	l.Lock()
 	msg, err := act(s, repo, who)
 	l.Unlock()
+	// Read again even after an error: a restart that stopped the server and
+	// could not start it has changed what the lists must show.
+	st := s.publish(repo, true)
 	if err != nil {
-		return "", Status{}, err
+		return "", st, err
 	}
-	st := s.publish(repo)
 	if who.Kind == Person {
 		s.host.Tell(id, fmt.Sprintf("%s: %s did this on the page. Nothing for you to do; dev_server status shows it.", msg, who.Name))
 	}
@@ -292,14 +306,17 @@ func (s *Service) start(repo Repo, who Who) (string, error) {
 	case unit.Active == "deactivating":
 		return "", refuse(NotRead, "%s's dev server is stopping; try again in a moment", repo.Name)
 	}
-	if err := s.launch(repo); err != nil {
+	next, err := s.gate(repo, "start")
+	if err != nil {
+		return "", err
+	}
+	if err := s.run(repo, next); err != nil {
 		return "", err
 	}
 	if err := s.saveWanted(repo.ID, true, "start", who, true); err != nil {
 		return "", err
 	}
-	command, _, _ := s.host.Command(repo.ID)
-	return fmt.Sprintf("Started %s's dev server (%s)", repo.Name, command), nil
+	return fmt.Sprintf("Started %s's dev server (%s)", repo.Name, next.command), nil
 }
 
 func (s *Service) alreadyRunning(repo Repo, unit UnitState) string {
@@ -310,28 +327,40 @@ func (s *Service) alreadyRunning(repo Repo, unit UnitState) string {
 	return fmt.Sprintf("%s's dev server is already running (%s)", repo.Name, portsText(ports.Own))
 }
 
-// launch is the start itself: the command, the ports, the walls, the spec
-// and the unit, in that order. Nothing is started when one of them says no.
-func (s *Service) launch(repo Repo) error {
+// next is what a start would run, once every gate has said yes.
+type next struct {
+	command string
+	walls   Walls
+}
+
+// gate is every check a start must pass, the boot's and a restart's too:
+// there is a command, the walls can be built, and nobody else holds the
+// repo's ports. It starts and stops nothing.
+func (s *Service) gate(repo Repo, action string) (next, error) {
 	command, _, err := s.host.Command(repo.ID)
 	if err != nil {
-		return refuse(NotRead, "%s's dev command could not be read: %v", repo.Name, err)
+		return next{}, refuse(NotRead, "%s's dev command could not be read: %v", repo.Name, err)
 	}
 	if command == "" {
-		return refuse(NoCommand, "%s has no dev command: none is saved and none was found in the repo's files. A person sets one in the repo's Hostnames… dialog.", repo.Name)
+		return next{}, refuse(NoCommand, "%s has no dev command: none is saved and none was found in the repo's files. A person sets one in the repo's Hostnames… dialog.", repo.Name)
 	}
 	walls, err := s.host.Walls(repo)
 	if err != nil {
-		return refuse(Walled, "%s's dev server was not started: %v", repo.Name, err)
+		return next{}, refuse(Walled, "%s's dev server was not started: %v", repo.Name, err)
 	}
 	ports, err := s.host.Ports(repo.ID, walls.Mode != "")
 	if err != nil {
-		return refuse(NotRead, "who holds %s's ports could not be read, so no second server is risked: %v", repo.Name, err)
+		return next{}, refuse(NotRead, "who holds %s's ports could not be read, so no second server is risked: %v", repo.Name, err)
 	}
 	if ports.Held != nil {
-		return heldRefusal(repo, *ports.Held, "start")
+		return next{}, heldRefusal(repo, *ports.Held, action)
 	}
-	if err := s.writeSpec(repo, command, walls); err != nil {
+	return next{command: command, walls: walls}, nil
+}
+
+// run is the start itself: the spec, the template and the unit.
+func (s *Service) run(repo Repo, n next) error {
+	if err := s.writeSpec(repo, n.command, n.walls); err != nil {
 		return err
 	}
 	if err := s.ensureTemplate(); err != nil {
@@ -342,6 +371,19 @@ func (s *Service) launch(repo Repo) error {
 	if err := s.units.Start(unit); err != nil {
 		return fmt.Errorf("%s's dev server did not start: %w", repo.Name, err)
 	}
+	return nil
+}
+
+// halt stops the repo's unit and clears the failed mark a slow stop
+// leaves: a server that did not go within the unit's stop timeout is
+// killed, which systemd calls failed, and a stopped server is not a failed
+// one.
+func (s *Service) halt(repo Repo) error {
+	unit := s.paths.Unit(repo.ID)
+	if err := s.units.Stop(unit); err != nil {
+		return fmt.Errorf("%s's dev server did not stop: %w", repo.Name, err)
+	}
+	_ = s.units.ResetFailed(unit)
 	return nil
 }
 
@@ -370,8 +412,8 @@ func (s *Service) stop(repo Repo, who Who) (string, error) {
 		}
 		return fmt.Sprintf("%s's dev server was not running", repo.Name), s.saveWanted(repo.ID, false, "stop", who, false)
 	}
-	if err := s.units.Stop(s.paths.Unit(repo.ID)); err != nil {
-		return "", fmt.Errorf("%s's dev server did not stop: %w", repo.Name, err)
+	if err := s.halt(repo); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf("Stopped %s's dev server", repo.Name), s.saveWanted(repo.ID, false, "stop", who, true)
 }
@@ -384,30 +426,34 @@ func (s *Service) heldBySession(repo Repo) *Holder {
 	return ports.Held
 }
 
-// restart stops the unit's server and starts it again. A server a session
-// runs cannot be restarted from here.
+// restart stops the unit's server and starts it again. Every gate is
+// passed before anything is stopped: a restart that would be refused
+// leaves the running server running.
 func (s *Service) restart(repo Repo, who Who) (string, error) {
 	unit, err := s.unitState(repo)
 	if err != nil {
 		return "", err
 	}
-	if unit.Dead() {
-		if held := s.heldBySession(repo); held != nil {
-			return "", heldRefusal(repo, *held, "restart")
-		}
-	} else if err := s.units.Stop(s.paths.Unit(repo.ID)); err != nil {
-		return "", fmt.Errorf("%s's dev server did not stop: %w", repo.Name, err)
-	}
-	if err := s.launch(repo); err != nil {
-		// What was running is stopped now and nothing took its place.
-		_ = s.saveWanted(repo.ID, false, "stop", who, !unit.Dead())
+	next, err := s.gate(repo, "restart")
+	if err != nil {
 		return "", err
+	}
+	if !unit.Dead() {
+		if err := s.halt(repo); err != nil {
+			return "", err
+		}
+	}
+	if err := s.run(repo, next); err != nil {
+		if unit.Dead() {
+			return "", err
+		}
+		saved := s.saveWanted(repo.ID, false, "stop", who, true)
+		return "", errors.Join(fmt.Errorf("%s's dev server was stopped and did not start again: %w", repo.Name, err), saved)
 	}
 	if err := s.saveWanted(repo.ID, true, "restart", who, true); err != nil {
 		return "", err
 	}
-	command, _, _ := s.host.Command(repo.ID)
-	return fmt.Sprintf("Restarted %s's dev server (%s)", repo.Name, command), nil
+	return fmt.Sprintf("Restarted %s's dev server (%s)", repo.Name, next.command), nil
 }
 
 // unitState asks systemd. No answer refuses the action: "I could not ask"

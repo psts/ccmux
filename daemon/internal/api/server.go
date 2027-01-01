@@ -93,6 +93,9 @@ type Server struct {
 	cleaningTasks   map[int64]bool
 	// todos is every repo's to-do list (todos.go); nil answers 503 on its
 	// routes. todoKeys names the list a folder's items go on.
+	// dev is the repos' dev servers (devserver.go); nil on a daemon that
+	// runs none.
+	dev      devServers
 	todos    *todos.Book
 	todoKeys *todos.Keys
 
@@ -557,7 +560,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /v1/workspaces/{id}/hostnames", s.hostnamesRoute(s.putHostnames))
 	mux.HandleFunc("GET /v1/workspaces/{id}/port-suggestions", s.scoped(s.portSuggestions))
 	mux.HandleFunc("GET /v1/workspaces/{id}/listeners", s.scoped(s.listeners))
-	mux.HandleFunc("POST /v1/workspaces/{id}/dev-server", s.scoped(s.devServer))
+	s.devServerRoutes(mux)
 	mux.HandleFunc("GET /v1/workspaces/{id}/files", s.scoped(s.getFile))
 	mux.HandleFunc("PUT /v1/workspaces/{id}/files", s.scoped(s.putFile))
 	mux.HandleFunc("GET /v1/workspaces/{id}/dir", s.scoped(s.listDir))
@@ -1117,32 +1120,6 @@ func (s *Server) putHostnames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.hostnamesSaved()
-	writeJSON(w, http.StatusOK, ws)
-}
-
-// devServer starts or stops the workspace's dev-server pane.
-func (s *Server) devServer(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Action string `json:"action"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	var ws *model.Workspace
-	var err error
-	switch req.Action {
-	case "start":
-		ws, err = s.mgr.StartDevServer(r.PathValue("id"))
-	case "stop":
-		ws, err = s.mgr.StopDevServer(r.PathValue("id"))
-	default:
-		writeError(w, http.StatusBadRequest, "action must be start or stop")
-		return
-	}
-	if err != nil {
-		writeWorkspaceError(w, err)
-		return
-	}
 	writeJSON(w, http.StatusOK, ws)
 }
 

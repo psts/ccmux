@@ -17,9 +17,9 @@ import (
 // up the least useful thing still left. What each agent does goes first,
 // then the agents' names, then the end of each owns line a step at a time,
 // then the owns lines and what each of the reader's keys is for, then the
-// sessions' names. The reader's rule and its keys' names are in every form:
-// list_peers has the keys too, but a session that was never told it has one
-// does not look. When not even the last one fits it is sent anyway, and the
+// sessions' names. The reader's rule, its keys' names and the line about its
+// repo's dev server are in every form: list_peers has them too, but a
+// session that was never told it has one does not look. When not even the last one fits it is sent anyway, and the
 // carrier cuts a line that only points at list_peers.
 //
 // room is counted in bytes, which is never fewer than the characters a
@@ -30,11 +30,11 @@ func Fit(r Reader, sessions []Session, shared string, agents []Agent, room int) 
 		if len(out) <= room {
 			break
 		}
-		out = sessionsShort(r, sessions, f.owns) + partnersParagraph(r, f.partnerFull) + docsParagraph(r, f.partnerFull) + keysParagraph(r, f.keyNotes) + loginsParagraph(r) + tunnelsParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
+		out = sessionsShort(r, sessions, f.owns) + partnersParagraph(r, f.partnerFull) + docsParagraph(r, f.partnerFull) + devServerParagraph(r, f.partnerFull) + keysParagraph(r, f.keyNotes) + loginsParagraph(r) + tunnelsParagraph(r, f.keyNotes) + sharedShort(shared) + agentsShort(agents, f.agentNames)
 	}
 	if len(out) > room && len(r.Tunnels) > 0 {
 		last := shorterForms[len(shorterForms)-1]
-		out = sessionsShort(r, sessions, last.owns) + partnersParagraph(r, last.partnerFull) + docsParagraph(r, last.partnerFull) + keysParagraph(r, last.keyNotes) + loginsParagraph(r) + tunnelsCountParagraph(r) + sharedShort(shared) + agentsShort(agents, last.agentNames)
+		out = sessionsShort(r, sessions, last.owns) + partnersParagraph(r, last.partnerFull) + docsParagraph(r, last.partnerFull) + devServerParagraph(r, last.partnerFull) + keysParagraph(r, last.keyNotes) + loginsParagraph(r) + tunnelsCountParagraph(r) + sharedShort(shared) + agentsShort(agents, last.agentNames)
 	}
 	return out
 }

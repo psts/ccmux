@@ -75,8 +75,7 @@ func defaultPaneTitles() map[string]bool {
 
 // applyPaneTitleSignal folds one tmux signal (kind "pane-title" or
 // "pane-command") into the pane and re-derives its title; a real change
-// persists and broadcasts so lenses refresh. The dev-server pane keeps its
-// purposeful "dev ▸ …" title.
+// persists and broadcasts so lenses refresh.
 // repurposedPane handles a foreground that is not a shell, not the pane's
 // session program, and has no session behind it: the pane has been given to
 // other work. Whatever Claude used to live here is history, and history is
@@ -115,14 +114,6 @@ func (m *Manager) applyPaneTitleSignal(wsID, paneID, kind, value string) {
 	} else {
 		p.RawCommand = value
 		m.starting.confirm(wsID, p) // clears the start marks only when a harness is in the foreground
-	}
-	if p.DevServer {
-		// The dev pane records the raw COMMAND signal — the ▶ restart path
-		// reads atBareShell(p) to tell a crashed server from a running one —
-		// but keeps its purposeful "dev ▸ …" title, and skips the session
-		// bookkeeping below: a dev pane never hosts a Claude session.
-		m.mu.Unlock()
-		return
 	}
 	// The same command signal that renames a pane also reveals a Claude that
 	// exited, so dormancy is recomputed here rather than polled for.

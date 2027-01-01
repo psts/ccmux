@@ -137,6 +137,18 @@ shows what this host allows with the command that fixes what it lacks.
       never in its own `AllowedLoopbackPorts`: `srtwrap`'s `socat` would take
       the port inside so its server could not bind, and what the `socat`
       reaches on the host is the relay back into the same sandbox.
+  - **A repo's dev server runs behind its repo's walls (task #402,
+    `cmd/ccmuxd/devsandbox.go`, [dev-server.md](dev-server.md)):** it is its
+    own unit, walled as a session of the repo that is nobody's (the repo's
+    mode, no GitHub push, no ssh, no Claude login), through a pane-style spec
+    (`<state>/pane-sandbox/dev-<hash>.sandbox.json`). Its `dev-mux.sock`
+    comes first in the repo's dev-mux list, and a `devhost.Relay` of its own
+    makes each mapped port that answers inside answer on `127.0.0.1:<port>`
+    here. The repo's own ports are never in its own `AllowedLoopbackPorts`.
+    A walled session of the same repo reaches it on loopback only when the
+    port is in the repo's Allowed ports; nothing adds it by itself. A
+    hostname is never routed through a sandbox that carries its port out to
+    the host (`manager.socketsFor`).
   - **Host-side control socket:** `srtwrap` listens on
     `<runtime>/<id>.srt-ctl.sock` (`runner.Paths.ControlSocket(id)`, mode
     `0600`) on the host side only (in `Runtime`, outside writable `SocketDir`,

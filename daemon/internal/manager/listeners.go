@@ -52,23 +52,12 @@ func (m *Manager) StartListenerScan(interval time.Duration) {
 // changed — a HeldBy flip comes from another workspace's scan, so the diff
 // is on the routes, not just the workspace's own rows. Rows whose pane the
 // daemon does not know (closed since the process started, a foreign
-// daemon's pane) are dropped. Rows from a task worker's pane are not its
+// daemon's pane) are dropped, but for a repo's dev server unit, whose rows
+// are its repo's. Rows from a task worker's pane are not its
 // session's: they only mark their ports as held by a worker (taskserve.go).
 func (m *Manager) applyListeners(found []listeners.Listener) {
-	byWS := map[string][]model.Listener{}
-	taskPorts := map[int]bool{}
 	m.mu.Lock()
-	for _, l := range found {
-		e, p := m.findPaneLocked(l.PaneID)
-		switch {
-		case e == nil:
-			continue
-		case p.CreatedBy == taskRunner:
-			taskPorts[l.Port] = true // the worker's own servers, not its session's
-		default:
-			byWS[e.ws.ID] = append(byWS[e.ws.ID], model.Listener{Port: l.Port, Process: l.Process, PaneID: l.PaneID})
-		}
-	}
+	byWS, taskPorts := m.fileListenersLocked(found)
 	m.taskPorts = taskPorts
 	before := map[string]string{}
 	for id, e := range m.byID {
@@ -91,6 +80,30 @@ func (m *Manager) applyListeners(found []listeners.Listener) {
 	if len(changed) > 0 {
 		m.notifyDevhost()
 	}
+}
+
+// fileListenersLocked sorts a scan's rows: each workspace's own, and the
+// ports task workers hold. Called with m.mu held.
+func (m *Manager) fileListenersLocked(found []listeners.Listener) (map[string][]model.Listener, map[int]bool) {
+	byWS := map[string][]model.Listener{}
+	taskPorts := map[int]bool{}
+	for _, l := range found {
+		row := model.Listener{Port: l.Port, Process: l.Process, PaneID: l.PaneID}
+		e, p := m.findPaneLocked(l.PaneID)
+		switch {
+		case e == nil:
+			// The repo's dev server unit: no pane, but its ports are the
+			// repo's (manager/devserver.go).
+			if id, ok := model.DevServerWorkspace(l.PaneID); ok && m.byID[id] != nil {
+				byWS[id] = append(byWS[id], row)
+			}
+		case p.CreatedBy == taskRunner:
+			taskPorts[l.Port] = true // the worker's own servers, not its session's
+		default:
+			byWS[e.ws.ID] = append(byWS[e.ws.ID], row)
+		}
+	}
+	return byWS, taskPorts
 }
 
 // routeSignature is a change-detection key over what applyListeners can

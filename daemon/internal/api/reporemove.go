@@ -201,6 +201,13 @@ func (s *Server) emptyWorkspace(ws *model.Workspace) error {
 	if err := s.endSessionsOf(ws); err != nil {
 		return err
 	}
+	// Its dev server goes with it: the unit is stopped here, so a server
+	// that will not stop keeps its repo, where it can be seen.
+	if s.dev != nil && ws.Agent == "" {
+		if err := s.dev.Forget(ws.ID); err != nil {
+			return fmt.Errorf("its dev server: %w", err)
+		}
+	}
 	return s.pauseAgentSchedules(ws)
 }
 

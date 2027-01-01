@@ -50,3 +50,17 @@ test("the menu links only names that have an address, saying where they route", 
   ]);
   assert.deepEqual(H.links(null), []);
 });
+
+test("the dev command is sent only when it was changed here", () => {
+  const ws = { devCommand: "make dev" };
+  const cmd = H.commandField(ws, null);
+  assert.deepEqual([cmd.saved, cmd.value], ["make dev", "make dev"]);
+  assert.deepEqual(H.saveBody([{ name: "a", port: 1 }], cmd), { hostnames: [{ name: "a", port: 1 }] });
+  assert.deepEqual(H.saveBody([], { ...cmd, value: " make dev " }), { hostnames: [] }, "the same command with spaces around it is no change");
+  assert.deepEqual(H.saveBody([], { ...cmd, value: "pnpm dev" }), { hostnames: [], devCommand: "pnpm dev" });
+  assert.deepEqual(H.saveBody([], { ...cmd, value: "" }), { hostnames: [], devCommand: "" });
+  assert.deepEqual(H.saveBody([], null), { hostnames: [] });
+  const none = H.commandField({}, { detectedCommand: "" });
+  assert.match(none.hint, /None was found/);
+  assert.equal(H.commandField({}, { detectedCommand: "npm run dev" }).placeholder, "npm run dev");
+});

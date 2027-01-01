@@ -270,12 +270,11 @@ function syncPaneTitles() {
     // tmux's first command signal), so the harness bar re-derives from every
     // registry refresh — the firehose fires one for exactly this change.
     if (!!q.atShell !== !!p.atShell || !!q.dormant !== !!p.dormant ||
-        !!q.devServer !== !!p.devServer || (q.harness || "") !== (p.harness || "") ||
+        (q.harness || "") !== (p.harness || "") ||
         (q.agent || "") !== (p.agent || "") || (q.agentVersion || "") !== (p.agentVersion || "") ||
         (q.claudeUpdate || "") !== (p.claudeUpdate || "")) {
       p.atShell = q.atShell;
       p.dormant = q.dormant;
-      p.devServer = q.devServer;
       p.harness = q.harness;
       p.agent = q.agent;
       p.agentVersion = q.agentVersion;
@@ -714,21 +713,13 @@ function openWsMenu(ws, x, y) {
   showMenuAt(menu, x, y);
 }
 
-// addLiveEntries adds an awake session's rows to its menu: hostnames, the dev
-// server, and Close Session.
+// addLiveEntries adds an awake session's rows to its menu: hostnames and
+// Close Session.
 function addLiveEntries(add, sep, ws) {
   add("Hostnames…", () => openHostnamesModal(ws));
+  // A repo's dev server is started and stopped on the thread page: ccmux
+  // runs it as a unit of its own, not in a pane here (docs/dev-server.md).
   const hostnames = ws.hostnames || [];
-  if (hostnames.length) {
-    // "Running" is the pane existing AND the port answering — same rule as
-    // the Mac lens's ▶/■. A crashed server's pane survives at a shell, so
-    // both entries show there (Start re-types the command into that pane,
-    // daemon-side). A server started by hand keeps Start visible too.
-    const paneRunning = (ws.panes || []).some((p) => p.devServer);
-    const listening = hostnames.some((h) => h.listening);
-    if (!(paneRunning && listening)) add("Start Dev Server", () => setDevServer(ws.id, true));
-    if (paneRunning) add("Stop Dev Server", () => setDevServer(ws.id, false));
-  }
   for (const h of hostnames.filter((h) => h.url)) {
     add(`${h.listening ? "●" : "○"} ${h.name} : ${h.port}${hostnameWhere(h)}`, () => window.open(h.url, "_blank"));
   }
@@ -828,16 +819,6 @@ function openClosedWindowMenu(win, x, y) {
   menuButton(menu, "Open here", () => window.ccmuxPage.openClosed(win, "here"));
   menuButton(menu, "Open in new window", () => window.ccmuxPage.openClosed(win, "new"));
   showMenuAt(menu, x, y);
-}
-
-async function setDevServer(id, start) {
-  const r = await fetch(`/v1/workspaces/${id}/dev-server`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ action: start ? "start" : "stop" }),
-  });
-  if (!r.ok) alert("dev server: " + (await r.text()));
-  fetchWorkspaces();
 }
 
 // hostnameWhere: suffix after "name : port" for a name that routes elsewhere
@@ -1800,7 +1781,7 @@ function tabClose(p) {
 // daemon sends a pane-closed frame, whatever the onMessage case suggests.
 async function closePaneTab(p) {
   const name = p.title || p.harness || "this tab";
-  if ((p.harness || p.devServer) && !confirm(`Close "${name}"? What runs in it stops.`)) return;
+  if (p.harness && !confirm(`Close "${name}"? What runs in it stops.`)) return;
   const wsId = state.wsId;
   try {
     const r = await fetch(`/v1/workspaces/${wsId}/panes/${p.id}`, { method: "DELETE" });
@@ -1824,9 +1805,8 @@ function neighbourPane(paneId) {
 
 // tabIcon is the glyph a tab shows for what runs in it: the harness's icon
 // from Settings (✳ claude, ⌬ opencode, …), its first letter when it has none,
-// ▶ for the dev server, and >_ for a plain terminal. A phone shows only this.
+// and >_ for a plain terminal. A phone shows only this.
 function tabIcon(p) {
-  if (p.devServer) return "▶";
   if (!p.harness) return ">_";
   return state.harnessIcons[p.harness] || p.harness.charAt(0).toUpperCase();
 }
@@ -1970,7 +1950,7 @@ async function updateHarnessBar() {
     return;
   }
   window.ccmuxAgentChat.hide();
-  if (!p || p.devServer || !(p.atShell || p.dormant)) { setHarnessBar(false); return; }
+  if (!p || !(p.atShell || p.dormant)) { setHarnessBar(false); return; }
   const ws = state.workspaces.find((w) => w.id === state.wsId);
   let cfg;
   try {

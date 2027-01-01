@@ -25,18 +25,25 @@ func (s *Service) Status(id string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return s.status(repo), nil
+	return s.status(repo, true), nil
 }
 
 // status never fails: what could not be read is in Why, and a unit that
-// could not be read is Unknown.
-func (s *Service) status(repo Repo) Status {
-	st := Status{State: Stopped}
+// could not be read is Unknown. held says to look who else holds the
+// repo's ports when its own unit is dead, which the watch's passes skip:
+// it can mean a connection to every session of the repo.
+func (s *Service) status(repo Repo, held bool) (st Status) {
+	st = Status{State: Stopped}
 	var cmdErr error
 	st.Command, st.Source, cmdErr = s.host.Command(repo.ID)
-	if rec, err := s.store.Load(repo.ID); err == nil {
-		st.Wanted, st.Last = rec.Wanted, rec.Last
-	}
+	rec, recErr := s.store.Load(repo.ID)
+	st.Wanted, st.Last = rec.Wanted, rec.Last
+	defer func() {
+		// The last word: a record that could not be read is never "off".
+		if recErr != nil {
+			st.unread, st.Why = true, "whether it should run, and who changed it last, could not be read: "+recErr.Error()
+		}
+	}()
 	if s.units == nil {
 		st.Why = "this daemon runs no dev servers: " + s.paths.Off
 		return st
@@ -47,7 +54,7 @@ func (s *Service) status(repo Repo) Status {
 		return st
 	}
 	if unit.Dead() {
-		s.deadStatus(repo, unit, &st)
+		s.deadStatus(repo, unit, held, &st)
 		if cmdErr != nil {
 			st.Why = "its dev command could not be read: " + cmdErr.Error()
 		}
@@ -77,10 +84,13 @@ func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
 
 // deadStatus fills in a unit that does not run: how it ended, who holds
 // its ports instead, and what stands in the way of a start.
-func (s *Service) deadStatus(repo Repo, unit UnitState, st *Status) {
+func (s *Service) deadStatus(repo Repo, unit UnitState, held bool, st *Status) {
 	if unit.Active == "failed" {
 		st.State, st.Result, st.ExitCode = Failed, unit.Result, unit.ExitStatus
 		st.Tail, _ = tail(s.paths.Log(repo.ID), tailLines)
+	}
+	if !held {
+		return
 	}
 	if ports, err := s.host.Ports(repo.ID, false); err == nil && ports.Held != nil {
 		st.Held = ports.Held
@@ -115,18 +125,27 @@ func stateOf(unit UnitState, ports []int, now time.Time) string {
 }
 
 // listed is the part of a state the lists carry for every repo: enough for
-// a dot and a menu entry. Nil for a repo with nothing to show.
+// a dot and a menu entry. Nil for a repo whose server is off and meant to
+// be: the watch then stops asking systemd about it. A server a session
+// runs by hand reads stopped here, since only a full read finds it.
 func listed(st Status) *Status {
-	if st.State == Stopped && !st.Wanted && st.Last == nil {
+	state := st.State
+	if state == External {
+		state = Stopped
+	}
+	if state == Stopped && !st.Wanted {
 		return nil
 	}
-	return &Status{State: st.State, Ports: st.Ports, Wanted: st.Wanted, Last: st.Last, ExitCode: st.ExitCode, Held: st.Held, Stale: st.Stale}
+	return &Status{State: state, Ports: st.Ports, Wanted: st.Wanted, Last: st.Last, ExitCode: st.ExitCode, Walls: st.Walls, Stale: st.Stale}
 }
 
 // publish reads a repo's state and hands it to the lists when it differs
 // from what they were last given.
-func (s *Service) publish(repo Repo) Status {
-	st := s.status(repo)
+func (s *Service) publish(repo Repo, held bool) Status {
+	st := s.status(repo, held)
+	if st.unread {
+		return st // the lists keep what they have: nothing is built from a failed read
+	}
 	short := listed(st)
 	sig, _ := json.Marshal(short)
 	s.mu.Lock()

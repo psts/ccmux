@@ -2,10 +2,24 @@ package devserver
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
+
+// devExecSpec makes this test binary stand in for `ccmuxd dev-exec`: a
+// test that needs Exec in a process of its own starts itself with it set.
+const devExecSpec = "CCMUX_TEST_DEV_EXEC_SPEC"
+
+func TestMain(m *testing.M) {
+	if spec := os.Getenv(devExecSpec); spec != "" {
+		os.Exit(Exec(spec))
+	}
+	os.Exit(m.Run())
+}
 
 func writeTestSpec(t *testing.T, spec Spec) string {
 	t.Helper()
@@ -84,5 +98,68 @@ func TestParseUnitState(t *testing.T) {
 	}
 	if st := parseUnitState("ActiveEnterTimestamp=\n"); st.Active != "" || !st.Since.IsZero() {
 		t.Errorf("empty answer = %+v", st)
+	}
+}
+
+// waitFor polls until ok says yes, and fails the test after five seconds.
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if ok() {
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for %s", what)
+}
+
+func TestExecPassesAStopOnAndEndsClean(t *testing.T) {
+	path := writeTestSpec(t, Spec{Command: `echo $$ > pid; echo up; exec sleep 60`})
+	dir := filepath.Dir(path)
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = append(os.Environ(), devExecSpec+"="+path)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	logged := func() string { b, _ := os.ReadFile(filepath.Join(dir, "log")); return string(b) }
+	waitFor(t, "the command to come up", func() bool { return strings.Contains(logged(), "up\n") })
+	pid, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("dev-exec ended a stop with %v, want exit 0", err)
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("dev-exec did not end after SIGTERM")
+	}
+	if _, err := os.Stat("/proc/" + strings.TrimSpace(string(pid))); !os.IsNotExist(err) {
+		t.Errorf("the command (pid %s) outlived the stop: %v", strings.TrimSpace(string(pid)), err)
+	}
+	if !strings.HasSuffix(logged(), "ccmux: stopped\n") {
+		t.Errorf("log does not end with the stop:\n%s", logged())
+	}
+}
+
+func TestALogThatCannotBeWrittenDoesNotFailTheCommand(t *testing.T) {
+	log, err := openLog(filepath.Join(t.TempDir(), "log"), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log.f.Close() // every write fails from here on
+	for i := 0; i < 3; i++ {
+		if n, err := log.Write([]byte("hello\n")); n != 6 || err != nil {
+			t.Fatalf("write %d = %d, %v: a failed log write must not reach the command's pipe", i, n, err)
+		}
+	}
+	if !log.failed {
+		t.Error("the failure was not noted")
 	}
 }

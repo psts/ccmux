@@ -182,6 +182,13 @@ type Manager struct {
 	// srt-walled interactive sessions belonging to wsID (lead first). Wired at
 	// startup when session runners are on.
 	WorkspaceDevMux func(wsID string) []string
+	// DevMuxBridges, when set, reports whether the sandbox behind a dev-mux
+	// socket carries port out to the host. Such a socket answers on that
+	// port whoever serves it, so a hostname is never routed through it.
+	DevMuxBridges func(socket string, port int) bool
+	// DevServerGone, when set, is told a repo was removed or archived: its
+	// dev server unit is stopped and its files go (internal/devserver).
+	DevServerGone func(wsID string)
 
 	targetCacheMu sync.Mutex
 	targetCache   map[devhost.ForwardKey]cachedDevTarget
@@ -818,6 +825,7 @@ func (m *Manager) archiveIf(wsID string, stillTrue func(*entry) bool) (*model.Wo
 	}
 	m.forgetAgentStarts(wsID, e.ws.Group, panes) // nothing is "starting" in a dead session
 	m.cleanupWorkspaceSandboxes(panes, false)
+	m.devServerGone(wsID)
 	ctrl.Close()
 	_ = m.server.KillSession(session)
 	_ = m.store.SetWorkspaceStatus(wsID, model.StatusCold)
@@ -854,6 +862,7 @@ func (m *Manager) KillWorkspace(wsID string) error {
 	_ = m.server.KillSession(session)
 	m.forgetAgentStarts(wsID, group, panes)
 	m.cleanupWorkspaceSandboxes(panes, true)
+	m.devServerGone(wsID)
 	m.events.publish(Event{Kind: "workspace-removed", WorkspaceID: wsID})
 	// The workspace's window membership goes with it — GET /v1/windows serves
 	// workspaceIds straight from the table, so a leftover row is a ghost

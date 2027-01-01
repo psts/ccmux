@@ -32,6 +32,20 @@ host's network, so without it `PUT /v1/sandbox` switched the walls off and
   gated until it is put on a list. Never put a route there that starts,
   prompts or configures anything on a pane token alone, and read a handler
   for a mode that checks nothing before opening its path.
+- **One route starts something on a pane token alone:**
+  `POST /v1/panes/{id}/dev-server`, the repo's dev server
+  ([dev-server.md](dev-server.md)). The person asked for it (task #402), and
+  it is the only one. What keeps it narrow:
+  - the repo is the calling pane's own, read from the pane; the body cannot
+    name another;
+  - the command is the one saved for the repo or found in its files; a body
+    that carries anything but `action`, `by` and `lines` is refused with 400;
+  - a task builder, a role agent and a planner are refused, and so is a
+    caller whose session cannot be read;
+  - where the repo's sessions run behind walls, the server runs behind the
+    same walls, and a repo whose sandbox settings cannot be read starts
+    nothing.
+  Do not widen it and do not add a second such route.
 - **Only a plain path is ever open**: the mux matches escaped pieces, so
   `/v1/windows/w/agents/..%2F..%2F..%2Fhealth` is the agent route though it
   cleans to `/v1/health`.

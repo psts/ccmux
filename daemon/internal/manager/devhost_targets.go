@@ -57,6 +57,23 @@ func (m *Manager) workspaceDevMux(wsID string) []string {
 	return m.WorkspaceDevMux(wsID)
 }
 
+// socketsFor is the dev-mux sockets a port may be routed through: every
+// one but those whose sandbox carries the port out to the host. Behind
+// such a socket the port answers whether or not anything serves it, and
+// what answers is not the sandbox's own server.
+func (m *Manager) socketsFor(port int, sockets []string) []string {
+	if m.DevMuxBridges == nil {
+		return sockets
+	}
+	var out []string
+	for _, sock := range sockets {
+		if !m.DevMuxBridges(sock, port) {
+			out = append(out, sock)
+		}
+	}
+	return out
+}
+
 func (m *Manager) snapshotHostnames() []wsHostnameSnap {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -109,7 +126,7 @@ func (m *Manager) AllHostnameTargets() map[string]devhost.Target {
 	for _, snap := range snaps {
 		sockets := m.workspaceDevMux(snap.wsID)
 		for _, h := range snap.hostnames {
-			target := resolvePortTarget(h.Port, h.RoutePort(), h.HeldBy, snap.held, sockets)
+			target := resolvePortTarget(h.Port, h.RoutePort(), h.HeldBy, snap.held, m.socketsFor(h.Port, sockets))
 			out[h.Name] = target
 			m.storeCachedTarget(snap.wsID, h.Port, target)
 		}
@@ -131,7 +148,7 @@ func (m *Manager) ResolveWorkspaceTarget(wsID string, port int) devhost.Target {
 		return target
 	}
 	sockets := m.workspaceDevMux(wsID)
-	target := resolvePortTarget(port, routePort, heldBy, held, sockets)
+	target := resolvePortTarget(port, routePort, heldBy, held, m.socketsFor(port, sockets))
 	m.storeCachedTarget(wsID, port, target)
 	return target
 }
@@ -169,7 +186,7 @@ func (m *Manager) StampHostnameTargetRuntime(urlFor func(name string) string, li
 		stamps := make([]hostnameStamp, 0, len(snap.hostnames))
 		for _, h := range snap.hostnames {
 			routePort := h.RoutePort()
-			target := resolvePortTarget(h.Port, routePort, h.HeldBy, snap.held, sockets)
+			target := resolvePortTarget(h.Port, routePort, h.HeldBy, snap.held, m.socketsFor(h.Port, sockets))
 			m.storeCachedTarget(snap.wsID, h.Port, target)
 			listening := (routePort != 0 && snap.held[routePort]) || (!target.IsHeld() && listeningFor(h.Name, target))
 			stamps = append(stamps, hostnameStamp{name: h.Name, url: urlFor(h.Name), listening: listening})

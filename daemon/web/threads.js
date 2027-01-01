@@ -69,8 +69,19 @@
     call, shares: Shares, workspace: (id) => S.workspaces.find((w) => w.id === id) || null, changed: () => loadLists(),
     overlay: () => $("hosts-overlay"), sheet: () => $("hosts-sheet"), later: (fn, ms) => setTimeout(fn, ms),
   });
+  // A repo's dev server (threaddevserverctl.js): ccmux runs one per repo.
+  // Its line is on the repo's Dashboard, and Start / Stop in its menu.
+  const DevServer = window.ccmuxThreadDevServerCtl.create({
+    call, user: () => S.user, changed: () => { if (S.listed) schedule(); }, now: () => Date.now(), later: (fn, ms) => setTimeout(fn, ms),
+    openHostnames: (ws) => Hosts.open({ id: ws.id, name: ws.name }),
+    shown: (ws) => S.sel.kind === "dash" && S.sel.ws === ws.id,
+    fail: (text) => { S.note = text; drawAll(); },
+    overlay: () => $("devlog-overlay"), sheet: () => $("devlog-sheet"),
+  });
+  const devItems = (r) => { const ws = S.workspaces.find((w) => w.id === r.id); return ws && !ws.agent ? DevServer.menuItems(r, ws) : []; };
   const hostItems = (r) => [["Hostnames…", () => Hosts.open(r)],
-    ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id), (name) => Shares.isPublic(r.id, name)).map((l) => [l.label, () => window.open(l.url, "_blank")])];
+    ...window.ccmuxThreadHostnames.links(S.workspaces.find((w) => w.id === r.id), (name) => Shares.isPublic(r.id, name)).map((l) => [l.label, () => window.open(l.url, "_blank")]),
+    ...devItems(r)];
   // A repo's "What it owns…" and "Remove repo…" (threadrepoctl.js), a
   // group's "Role agents…" and an agent's "Schedules…" (threadagentsctl.js).
   const sessionsIn = (wsId) => S.sessions.filter((s) => s.workspaceId === wsId);
@@ -259,7 +270,7 @@
 
   // The 2-column Repo Dashboard and "+ Co-worker" modal (threaddashctl.js).
   const Dash = window.ccmuxThreadDashCtl.create({
-    box: () => $("repo-dash"),
+    box: () => $("repo-dash"), dev: DevServer,
     overlay: () => $("cw-overlay"),
     sheet: () => $("cw-sheet"),
     call, fetch: (url, init) => fetch(url, init), user: () => S.user, storage,
@@ -1962,7 +1973,7 @@
   const editable = (t) => !!t && (t.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(t.tagName));
 
   function onKey(e) {
-    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || RepoCtl.escape() || Agents.escape() || Sandbox.escape() || Keys.escape() || Settings.escape())) return;
+    if (e.key === "Escape" && (Passkeys.escape() || Notes.escape() || Dash.escape() || Caps.escape() || NewRepo.escape() || Hosts.escape() || DevServer.escape() || RepoCtl.escape() || Agents.escape() || Sandbox.escape() || Keys.escape() || Settings.escape())) return;
     if (e.key === "Escape" && S.menu) { S.menu = false; drawCommands(); return; }
     if (e.key === "Escape") closeReader(e);
     if (Reader.covers()) return; // a digit would answer a card nobody sees

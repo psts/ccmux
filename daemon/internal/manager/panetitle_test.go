@@ -46,14 +46,12 @@ func TestInitialPaneTitle(t *testing.T) {
 }
 
 // TestApplyPaneTitleSignal pins the runtime flow: tmux signals fold into the
-// pane, a real change persists + republishes, and the dev-server pane's
-// purposeful "dev ▸ …" title is never overwritten.
+// pane, and a real change persists + republishes.
 func TestApplyPaneTitleSignal(t *testing.T) {
 	m, st := devhostManager(t)
 	p := &model.Pane{ID: "pane-1", WorkspaceID: "w1"}
-	dev := &model.Pane{ID: "pane-2", WorkspaceID: "w1", DevServer: true, Title: "dev ▸ npm run dev"}
 	m.mu.Lock()
-	m.byID["w1"].ws.Panes = append(m.byID["w1"].ws.Panes, p, dev)
+	m.byID["w1"].ws.Panes = append(m.byID["w1"].ws.Panes, p)
 	m.mu.Unlock()
 
 	m.applyPaneTitleSignal("w1", "pane-1", "pane-command", "zsh")
@@ -80,12 +78,6 @@ func TestApplyPaneTitleSignal(t *testing.T) {
 				t.Fatalf("persisted title = %q, want Claude", lp.Title)
 			}
 		}
-	}
-
-	// The dev-server pane keeps its purposeful title.
-	m.applyPaneTitleSignal("w1", "pane-2", "pane-command", "node")
-	if dev.Title != "dev ▸ npm run dev" {
-		t.Fatalf("dev pane title = %q, want unchanged", dev.Title)
 	}
 
 	// Unknown pane / workspace: no panic, no effect.

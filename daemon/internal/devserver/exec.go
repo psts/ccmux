@@ -203,6 +203,8 @@ type cappedLog struct {
 	max  int64
 	f    *os.File
 	size int64
+	// failed says a write error was reported already.
+	failed bool
 }
 
 func openLog(path string, max int64) (*cappedLog, error) {
@@ -221,17 +223,29 @@ func openLog(path string, max int64) (*cappedLog, error) {
 	return &cappedLog{path: path, max: max, f: f, size: info.Size()}, nil
 }
 
+// Write never fails: the command's output comes through a pipe, and a
+// write error here would close it and kill the server at its next print.
+// What could not be written is dropped, and said once where the unit's own
+// output goes (the journal).
 func (l *cappedLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.write(p); err != nil && !l.failed {
+		l.failed = true
+		fmt.Fprintf(os.Stderr, "dev-exec: the log %s could not be written, output is dropped: %v\n", l.path, err)
+	}
+	return len(p), nil
+}
+
+func (l *cappedLog) write(p []byte) error {
 	if l.size+int64(len(p)) > l.max {
 		if err := l.halve(); err != nil {
-			return 0, err
+			return err
 		}
 	}
 	n, err := l.f.Write(p)
 	l.size += int64(n)
-	return n, err
+	return err
 }
 
 // halve keeps the newer half of the log, from the start of a line.

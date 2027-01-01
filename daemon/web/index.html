@@ -257,6 +257,11 @@
     <div id="hosts-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="Hostnames"></div>
   </div>
 
+  <!-- The end of a repo's dev server log (threaddevserverctl.js). -->
+  <div id="devlog-overlay" class="overlay hidden">
+    <div id="devlog-sheet" class="sheet" role="dialog" aria-modal="true" aria-label="Dev server log"></div>
+  </div>
+
   <!-- A repo's "What it owns…" (threadrepoctl.js). -->
   <div id="owns-overlay" class="overlay hidden">
     <div id="owns-sheet" class="sheet narrow" role="dialog" aria-modal="true" aria-label="What it owns"></div>
@@ -362,6 +367,8 @@
   <script src="/threadlive.js"></script>
   <script src="/threadmention.js"></script>
   <script src="/threadhostnamesctl.js"></script>
+  <script src="/threaddevserver.js"></script>
+  <script src="/threaddevserverctl.js"></script>
   <script src="/threadowns.js"></script>
   <script src="/threadmanage.js"></script>
   <script src="/threadrepoctl.js"></script>

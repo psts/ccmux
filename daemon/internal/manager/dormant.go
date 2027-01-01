@@ -26,7 +26,7 @@ func startsClaude(startupCmd string) bool {
 // isDormant is the whole rule, in the two facts a pane carries: the last thing
 // to run here was a Claude session, and a bare shell is running here now.
 func isDormant(p *model.Pane) bool {
-	if p.DevServer || !p.HostedClaude {
+	if !p.HostedClaude {
 		return false
 	}
 	return atBareShell(p)

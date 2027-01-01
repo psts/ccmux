@@ -120,7 +120,6 @@ func TestRestartEligibilityFromThePane(t *testing.T) {
 	}{
 		{"a plain hosted Claude pane", model.Pane{ID: "p", HostedClaude: true, StartupCommand: "claude"}, true},
 		{"an agent pane", model.Pane{ID: "p", HostedClaude: true, StartupCommand: "claude", Agent: "radar"}, false},
-		{"a dev-server pane", model.Pane{ID: "p", HostedClaude: true, StartupCommand: "claude", DevServer: true}, false},
 		{"never hosted a Claude", model.Pane{ID: "p", StartupCommand: "claude"}, false},
 		{"a startup command that is not Claude", model.Pane{ID: "p", HostedClaude: true, StartupCommand: "pnpm dev"}, false},
 	}

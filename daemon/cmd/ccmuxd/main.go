@@ -34,6 +34,7 @@ import (
 	"ccmux.dev/ccmuxd/internal/agent"
 	"ccmux.dev/ccmuxd/internal/api"
 	"ccmux.dev/ccmuxd/internal/devhost"
+	"ccmux.dev/ccmuxd/internal/devserver"
 	"ccmux.dev/ccmuxd/internal/harness"
 	"ccmux.dev/ccmuxd/internal/hooks"
 	"ccmux.dev/ccmuxd/internal/hub"
@@ -97,6 +98,7 @@ func runDaemon() {
 	refreshHour := flag.Int("session-refresh-hour", 0, "the local hour from which each night every person's session that started before it is started again, on the same conversation, at its first idle moment with a cold cache, so it picks up Claude Code, plugins and skills installed since (-1 never; an update to what a session runs restarts it either way)")
 	flag.Duration("session-refresh-after", 0, "no longer used: sessions restart nightly (-session-refresh-hour); accepted so an old unit line still starts")
 	jobPrefix := flag.String("job-unit-prefix", "", "name of the systemd user unit template jobs (a thread's merge, a queued task's merge and tidy-up) run under (<prefix>@.service; default "+jobs.DefaultPrefix+"); a second daemon on this host passes its own name, and a scratch daemon (CCMUXD_ROOT) that passes none runs no jobs")
+	devUnitPrefix := flag.String("dev-unit-prefix", "", "name of the systemd user unit template the repos' dev servers run under (<prefix>@.service; default "+devserver.DefaultPrefix+"); a second daemon on this host passes its own name, and a scratch daemon (CCMUXD_ROOT) that passes none runs no dev servers")
 	peersShimPath := flag.String("peers-shim", "", "ccmux-peers binary session runners load as their bus shim (default: the one beside this binary, else on the PATH)")
 	codexAcpPath := flag.String("codex-acp", "", "codex-acp binary for Codex co-worker sessions (default: auto-detected from PATH and ~/.local/bin)")
 	proxyUnit := flag.String("llm-proxy-unit", "", "name of the systemd user unit the LLM proxy runs under (default "+llmProxyUnitDefault+"; a second daemon on this host passes its own name, and \""+llmProxyInProcess+"\" keeps the proxy inside the daemon, where a daemon restart cuts replies being streamed)")
@@ -245,7 +247,7 @@ func runDaemon() {
 	apiSrv.SetRepoSandbox(st)
 	tunnelMgr := wireTunnels(ctx, st, apiSrv)
 	defer tunnelMgr.StopAll()
-	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, llm: llmSvc, prefix: *runnerPrefix, shim: *peersShimPath, codexAcp: *codexAcpPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
+	jobWires := wireRunners(ctx, runnerWiring{st: st, agents: agentStore, api: apiSrv, mgr: mgr, peers: peersSvc, llm: llmSvc, prefix: *runnerPrefix, shim: *peersShimPath, codexAcp: *codexAcpPath, worktrees: *worktreesDir, jobPrefix: *jobPrefix, devPrefix: *devUnitPrefix, refreshHour: *refreshHour, chromePoolURL: *chromePoolURL, tunnels: tunnelMgr})
 	// Repo sessions write their own shared/<repo>/ folder without asking;
 	// joins after this are granted as they happen (window notices).
 	go apiSrv.GrantSharedFolders()

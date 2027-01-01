@@ -2,8 +2,9 @@
 // from its right-click menu. It lists the repo's dev host names and their
 // ports, what the repo's processes listen on right now (read again every
 // two seconds while it is open), and saves the names. What a row means is
-// threadhostnames.js. The dev command is not here: nothing on this page
-// starts a dev server, and a save that leaves it out keeps the saved one.
+// threadhostnames.js. The repo's dev command is set here too (ccmux runs it
+// as the repo's dev server, threaddevserverctl.js): a save sends it only
+// when it was changed, and one that leaves it out keeps the saved one.
 (() => {
   "use strict";
   const H = window.ccmuxThreadHostnames;
@@ -25,20 +26,23 @@
   // d.overlay() and d.sheet() are its elements, d.later(fn, ms) its timer,
   // d.shares the public shares (threadpublicctl.js).
   function create(d) {
-    const st = { ws: null, rows: [], live: [], error: "", busy: false, gen: 0 };
+    const st = { ws: null, rows: [], live: [], cmd: null, error: "", busy: false, gen: 0 };
 
     async function open(r) {
       const ws = d.workspace(r.id) || { id: r.id, name: r.name };
       const gen = ++st.gen;
       d.shares.forget();
       d.shares.load();
-      Object.assign(st, { ws, rows: H.startRows(ws, null), live: [], error: "", busy: false });
+      Object.assign(st, { ws, rows: H.startRows(ws, null), live: [], cmd: H.commandField(ws, null), error: "", busy: false });
       d.overlay().classList.remove("hidden");
       draw();
       const got = await d.call("GET", `/v1/workspaces/${enc(ws.id)}/port-suggestions`).catch(() => null);
       if (gen !== st.gen) return;
       if (!(ws.hostnames || []).length && got) st.rows = H.startRows(ws, got);
       st.live = got ? got.listening || [] : null;
+      // What was typed meanwhile stays: only the hint and the placeholder
+      // come from the answer.
+      st.cmd = { ...H.commandField(ws, got), value: st.cmd.value };
       draw();
       poll(gen);
     }
@@ -65,7 +69,7 @@
       if (st.busy) return;
       st.busy = true;
       try {
-        await d.call("PUT", `/v1/workspaces/${enc(st.ws.id)}/hostnames`, { hostnames: parsed.hostnames });
+        await d.call("PUT", `/v1/workspaces/${enc(st.ws.id)}/hostnames`, H.saveBody(parsed.hostnames, st.cmd));
         close();
         d.changed();
       } catch (e) {
@@ -81,12 +85,20 @@
       const body = add(el("div", "sheet-body hn-body"),
         el("p", "hn-crumb", "Dev host names served over the tailnet. Each name goes to the port its app binds on its own."),
         rowList(), button("+ Add a name", "hn-link", () => { st.rows = [...st.rows, { name: "", port: "" }]; draw(); }),
-        el("div", "hn-label", "Listening now"), add(el("ul", "hn-live")), el("p", "hn-error hidden"),
+        el("div", "hn-label", "Listening now"), add(el("ul", "hn-live")),
+        el("div", "hn-label", "Dev command"), commandInput(), el("p", "hn-crumb hn-cmd-hint", st.cmd.hint), el("p", "hn-error hidden"),
         add(el("div", "hn-actions"), button("Save", "primary", save)));
       add(sheet, head, body);
       drawLive();
       drawShares();
       drawError();
+    }
+
+    function commandInput() {
+      const input = el("input", "nr-input hn-cmd");
+      Object.assign(input, { placeholder: st.cmd.placeholder, spellcheck: false, value: st.cmd.value, title: "What ccmux runs as this repo's dev server" });
+      input.oninput = () => { st.cmd.value = input.value; };
+      return input;
     }
 
     function rowList() {

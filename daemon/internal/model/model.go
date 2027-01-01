@@ -6,6 +6,7 @@ package model
 
 import (
 	"encoding/json"
+	"strings"
 
 	"ccmux.dev/ccmuxd/internal/gitstatus"
 )
@@ -148,10 +149,15 @@ type Workspace struct {
 	// Listeners is runtime-only: the ports this workspace's panes hold right
 	// now, from the daemon's socket scan. Never persisted.
 	Listeners []Listener `json:"listeners,omitempty"`
-	// DevCommand starts this workspace's dev server (the ▶ on a hostname row).
-	// Empty = resolve by detection (portdetect.DetectCommand) at start time;
-	// set = the user's explicit override from the Hostnames sheet.
+	// DevCommand starts this repo's dev server (internal/devserver). Empty =
+	// resolve by detection (portdetect.DetectCommand) at start time; set =
+	// the person's explicit override from the Hostnames dialog.
 	DevCommand string `json:"devCommand,omitempty"`
+	// DevServer is the repo's dev server as the lists carry it (its state,
+	// ports and last change; internal/devserver's Status, already encoded).
+	// Runtime-only, stamped by the daemon; absent for a repo whose server is
+	// off.
+	DevServer json.RawMessage `json:"devServer,omitempty"`
 	// Agent names the base agent this workspace IS an instance of ("" for an
 	// ordinary project session). An agent session belongs to a shared window,
 	// not a repo: its RepoPath is the instance folder under
@@ -199,6 +205,21 @@ type Listener struct {
 	Port    int    `json:"port"`
 	Process string `json:"process"`
 	PaneID  string `json:"paneId"`
+}
+
+// devPanePrefix starts the pane id a repo's dev server unit carries in
+// CCMUX_PANE_ID. It is no pane: the listener scan finds the unit's ports
+// by it and files them under the repo.
+const devPanePrefix = "dev-"
+
+// DevServerPane is the pane id of a repo's dev server unit.
+func DevServerPane(wsID string) string { return devPanePrefix + wsID }
+
+// DevServerWorkspace is the repo a dev server's pane id names; false for
+// any other pane id.
+func DevServerWorkspace(paneID string) (string, bool) {
+	id, ok := strings.CutPrefix(paneID, devPanePrefix)
+	return id, ok && id != ""
 }
 
 // RoutePort is where the name resolves: 0 (nowhere) when another workspace
@@ -388,9 +409,6 @@ type Pane struct {
 	// empty when the pane claims nothing.
 	AttentionReason AttentionReason `json:"attentionReason,omitempty"`
 	AttentionSince  int64           `json:"attentionSince,omitempty"`
-	// DevServer marks the workspace's dev-server pane (spawned by ▶, killed by
-	// ■). Its presence is the "running" signal lenses render.
-	DevServer bool `json:"devServer,omitempty"`
 	// Dormant marks a pane that has hosted a Claude session and is now sitting at
 	// a bare shell. The pane is perfectly alive — that is exactly why this is
 	// needed: nothing else distinguishes it from a working session, so a dead

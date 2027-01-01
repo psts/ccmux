@@ -103,7 +103,7 @@ func (s UnitState) running() bool {
 // folder is left alone, with an error that says whose it is.
 func (s *Service) ensureTemplate() error {
 	p := s.paths
-	want := []byte(templateText(s.exe, p, s.caps))
+	want := []byte(templateText(s.exe, p, s.caps()))
 	path := filepath.Join(p.UnitDir, p.Template())
 	have, err := os.ReadFile(path)
 	if err == nil && bytes.Equal(have, want) {
@@ -120,7 +120,14 @@ func (s *Service) ensureTemplate() error {
 	if err := os.WriteFile(path, want, 0o644); err != nil {
 		return err
 	}
-	return s.units.Reload()
+	if err := s.units.Reload(); err != nil {
+		// systemd still runs the old text. Take the new one away again, so
+		// the next call finds a difference and reloads, and does not take
+		// the file for proof that systemd has read it.
+		_ = os.Remove(path)
+		return fmt.Errorf("systemd did not reload the unit template %s: %w", p.Template(), err)
+	}
+	return nil
 }
 
 // Ensure writes the template at daemon start, so a changed cap reaches the

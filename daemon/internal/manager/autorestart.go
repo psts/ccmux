@@ -208,7 +208,7 @@ func (m *Manager) restartViewFor(p *model.Pane, installed string, proc claudever
 	}
 	return restartView{
 		behind:     behind,
-		eligible:   p.Agent == "" && p.HostedClaude && !p.DevServer && relaunchable(p.StartupCommand) && matches,
+		eligible:   p.Agent == "" && p.HostedClaude && relaunchable(p.StartupCommand) && matches,
 		runsClaude: runsClaude(p),
 		known:      known,
 		clock:      clock,

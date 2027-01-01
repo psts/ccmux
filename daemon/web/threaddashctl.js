@@ -21,7 +21,8 @@
   // d: { box(), overlay(), sheet(), call, fetch, user(), storage, later, cancel,
   // listen, sdks(), sessions(), groupOf(ws), repoRow(ws), repoTasks(ws),
   // todo, openAllTodos(ws), openAllTasks(ws), openTask(ws, task), openSession(id),
-  // openDoc(doc, ws), openDocName(), onCoworkerCreated(sess), changed() }
+  // openDoc(doc, ws), openDocName(), onCoworkerCreated(sess), changed(),
+  // dev: the repo's dev server line (threaddevserverctl.js) }
   function create(d) {
     const cache = new Map(); // wsId -> { dir, tracked, docs, recent, loaded, error }
     const st = { wsId: "", ui: null, cwWs: null, loading: new Set() };
@@ -120,6 +121,9 @@
     function buildFrame(ws) {
       const box = d.box();
       box.textContent = "";
+      // The repo's dev server, one compact line above the cards
+      // (threaddevserverctl.js).
+      const devBox = el("section", "dash-card dash-dev");
       const grid = el("div", "dash-grid");
       const left = el("div", "dash-col");
       const right = el("div", "dash-col");
@@ -199,9 +203,9 @@
       add(left, docsCard, notesCard);
       add(right, tasksCard, todosCard);
       add(grid, left, right);
-      add(box, grid);
+      add(box, devBox, grid);
 
-      return { docsSub, gitInput, docsErr, docsBody, notesStatus, notesArea, tasksSub, openTasksBtn, tasksBody, tasksCard, setCardClickable, todosSub, todosBody, todosCard };
+      return { devBox, docsSub, gitInput, docsErr, docsBody, notesStatus, notesArea, tasksSub, openTasksBtn, tasksBody, tasksCard, setCardClickable, todosSub, todosBody, todosCard };
     }
 
     function drawDocsCard(ws, ui) {
@@ -329,6 +333,7 @@
         loadDocs(ws.id, true);
         if (!inlineNotes.holds(ws.id)) inlineNotes.load(ws.id, () => st.wsId === ws.id);
       }
+      if (d.dev) d.dev.draw(ws, st.ui.devBox);
       drawDocsCard(ws, st.ui);
       drawTasksCard(ws, st.ui);
       drawTodosCard(ws, st.ui);

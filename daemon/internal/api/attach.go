@@ -49,14 +49,11 @@ type paneInfo struct {
 	Attention model.Attention `json:"attention"`
 	Cols      int             `json:"cols,omitempty"`
 	Rows      int             `json:"rows,omitempty"`
-	// Harness/AtShell/DevServer drive the lens's harness pickers: a shell pane
-	// with no harness gets offered the "start here" bar, and the dev-server
-	// pane never does — its shell coming back means the dev server exited,
-	// not that it wants a harness (see model.Pane).
-	Harness   string `json:"harness,omitempty"`
-	AtShell   bool   `json:"atShell,omitempty"`
-	Dormant   bool   `json:"dormant,omitempty"`
-	DevServer bool   `json:"devServer,omitempty"`
+	// Harness/AtShell drive the lens's harness pickers: a shell pane with no
+	// harness gets offered the "start here" bar (see model.Pane).
+	Harness string `json:"harness,omitempty"`
+	AtShell bool   `json:"atShell,omitempty"`
+	Dormant bool   `json:"dormant,omitempty"`
 	// Agent names the base when this is an agent instance's pane: the lens
 	// shows its chat view (/v1/panes/{id}/agent/ws) in place of the terminal.
 	Agent string `json:"agent,omitempty"`
@@ -545,7 +542,7 @@ func paneInfos(ws *model.Workspace) []paneInfo {
 			ID: p.ID, Title: p.Title, CWD: p.CWD, Attention: p.Attention,
 			Cols: p.Cols, Rows: p.Rows,
 			Harness: p.Harness, AtShell: p.AtShell, Dormant: p.Dormant,
-			DevServer: p.DevServer, Agent: p.Agent,
+			Agent: p.Agent,
 		}
 	}
 	return out

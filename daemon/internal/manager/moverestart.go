@@ -142,7 +142,7 @@ func (m *Manager) moveView(paneID string, proc claudever.Proc) (restartView, []s
 		return restartView{}, nil, false
 	}
 	startup := p.StartupCommand
-	eligible := p.Agent == "" && p.HostedClaude && !p.DevServer && relaunchable(startup)
+	eligible := p.Agent == "" && p.HostedClaude && relaunchable(startup)
 	claude := runsClaude(p)
 	m.mu.RUnlock()
 	extra, matches := relaunchFlags(startup, proc.Argv)

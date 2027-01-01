@@ -765,6 +765,7 @@ a:hover { color: var(--blue-d); }
 .hn-pub-note { padding-left: 4px; }
 .hn-pub-link { display: block; padding: 4px; font-size: 12px; overflow-wrap: anywhere; user-select: all; }
 .hn-label { font-size: 12px; color: var(--muted); font-weight: 600; }
+.hn-cmd { font-family: var(--mono); font-size: 12.5px; }
 .hn-live-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 .hn-live-port { font-family: var(--mono); min-width: 52px; }
 .hn-proc { flex: 1; min-width: 0; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

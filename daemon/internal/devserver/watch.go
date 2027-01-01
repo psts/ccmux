@@ -31,14 +31,20 @@ func (s *Service) Watch(ctx context.Context, every time.Duration) {
 	}
 }
 
-// pass reads the repos that have something to show, or every repo.
+// pass reads the repos that have something to show, or every repo. A
+// pass over every repo also tries again what a reboot's restore could not
+// do: systemd may not answer yet just after a boot.
 func (s *Service) pass(all bool) {
+	if all {
+		s.Restore()
+		return
+	}
 	for _, repo := range s.host.Repos() {
-		if !all && !s.shown(repo.ID) {
+		if !s.shown(repo.ID) {
 			continue
 		}
 		s.holdToWalls(repo)
-		s.publish(repo)
+		s.publish(repo, false)
 	}
 }
 
@@ -69,8 +75,8 @@ func (s *Service) holdToWalls(repo Repo) {
 		return
 	}
 	log.Printf("dev server: %s runs open and its repo's sandbox is now %s: stopping it", repo.Name, mode)
-	if err := s.units.Stop(s.paths.Unit(repo.ID)); err != nil {
-		log.Printf("dev server: %s did not stop: %v", repo.Name, err)
+	if err := s.halt(repo); err != nil {
+		log.Printf("dev server: %v", err)
 		return
 	}
 	who := Who{Name: "ccmux (the repo's sandbox was switched on; start it again)", Kind: "ccmux"}
@@ -79,11 +85,13 @@ func (s *Service) holdToWalls(repo Repo) {
 	}
 }
 
-// Restore starts the servers that should run and do not, after a reboot:
-// a record that says on, a unit systemd calls inactive, and a boot other
-// than the one it was started in. A server that ended by itself in this
-// boot stays as it is, and so does one that failed: no restart loop. Each
-// start goes through the same gate as a person's.
+// Restore reads every repo, and starts the servers that should run and do
+// not, after a reboot: a record that says on, a unit systemd calls
+// inactive, and a boot other than the one it was started in. A server that
+// ended by itself in this boot stays as it is, and so does one that
+// failed: no restart loop. Each start goes through the same gate as a
+// person's. What could not be done is tried again at the next call, and
+// said in the log once.
 func (s *Service) Restore() {
 	if s.units == nil {
 		return
@@ -92,13 +100,14 @@ func (s *Service) Restore() {
 	for _, repo := range s.host.Repos() {
 		rec, err := s.store.Load(repo.ID)
 		if err != nil {
-			log.Printf("dev server: %s's record was not read, it is left as it is: %v", repo.Name, err)
+			s.logOnce(repo, "its record was not read, it is left as it is: "+err.Error())
 			continue
 		}
 		if rec.Wanted && boot != "" && rec.Boot != boot {
 			s.restore(repo)
 		}
-		s.publish(repo)
+		s.holdToWalls(repo)
+		s.publish(repo, false)
 	}
 }
 
@@ -107,17 +116,38 @@ func (s *Service) restore(repo Repo) {
 	l.Lock()
 	defer l.Unlock()
 	unit, err := s.units.State(s.paths.Unit(repo.ID))
-	if err != nil || unit.Active != "inactive" {
+	if err != nil {
+		s.logOnce(repo, "it was on before the reboot, and systemd does not say whether it runs: "+err.Error())
 		return
 	}
-	if err := s.launch(repo); err != nil {
-		log.Printf("dev server: %s was on before the reboot and was not started again: %v", repo.Name, err)
+	if unit.Active != "inactive" {
 		return
 	}
-	if err := s.saveWanted(repo.ID, true, "start", Who{}, true); err != nil {
-		log.Printf("dev server: %v", err)
+	next, err := s.gate(repo, "start")
+	if err == nil {
+		err = s.run(repo, next)
 	}
-	log.Printf("dev server: %s was on before the reboot: started again", repo.Name)
+	if err == nil {
+		err = s.saveWanted(repo.ID, true, "start", Who{}, true)
+	}
+	if err != nil {
+		s.logOnce(repo, "it was on before the reboot and was not started again: "+err.Error())
+		return
+	}
+	s.logOnce(repo, "it was on before the reboot: started again")
+}
+
+// logOnce writes a line about a repo to the daemon's log, unless it is the
+// line last written about it: a pass that fails the same way every minute
+// says so once.
+func (s *Service) logOnce(repo Repo, text string) {
+	s.mu.Lock()
+	same := s.logged[repo.ID] == text
+	s.logged[repo.ID] = text
+	s.mu.Unlock()
+	if !same {
+		log.Printf("dev server: %s: %s", repo.Name, text)
+	}
 }
 
 // Forget ends a repo's dev server for good, when the repo is removed or
@@ -146,7 +176,9 @@ func (s *Service) Forget(id string) error {
 	}
 	s.mu.Lock()
 	delete(s.seen, id)
+	delete(s.logged, id)
 	s.mu.Unlock()
 	s.host.Changed(id, nil)
+	s.host.Gone(id)
 	return stopErr
 }

@@ -27,6 +27,7 @@ a rule whose breaking does harm.
 | A group's messages, the "Waiting for you" board (`threadpeers.js`, `threadboard.js`) | `docs/threads-board.md` |
 | Nightly memory tidy-up (`memtidy`) | `docs/memory-tidy.md` |
 | Weekly worktree sweep, disk check (`wtsweep`, `diskcheck`) | `docs/worktree-sweep.md` |
+| A repo's dev server (`devserver`, `cmd/ccmuxd/devservers.go`, `api/devserver.go`) | `docs/dev-server.md` |
 
 Older plans and runbooks are in `daemon/docs/`.
 
@@ -42,7 +43,10 @@ Secrets and access:
   `/v1/keys/{id}/reveal`); add no third.
 - A new route is gated by the API token unless it is on the open list in
   `api/localgate.go`. Never open one that starts, prompts or configures anything
-  on a pane token alone.
+  on a pane token alone. The one exception is `POST /v1/panes/{id}/dev-server`
+  (user's call, task #402): keep it to the caller's own repo and the repo's own
+  command, with no command, folder or environment in the request, and walled
+  where the repo is. Do not widen it, and add no second one.
 - Only a person on another machine answers an "Ask me first" card, unlocks
   Copy and Show, or makes a hostname public. Add no other way in.
 - A public share's handler serves one hostname. Never put
@@ -72,8 +76,8 @@ State and messages:
 Testing with a scratch daemon:
 
 - Set `CCMUXD_ROOT` and give it its own `-runner-unit-prefix`,
-  `-job-unit-prefix` and `-llm-proxy-unit` (or `none`), or it can break this
-  host's live sessions. Afterwards stop its units and delete its unit files and
+  `-job-unit-prefix`, `-dev-unit-prefix` and `-llm-proxy-unit` (or `none`), or
+  it can break this host's live sessions. Afterwards stop its units and delete its unit files and
   drop-ins from `~/.config/systemd/user/`.
 - Never start the real role agents in a test: make a base on Haiku.
 - Never move the task worktrees folder while a task is open.
