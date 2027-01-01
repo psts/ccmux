@@ -140,6 +140,18 @@ func TestModelHotswapsOnRunningSessionAndDefersWhenUnsafe(t *testing.T) {
 		t.Fatalf("opencode live hotswap: %d %s", w.Code, w.Body)
 	}
 
+	// 5b. Pinned OpenCode and Codex sessions defer model changes to the next restart.
+	for _, tc := range []struct{ sdk, acct, model string }{
+		{store.SDKOpenCode, "openrouter", "deepseek/deepseek-chat"},
+		{store.SDKCodex, "openrouter", "deepseek/deepseek-r1"},
+	} {
+		r.rows.setTarget(tc.sdk, tc.acct)
+		r.sup.runningTarget["s1"] = [2]string{tc.sdk, tc.acct}
+		if w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"`+tc.model+`"}`); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"applies":"on the next restart"`) {
+			t.Fatalf("pinned %s (%s): %d %s", tc.sdk, tc.acct, w.Code, w.Body)
+		}
+	}
+
 	// 6. Asleep session defers to restart without dialing runner; DB read error fails closed with 500.
 	r.sup.set(store.SessionAsleep)
 	w = callSessions(t, r.srv, "POST", "/v1/sessions/s1/model", `{"model":"sonnet"}`)

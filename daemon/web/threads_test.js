@@ -5968,3 +5968,99 @@ test("Rename is enabled for main (lead) sessions, updates tab and header meta, a
   });
   assert.equal(pa.$("rename").classList.contains("hidden"), true, "Rename stays hidden for role agents");
 });
+
+test("+ Co-worker modal and session header support keyed custom accounts for OpenCode and Codex (hidden on Antigravity)", async () => {
+  const keyedAccounts = [
+    { name: "claude-max", kind: "claude", apiKeySet: true, manualOnly: false },
+    { name: "openrouter", kind: "openai", apiKeySet: true, manualOnly: true },
+    { name: "zai", kind: "anthropic", apiKeySet: true, manualOnly: true },
+    { name: "ollama-keyless", kind: "openai", apiKeySet: false, manualOnly: true },
+    { name: "codex-pass", kind: "codex", apiKeySet: false, manualOnly: false },
+  ];
+  const p = await boot({
+    sessions: [lead],
+    search: "?ws=ws1&tab=dashboard",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: fourSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: keyedAccounts })],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => ({ models: manyOpenRouterModels })],
+      [/^GET \/v1\/llm\/accounts\/zai\/models$/, () => ({ models: ["glm-4.7"] })],
+    ],
+  });
+
+  // 1. OpenCode co-worker shows keyed claude/openai/anthropic accounts (omits keyless & codex).
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  const sheet = p.$("cw-sheet");
+  const sdkSel = sheet.querySelector("#cw-sdk");
+  const acctField = sheet.querySelector("#cw-account-field");
+  const acctSel = sheet.querySelector("#cw-account");
+  const nameIn = sheet.querySelector("#cw-name");
+  const modelSel = sheet.querySelector("#cw-model");
+
+  sdkSel.value = "opencode";
+  sdkSel.onchange();
+  assert.equal(acctField.classList.contains("hidden"), false, "Account shown on OpenCode with keyed accounts");
+  assert.deepEqual(acctSel.querySelectorAll("option").map((o) => o.value), ["", "claude-max", "openrouter", "zai"]);
+
+  acctSel.value = "zai";
+  acctSel.onchange();
+  await p.settle();
+  assert.equal(nameIn.value, "zai");
+  modelSel.value = "glm-4.7";
+  sheet.querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  const ocPost = p.posts().find((c) => c.url === "/v1/sessions");
+  assert.deepEqual(ocPost.body, {
+    workspaceId: "ws1", cwd: "/p/app", kind: "coworker",
+    name: "zai", title: "zai", sdk: "opencode", model: "glm-4.7", llmAccount: "zai",
+  });
+
+  // 2. Codex co-worker shows ONLY keyed openai accounts (openrouter) and submits llmAccount.
+  p.$("repo-tabs").querySelector("#add-coworker").click();
+  await p.settle();
+  const sdk2 = p.$("cw-sheet").querySelector("#cw-sdk");
+  const acctField2 = p.$("cw-sheet").querySelector("#cw-account-field");
+  const acct2 = p.$("cw-sheet").querySelector("#cw-account");
+  const model2 = p.$("cw-sheet").querySelector("#cw-model");
+  sdk2.value = "codex";
+  sdk2.onchange();
+  assert.equal(acctField2.classList.contains("hidden"), false, "Account shown on Codex with keyed openai account");
+  assert.deepEqual(acct2.querySelectorAll("option").map((o) => o.value), ["", "openrouter"]);
+  acct2.value = "openrouter";
+  acct2.onchange();
+  await p.settle();
+  model2.value = "deepseek/deepseek-r1";
+  p.$("cw-sheet").querySelector("form").onsubmit({ preventDefault() {} });
+  await p.settle();
+  const cxPost = p.posts().filter((c) => c.url === "/v1/sessions")[1];
+  assert.deepEqual(cxPost.body, {
+    workspaceId: "ws1", cwd: "/p/app", kind: "coworker",
+    name: "openrouter", title: "openrouter", sdk: "codex", model: "deepseek/deepseek-r1", llmAccount: "openrouter",
+  });
+
+  // 3. Session header on pinned OpenCode session shows account picker, loads models, strips ccmux/ when comparing running model, and posts /account.
+  const pinnedOC = { ...lead, id: "oc-pin", kind: "coworker", title: "openrouter", sdk: "opencode", llmAccount: "openrouter", model: "deepseek/deepseek-r1", createdAt: 2 };
+  const p2 = await boot({
+    sessions: [lead, pinnedOC],
+    search: "?s=oc-pin",
+    routes: [
+      [/^GET \/v1\/sdks$/, () => ({ sdks: fourSDKCatalog })],
+      [/^GET \/v1\/settings$/, () => ({ llmAccounts: keyedAccounts })],
+      [/^GET \/v1\/llm\/accounts\/openrouter\/models$/, () => ({ models: manyOpenRouterModels })],
+      [/^POST \/v1\/sessions\/oc-pin\/account$/, () => ({ account: "", model: "opencode/deepseek-v4.1-flash-free", applies: "on the next restart" })],
+    ],
+  });
+  await p2.frame(snapshot({ info: { runtime: "opencode", model: "ccmux/deepseek/deepseek-r1" } }));
+  assert.equal(p2.$("account-box").classList.contains("hidden"), false, "Account picker shown on OpenCode session");
+  assert.equal(p2.$("account").value, "openrouter");
+  assert.equal(p2.$("model").value, "deepseek/deepseek-r1");
+  assert.equal(p2.$("model-bar").classList.contains("hidden"), true, "ccmux/ prefix matches saved model without false restart banner");
+
+  // Clearing account resets model to OpenCode default and posts /account.
+  p2.$("account").value = "";
+  p2.$("account").onchange({ target: { value: "" } });
+  await p2.settle();
+  const clearPost = p2.posts().find((c) => c.url === "/v1/sessions/oc-pin/account");
+  assert.deepEqual(clearPost.body, { account: "", model: "opencode/deepseek-v4.1-flash-free" });
+});

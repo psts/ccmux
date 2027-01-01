@@ -736,9 +736,9 @@ func (s *Server) modelNow(ctx context.Context, sess *store.RunnerSession, state,
 
 // canHotswapModel reports whether a running session's current process matches
 // its saved SDK and LLM account and can take a live model switch without a
-// restart. Third-party Claude accounts stay restart-only because Claude Code's
-// setModel refuses non-Claude slugs and claudeCompatEnv pins subagent models
-// in the process environment at startup.
+// restart. Third-party Claude accounts and pinned OpenCode/Codex accounts stay
+// restart-only because their custom model IDs and provider definitions are
+// injected in process startup config.
 func (s *Server) canHotswapModel(sess *store.RunnerSession) bool {
 	specSDK, specAccount, haveSpec, err := s.runners.RunningTarget(sess.ID)
 	if err != nil {
@@ -752,10 +752,17 @@ func (s *Server) canHotswapModel(sess *store.RunnerSession) bool {
 	if specSDK != sess.SDKName() || specAccount != sess.LLMAccount {
 		return false
 	}
-	if sess.SDKName() == store.SDKClaude && sess.LLMAccount != "" {
-		return !s.isThirdPartyLLMAccount(sess.ID, sess.LLMAccount)
+	if sess.LLMAccount == "" {
+		return true
 	}
-	return true
+	switch sess.SDKName() {
+	case store.SDKOpenCode, store.SDKCodex:
+		return false
+	case store.SDKClaude:
+		return !s.isThirdPartyLLMAccount(sess.ID, sess.LLMAccount)
+	default:
+		return true
+	}
 }
 
 func (s *Server) isThirdPartyLLMAccount(sessionID, name string) bool {

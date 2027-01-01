@@ -366,13 +366,34 @@
   const MODEL_FILTER_THRESHOLD = 12;
   const CLAUDE_ACCOUNT_KINDS = new Set(["anthropic", "openai", "claude"]);
 
+  function supportsLLMAccount(sdk) {
+    const norm = normalizeSDK(sdk);
+    return norm === "claude" || norm === "opencode" || norm === "codex";
+  }
+
   function claudeAccounts(list) {
     if (!Array.isArray(list)) return [];
     return list.filter((a) => a && a.name && CLAUDE_ACCOUNT_KINDS.has(a.kind || "anthropic"));
   }
 
+  function accountsForSDK(sdk, list) {
+    const norm = normalizeSDK(sdk);
+    if (!Array.isArray(list) || !supportsLLMAccount(norm)) return [];
+    if (norm === "claude") return claudeAccounts(list);
+    if (norm === "opencode") {
+      return list.filter((a) => a && a.name && !!a.apiKeySet && CLAUDE_ACCOUNT_KINDS.has(a.kind || "anthropic"));
+    }
+    return list.filter((a) => a && a.name && !!a.apiKeySet && a.kind === "openai");
+  }
+
   const isCustomAccount = (acct) => !!acct && (acct.kind === "openai" || !!acct.manualOnly);
   const hasCustomAccounts = (list) => claudeAccounts(list).some(isCustomAccount);
+
+  function accountUsesProviderModels(sdk, acct) {
+    const norm = normalizeSDK(sdk);
+    if (!acct || !supportsLLMAccount(norm)) return false;
+    return norm === "claude" ? isCustomAccount(acct) : true;
+  }
 
   function accountLabel(a) {
     const tags = [a.kind || "anthropic", a.manualOnly ? "manual" : ""].filter(Boolean).join(", ");
@@ -380,12 +401,18 @@
   }
 
   function accountView(session, accounts) {
+    const sdk = normalizeSDK(session && session.sdk);
     const wanted = (session && session.llmAccount) || "";
-    const list = claudeAccounts(accounts);
+    if (!supportsLLMAccount(sdk)) {
+      return { options: [{ value: "", label: "Default" }], wanted: "", selected: null, custom: false, show: false };
+    }
+    const list = accountsForSDK(sdk, accounts);
     const options = [{ value: "", label: "Default" }, ...list.map((a) => ({ value: a.name, label: accountLabel(a) }))];
     if (wanted && !options.some((o) => o.value === wanted)) options.push({ value: wanted, label: wanted });
     const selected = list.find((a) => a.name === wanted) || null;
-    return { options, wanted, selected, custom: isCustomAccount(selected), show: !!wanted || hasCustomAccounts(list) };
+    const custom = sdk === "claude" ? isCustomAccount(selected) : !!wanted;
+    const show = !!wanted || (sdk === "claude" ? hasCustomAccounts(list) : list.length > 0);
+    return { options, wanted, selected, custom, show };
   }
 
   function accountModelOptions(models, currentModel) {
@@ -580,7 +607,7 @@
     SDKS, MODEL_FILTER_THRESHOLD, normalizeSDK, stateOf, stateLabel, ab, gitView, syncOf, repoName, titleOf, tabLabel, placeOf, placeName, harnessTag,
     repoAlert, rollupRepo, repoClickTarget, repoTabs, readLastTab, saveLastTab, TAB_KEY,
     tree, sdkView, defaultModelForSDK, modelView, filterModelGroups, ago,
-    claudeAccounts, isCustomAccount, hasCustomAccounts, accountLabel, accountView, accountModelOptions,
+    claudeAccounts, supportsLLMAccount, accountsForSDK, accountUsesProviderModels, isCustomAccount, hasCustomAccounts, accountLabel, accountView, accountModelOptions,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.ccmuxThreadModel = api;

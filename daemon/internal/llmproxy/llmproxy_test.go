@@ -127,6 +127,89 @@ func TestOpenAIKindUsesBearer(t *testing.T) {
 	}
 }
 
+func TestUpstreamPathCollapsesDuplicateV1AndPlaceholderGuard(t *testing.T) {
+	for _, tc := range []struct {
+		base, rest, want string
+	}{
+		{"https://openrouter.ai/api/v1", "v1/chat/completions", "/chat/completions"},
+		{"https://openrouter.ai/api/v1/", "v1/responses", "/responses"},
+		{"https://api.z.ai/api/anthropic/v1", "v1/messages", "/messages"},
+		{"https://openrouter.ai/api/v1", "v1", "/"},
+		{"https://openrouter.ai/api", "v1/chat/completions", "/v1/chat/completions"},
+		{"https://example.com/myv1", "v1/chat/completions", "/v1/chat/completions"},
+		{"https://openrouter.ai/api/v1", "v1beta/models", "/v1beta/models"},
+	} {
+		if got := upstreamPath(tc.base, tc.rest); got != tc.want {
+			t.Errorf("upstreamPath(%q, %q) = %q, want %q", tc.base, tc.rest, got, tc.want)
+		}
+	}
+
+	// End-to-end: BaseURL ending in /v1 collapses /llm/pane/p1/v1/... to /api/v1/...
+	var got seen
+	up := upstream(t, &got)
+	defer up.Close()
+	s := New(fakeStore{})
+	accs := []Account{
+		{Name: "openrouter", Kind: "openai", BaseURL: up.URL + "/api/v1", APIKey: "sk-or-real", ManualOnly: true},
+		{Name: "zai", Kind: "anthropic", BaseURL: up.URL + "/anth/v1/", APIKey: "sk-zai-real", ManualOnly: true},
+	}
+	if err := s.Apply(&accs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPaneRoute("p-or", "openrouter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPaneRoute("p-zai", "zai"); err != nil {
+		t.Fatal(err)
+	}
+	p := mount(s)
+	defer p.Close()
+
+	// OpenRouter: /v1/chat/completions and /v1/responses both collapse to /api/v1/...
+	for _, endpoint := range []string{"chat/completions", "responses"} {
+		resp := call(t, p.URL, "/llm/pane/p-or/v1/"+endpoint, ProxyKeyPlaceholder)
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s status = %d", endpoint, resp.StatusCode)
+		}
+		if got.path != "/api/v1/"+endpoint {
+			t.Fatalf("upstream path for %s = %q, want /api/v1/%s", endpoint, got.path, endpoint)
+		}
+		if got.auth != "Bearer sk-or-real" || got.apiKey != "" {
+			t.Fatalf("auth for %s = %q/%q, want Bearer sk-or-real", endpoint, got.auth, got.apiKey)
+		}
+	}
+
+	// Anthropic-kind account with trailing /v1/ collapses /v1/messages and swaps x-api-key.
+	req, _ := http.NewRequest("POST", p.URL+"/llm/pane/p-zai/v1/messages", strings.NewReader("{}"))
+	req.Header.Set("x-api-key", ProxyKeyPlaceholder)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 200 || got.path != "/anth/v1/messages" || got.apiKey != "sk-zai-real" || got.auth != "" {
+		t.Fatalf("zai proxy got status=%d path=%q apiKey=%q auth=%q", resp.StatusCode, got.path, got.apiKey, got.auth)
+	}
+
+	// Unrouted pass-through refuses ccmux-proxy placeholder in both Authorization and x-api-key.
+	s.defaultUpstream = up.URL
+	for _, hdr := range []struct{ k, v string }{
+		{"Authorization", "Bearer " + ProxyKeyPlaceholder},
+		{"x-api-key", ProxyKeyPlaceholder},
+	} {
+		req, _ := http.NewRequest("POST", p.URL+"/llm/pane/p-unrouted/v1/messages", strings.NewReader("{}"))
+		req.Header.Set(hdr.k, hdr.v)
+		r, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Body.Close()
+		if r.StatusCode != http.StatusBadGateway {
+			t.Fatalf("passthrough with %s=%s returned %d, want 502", hdr.k, hdr.v, r.StatusCode)
+		}
+	}
+}
+
 // A keyless routed account (local Ollama) is also a pass-through — Ollama
 // ignores the forwarded bearer.
 func TestKeylessRoutedAccountPassesAuthThrough(t *testing.T) {

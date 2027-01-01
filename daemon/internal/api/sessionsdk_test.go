@@ -159,11 +159,13 @@ func (r *accountRows) LastPlannerRun(string) (string, string, error)           {
 func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 	repo := t.TempDir()
 	srv, fr, st := sessionsServer(t, repo)
-	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true})
+	srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
 	llm := llmproxy.New(st)
 	accs := []llmproxy.Account{
 		{Name: "openrouter", Kind: "openai", BaseURL: "https://openrouter.ai/api", APIKey: "sk-or-secret", ManualOnly: true},
 		{Name: "zai", Kind: "anthropic", BaseURL: "https://api.z.ai/api/anthropic", APIKey: "sk-zai-secret", ManualOnly: true},
+		{Name: "sub", Kind: "claude", BaseURL: "https://api.anthropic.com", APIKey: "sk-ant-oat01-sub"},
+		{Name: "ollama-keyless", Kind: "openai", BaseURL: "http://127.0.0.1:11434/v1"},
 		{Name: "cx", Kind: "codex"},
 		{Name: "mer", Kind: "meridian", APIKey: "sk-ant-oat01-mer"},
 	}
@@ -174,15 +176,17 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 
 	rows := &accountRows{sessions: map[string]*store.RunnerSession{
 		"s-claude": {ID: "s-claude", Cwd: repo, PaneID: "pane-claude", WorkspaceID: "ws-app", SDK: store.SDKClaude, LLMAccount: "openrouter"},
+		"s-oc":     {ID: "s-oc", Cwd: repo, PaneID: "pane-oc", WorkspaceID: "ws-app", SDK: store.SDKOpenCode},
+		"s-codex":  {ID: "s-codex", Cwd: repo, PaneID: "pane-codex", WorkspaceID: "ws-app", SDK: store.SDKCodex},
 		"s-agy":    {ID: "s-agy", Cwd: repo, PaneID: "pane-agy", WorkspaceID: "ws-app", SDK: store.SDKAntigravity},
 		"s-agent":  {ID: "s-agent", Cwd: repo, PaneID: "pane-agent", WorkspaceID: "ws-app", Kind: store.SessionAgent, SDK: store.SDKClaude},
 	}}
 	srv.SetRunners(fr, rows)
 
-	// 1. POST /v1/sessions with llmAccount on non-Claude SDK -> 400.
+	// 1. POST /v1/sessions with llmAccount on Antigravity -> 400.
 	w := callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"cwd":"`+repo+`","sdk":"antigravity","llmAccount":"openrouter"}`)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("non-Claude with llmAccount: got %d %s, want 400", w.Code, w.Body.String())
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "Antigravity") {
+		t.Fatalf("Antigravity with llmAccount: got %d %s, want 400", w.Code, w.Body.String())
 	}
 
 	// 2. POST /v1/sessions with unknown llmAccount -> 400.
@@ -198,6 +202,50 @@ func TestCreateSessionWithLLMAccountAndSetRunnerAccount(t *testing.T) {
 			t.Fatalf("%s llmAccount on Claude: got %d %s, want 400", bad, w.Code, w.Body.String())
 		}
 	}
+
+	// 3b. OpenCode accepts keyed openai/anthropic/claude, refuses keyless/codex/meridian.
+	for _, good := range []string{"openrouter", "zai", "sub"} {
+		w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker","sdk":"opencode","llmAccount":"`+good+`","model":"m1"}`)
+		if w.Code != http.StatusCreated {
+			t.Fatalf("OpenCode coworker with %s: got %d %s, want 201", good, w.Code, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "secret") {
+			t.Fatalf("OpenCode session create leaked API key")
+		}
+	}
+	for _, bad := range []string{"ollama-keyless", "cx", "mer"} {
+		w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker","sdk":"opencode","llmAccount":"`+bad+`"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("OpenCode coworker with %s: got %d %s, want 400", bad, w.Code, w.Body.String())
+		}
+	}
+
+	// 3c. Codex accepts keyed openai, refuses anthropic/claude/keyless/codex/meridian.
+	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker","sdk":"codex","llmAccount":"openrouter","model":"deepseek/deepseek-chat"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("Codex coworker with openrouter: got %d %s, want 201", w.Code, w.Body.String())
+	}
+	for _, bad := range []string{"zai", "sub", "ollama-keyless", "cx", "mer"} {
+		w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker","sdk":"codex","llmAccount":"`+bad+`"}`)
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("Codex coworker with %s: got %d %s, want 400", bad, w.Code, w.Body.String())
+		}
+	}
+
+	// 3d. POST /v1/sessions/{id}/account works on OpenCode and Codex sessions.
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-oc/account", `{"account":"zai","model":"glm-4.7"}`); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/sessions/s-oc/account zai: got %d %s, want 200", w.Code, w.Body.String())
+	}
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-oc/account", `{"account":"ollama-keyless"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("POST /v1/sessions/s-oc/account keyless: got %d %s, want 400", w.Code, w.Body.String())
+	}
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-codex/account", `{"account":"openrouter","model":"deepseek/deepseek-chat"}`); w.Code != http.StatusOK {
+		t.Fatalf("POST /v1/sessions/s-codex/account openrouter: got %d %s, want 200", w.Code, w.Body.String())
+	}
+	if w := callSessions(t, srv, http.MethodPost, "/v1/sessions/s-codex/account", `{"account":"zai"}`); w.Code != http.StatusBadRequest {
+		t.Fatalf("POST /v1/sessions/s-codex/account anthropic: got %d %s, want 400", w.Code, w.Body.String())
+	}
+	fr.accounts = nil
 
 	// 4. POST /v1/sessions (coworker) with valid llmAccount -> 201, sets pane route, never leaks API key.
 	w = callSessions(t, srv, http.MethodPost, "/v1/sessions", `{"workspaceId":"ws-app","kind":"coworker","llmAccount":"openrouter","model":"deepseek/deepseek-chat"}`)

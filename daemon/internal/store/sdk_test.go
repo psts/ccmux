@@ -161,6 +161,54 @@ func TestRunnerSessionLLMAccount(t *testing.T) {
 		t.Fatalf("SetRunnerSessionSDK(opencode) should clear llmAccount: %+v", got)
 	}
 
+	// SupportsLLMAccount allows Claude, OpenCode, and Codex; refuses Antigravity.
+	for _, tc := range []struct {
+		sdk  string
+		want bool
+	}{
+		{"", true},
+		{SDKClaude, true},
+		{SDKOpenCode, true},
+		{SDKCodex, true},
+		{SDKAntigravity, false},
+		{"unknown", false},
+	} {
+		if got := SupportsLLMAccount(tc.sdk); got != tc.want {
+			t.Errorf("SupportsLLMAccount(%q) = %v, want %v", tc.sdk, got, tc.want)
+		}
+	}
+
+	// Pinning on OpenCode, then switching to Codex or Claude clears llm_account.
+	if err := st.SetRunnerSessionAccount("s-acct", "zai", "glm-4.7", 9); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetRunnerSessionSDK("s-acct", SDKCodex, "gpt-6-astra", 10); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.RunnerSession("s-acct")
+	if got.LLMAccount != "" || got.SDKName() != SDKCodex {
+		t.Fatalf("SetRunnerSessionSDK(opencode->codex) should clear llmAccount: %+v", got)
+	}
+
+	// Pinning on Codex, staying on Codex via SwitchConversationSDK preserves llm_account; switching to Claude clears it.
+	if err := st.SetRunnerSessionAccount("s-acct", "openrouter", "deepseek/deepseek-chat", 11); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SwitchConversationSDK("s-acct", LeftConversation{ID: "conv-agy", At: 12, Key: "k4", SDK: SDKCodex}, "conv-cx2", SDKCodex, "deepseek/deepseek-r1", 12); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.RunnerSession("s-acct")
+	if got.LLMAccount != "openrouter" || got.Model != "deepseek/deepseek-r1" {
+		t.Fatalf("SwitchConversationSDK(codex->codex) lost llmAccount: %+v", got)
+	}
+	if err := st.SwitchConversationSDK("s-acct", LeftConversation{ID: "conv-cx2", At: 13, Key: "k5", SDK: SDKCodex}, "conv-cl3", SDKClaude, "opus", 13); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.RunnerSession("s-acct")
+	if got.LLMAccount != "" || got.SDKName() != SDKClaude {
+		t.Fatalf("SwitchConversationSDK(codex->claude) should clear llmAccount: %+v", got)
+	}
+
 	// Re-opening the same DB verifies migrateSessionLLMAccount is idempotent.
 	st.Close()
 	st2, err := Open(path)

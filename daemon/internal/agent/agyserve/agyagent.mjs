@@ -426,6 +426,32 @@ export class AgyAgent {
     }
   }
 
+  openCodeProxySettings() {
+    const env = this.sdk.env || {};
+    const url = String(env.CCMUX_OPENCODE_PROXY_URL || "").trim().replace(/\/+$/, "");
+    if (!url) return null;
+    const kind = String(env.CCMUX_OPENCODE_PROXY_KIND || "openai").trim();
+    const account = String(env.CCMUX_OPENCODE_PROXY_ACCOUNT || "").trim();
+    return { url, kind, account };
+  }
+
+  codexProxySettings() {
+    const env = this.sdk.env || {};
+    const url = String(env.CCMUX_CODEX_PROXY_URL || "").trim().replace(/\/+$/, "");
+    if (!url) return null;
+    const account = String(env.CCMUX_CODEX_PROXY_ACCOUNT || "").trim();
+    return { url, account };
+  }
+
+  acpModelSlug(model) {
+    const raw = String(model || "").trim();
+    if (this.isOpenCode && this.openCodeProxySettings()) {
+      if (!raw) return "ccmux/default";
+      return raw.startsWith("ccmux/") ? raw : `ccmux/${raw}`;
+    }
+    return raw;
+  }
+
   buildOpenCodeConfig(appendText) {
     let base = {};
     const existing = this.sdk.env && this.sdk.env.OPENCODE_CONFIG_CONTENT;
@@ -443,6 +469,24 @@ export class AgyAgent {
       snapshot: false,
       permission: { ...prevPerm, read: "allow", edit: "ask", bash: { "*": "ask" } },
     };
+    const proxy = this.openCodeProxySettings();
+    if (proxy) {
+      const prevProvider = base.provider && typeof base.provider === "object" && !Array.isArray(base.provider) ? base.provider : {};
+      const prevCcmux = prevProvider.ccmux && typeof prevProvider.ccmux === "object" && !Array.isArray(prevProvider.ccmux) ? prevProvider.ccmux : {};
+      const prevOpts = prevCcmux.options && typeof prevCcmux.options === "object" && !Array.isArray(prevCcmux.options) ? prevCcmux.options : {};
+      const prevModels = prevCcmux.models && typeof prevCcmux.models === "object" && !Array.isArray(prevCcmux.models) ? prevCcmux.models : {};
+      const rawModel = this.o.model ? String(this.o.model).trim().replace(/^ccmux\//, "") : "default";
+      cfg.provider = {
+        ...prevProvider,
+        ccmux: {
+          ...prevCcmux,
+          npm: proxy.kind === "openai" ? "@ai-sdk/openai-compatible" : "@ai-sdk/anthropic",
+          name: proxy.account || "ccmux",
+          options: { ...prevOpts, baseURL: `${proxy.url}/v1`, apiKey: "ccmux-proxy" },
+          models: { ...prevModels, [rawModel]: { name: rawModel } },
+        },
+      };
+    }
     const instrPath = this.writeOpenCodeInstructions(appendText);
     if (instrPath) {
       const prevInstr = Array.isArray(base.instructions) ? base.instructions : [];
@@ -455,6 +499,47 @@ export class AgyAgent {
       cfg.skills = { ...prevSkills, paths: [...new Set([...prevPaths, ...skillDirs])] };
     }
     return JSON.stringify(cfg);
+  }
+
+  buildCodexEnv() {
+    const proxy = this.codexProxySettings();
+    if (!proxy) return this.sdk.env;
+    let base = {};
+    const existing = this.sdk.env && this.sdk.env.CODEX_CONFIG;
+    if (existing) {
+      try {
+        const parsed = JSON.parse(existing);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed;
+      } catch (err) {
+        this.log(`! CODEX_CONFIG could not be parsed (${err && err.message ? err.message : err}); using defaults`);
+      }
+    }
+    const prevProviders = base.model_providers && typeof base.model_providers === "object" && !Array.isArray(base.model_providers)
+      ? base.model_providers
+      : {};
+    const prevCcmux = prevProviders.ccmux && typeof prevProviders.ccmux === "object" && !Array.isArray(prevProviders.ccmux)
+      ? prevProviders.ccmux
+      : {};
+    const cfg = {
+      ...base,
+      ...(this.o.model ? { model: this.o.model } : {}),
+      model_providers: {
+        ...prevProviders,
+        ccmux: {
+          ...prevCcmux,
+          name: proxy.account || "ccmux",
+          base_url: `${proxy.url}/v1`,
+          env_key: "CODEX_API_KEY",
+          wire_api: prevCcmux.wire_api || "responses",
+        },
+      },
+    };
+    return {
+      ...(this.sdk.env || {}),
+      MODEL_PROVIDER: "ccmux",
+      CODEX_API_KEY: "ccmux-proxy",
+      CODEX_CONFIG: JSON.stringify(cfg),
+    };
   }
 
   runtimeBinLabel() {
@@ -481,7 +566,10 @@ export class AgyAgent {
     const raw = (err && typeof err.message === "string" && err.message)
       ? err.message
       : (err && err.code !== undefined ? `code ${err.code}` : String(err));
-    const msg = `Codex is not signed in (or its login expired): run 'codex login --device-auth' on this host and restart the session (${raw}).`;
+    const proxy = this.codexProxySettings();
+    const msg = proxy
+      ? `Codex authentication failed on pinned LLM account ${proxy.account || "ccmux"}: check its API key in Settings -> Accounts and restart the session (${raw}).`
+      : `Codex is not signed in (or its login expired): run 'codex login --device-auth' on this host and restart the session (${raw}).`;
     this.log("! " + msg);
     return new Error(msg, { cause: err });
   }
@@ -502,7 +590,7 @@ export class AgyAgent {
       return factory({ ...common, bin: this.o.opencode || "opencode", args: ["acp"], env });
     }
     if (this.isCodex) {
-      return factory({ ...common, bin: this.o.codexAcp || "codex-acp", args: [], env: this.sdk.env });
+      return factory({ ...common, bin: this.o.codexAcp || "codex-acp", args: [], env: this.buildCodexEnv() });
     }
     const args = ["acp"];
     for (const d of this.o.addDirs || []) args.push("--add-dir", d);
@@ -695,8 +783,9 @@ export class AgyAgent {
 
   async applyInitialOptions() {
     if (!this.acpSessionId) return;
-    if (this.o.model) {
-      const { base, effort } = this.isNonAgy ? { base: this.o.model, effort: "" } : splitModelSlug(this.o.model);
+    const wantModel = this.o.model || (this.isOpenCode && this.openCodeProxySettings() ? "default" : "");
+    if (wantModel) {
+      const { base, effort } = this.isNonAgy ? { base: this.acpModelSlug(wantModel), effort: "" } : splitModelSlug(wantModel);
       if (base && base !== this.info.model) {
         try {
           await this.acp.setConfigOption(this.acpSessionId, "model", base);
@@ -1433,7 +1522,7 @@ export class AgyAgent {
     const next = String(model || "").trim();
     if (!next) throw refusal("no model named");
     await this.ensureReady();
-    const { base, effort } = this.isNonAgy ? { base: next, effort: "" } : splitModelSlug(next);
+    const { base, effort } = this.isNonAgy ? { base: this.acpModelSlug(next), effort: "" } : splitModelSlug(next);
     if (!base) throw refusal("no model named");
     let res;
     try {

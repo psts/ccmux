@@ -33,6 +33,17 @@ func ValidSDK(sdk string) bool {
 	}
 }
 
+// SupportsLLMAccount reports whether sdk can pin a custom LLM account routed
+// through ccmux-llm-proxy (Claude, OpenCode, and Codex; Antigravity is not).
+func SupportsLLMAccount(sdk string) bool {
+	switch NormalizeSDK(sdk) {
+	case SDKClaude, SDKOpenCode, SDKCodex:
+		return true
+	default:
+		return false
+	}
+}
+
 // SDKName is the session's effective SDK: SDKClaude when its column is empty.
 func (r RunnerSession) SDKName() string {
 	return NormalizeSDK(r.SDK)
@@ -58,8 +69,8 @@ func migrateSessionLLMAccount(db *sql.DB) error {
 	return nil
 }
 
-// SetRunnerSessionAccount records the pinned LLM account and model a Claude
-// session starts on next. Takes effect at the next start or restart.
+// SetRunnerSessionAccount records the pinned LLM account and model a session
+// starts on next. Takes effect at the next start or restart.
 func (s *SQLite) SetRunnerSessionAccount(id, account, model string, now int64) error {
 	return s.updateSession(`UPDATE sessions SET llm_account=?, model=?, updated_at=? WHERE id=?`,
 		account, model, now, id)
@@ -67,21 +78,23 @@ func (s *SQLite) SetRunnerSessionAccount(id, account, model string, now int64) e
 
 // SetRunnerSessionSDK records the SDK and model a session starts on next.
 // Like SetRunnerSessionModel it takes effect at the next start or restart.
-// Switching to a non-Claude SDK clears any pinned llm_account.
+// Switching to a different SDK (or an SDK that does not support account pins)
+// clears any pinned llm_account so an incompatible pin is never carried over.
 func (s *SQLite) SetRunnerSessionSDK(id, sdk, model string, now int64) error {
 	norm := NormalizeSDK(sdk)
-	if norm != SDKClaude {
+	if !SupportsLLMAccount(norm) {
 		return s.updateSession(`UPDATE sessions SET sdk=?, model=?, llm_account='', updated_at=? WHERE id=?`,
 			norm, model, now, id)
 	}
-	return s.updateSession(`UPDATE sessions SET sdk=?, model=?, updated_at=? WHERE id=?`,
-		norm, model, now, id)
+	return s.updateSession(
+		`UPDATE sessions SET sdk=?, model=?, llm_account=CASE WHEN COALESCE(NULLIF(sdk,''),'claude')=? THEN llm_account ELSE '' END, updated_at=? WHERE id=?`,
+		norm, model, norm, now, id)
 }
 
 // SwitchConversationSDK moves session id onto a new conversation with sdk
 // (keeping its current model unless model is non-empty) and records the
 // conversation it left in left_conversations in the same write. Switching to
-// a non-Claude SDK clears any pinned llm_account.
+// a different SDK clears any pinned llm_account.
 func (s *SQLite) SwitchConversationSDK(id string, left LeftConversation, conversation, sdk, model string, now int64) error {
 	sess, err := s.RunnerSession(id)
 	if err != nil {
@@ -99,7 +112,7 @@ func (s *SQLite) SwitchConversationSDK(id string, left LeftConversation, convers
 	}
 	norm := NormalizeSDK(sdk)
 	llmAccount := sess.LLMAccount
-	if norm != SDKClaude {
+	if norm != sess.SDKName() || !SupportsLLMAccount(norm) {
 		llmAccount = ""
 	}
 	if err := s.updateSession(

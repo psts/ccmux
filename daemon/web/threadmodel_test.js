@@ -457,3 +457,41 @@ test("filterModelGroups filters case-insensitively and groups by provider with o
 
   assert.deepEqual(m.filterModelGroups(opts, "nonexistent-xyz"), []);
 });
+
+test("accountsForSDK and accountView filter keyed accounts per SDK and hide Antigravity", () => {
+  const all = [
+    { name: "max", kind: "claude", apiKeySet: true, manualOnly: false },
+    { name: "openrouter", kind: "openai", apiKeySet: true, manualOnly: true },
+    { name: "zai", kind: "anthropic", apiKeySet: true, manualOnly: true },
+    { name: "ollama-keyless", kind: "openai", apiKeySet: false, manualOnly: true },
+    { name: "cx", kind: "codex", apiKeySet: false, manualOnly: false },
+    { name: "mer", kind: "meridian", apiKeySet: true, manualOnly: false },
+  ];
+
+  assert.equal(m.supportsLLMAccount("claude"), true);
+  assert.equal(m.supportsLLMAccount("opencode"), true);
+  assert.equal(m.supportsLLMAccount("codex"), true);
+  assert.equal(m.supportsLLMAccount("antigravity"), false);
+
+  assert.deepEqual(m.accountsForSDK("claude", all).map((a) => a.name), ["max", "openrouter", "zai", "ollama-keyless"]);
+  assert.deepEqual(m.accountsForSDK("opencode", all).map((a) => a.name), ["max", "openrouter", "zai"]);
+  assert.deepEqual(m.accountsForSDK("codex", all).map((a) => a.name), ["openrouter"]);
+  assert.deepEqual(m.accountsForSDK("antigravity", all), []);
+
+  const ocView = m.accountView({ sdk: "opencode", llmAccount: "zai" }, all);
+  assert.equal(ocView.show, true);
+  assert.equal(ocView.custom, true);
+  assert.deepEqual(ocView.options.map((o) => o.value), ["", "max", "openrouter", "zai"]);
+
+  const cxView = m.accountView({ sdk: "codex", llmAccount: "openrouter" }, all);
+  assert.equal(cxView.show, true);
+  assert.equal(cxView.custom, true);
+  assert.deepEqual(cxView.options.map((o) => o.value), ["", "openrouter"]);
+
+  const cxNoKeyed = m.accountView({ sdk: "codex", llmAccount: "" }, [{ name: "ollama-keyless", kind: "openai", apiKeySet: false }]);
+  assert.equal(cxNoKeyed.show, false);
+
+  const agyView = m.accountView({ sdk: "antigravity", llmAccount: "openrouter" }, all);
+  assert.equal(agyView.show, false);
+  assert.equal(agyView.custom, false);
+});

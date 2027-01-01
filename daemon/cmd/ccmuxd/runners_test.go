@@ -265,20 +265,22 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 	}
 
 	info := llmAccountInfo(llm)
-	if kind, manual, ok, err := info("openrouter"); err != nil || !ok || kind != "openai" || !manual {
-		t.Fatalf("llmAccountInfo(openrouter) = %q, %v, %v, %v", kind, manual, ok, err)
+	if meta, ok, err := info("openrouter"); err != nil || !ok || meta.Kind != "openai" || !meta.ManualOnly || !meta.APIKeySet {
+		t.Fatalf("llmAccountInfo(openrouter) = %+v, %v, %v", meta, ok, err)
 	}
-	if _, _, ok, err := info("missing"); err != nil || ok {
+	if _, ok, err := info("missing"); err != nil || ok {
 		t.Fatalf("llmAccountInfo(missing) = ok:%v err:%v, want false nil", ok, err)
 	}
 
-	// Startup recovery syncs live Claude sessions (preferring active spec on disk), skips corrupt specs, and clears done ones.
+	// Startup recovery syncs live Claude/OpenCode/Codex sessions (preferring active spec on disk), skips corrupt specs, and clears done ones.
 	paths := runner.Paths{State: t.TempDir(), Runtime: t.TempDir()}
 	live := store.RunnerSession{ID: "s-live", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-live", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 1, UpdatedAt: 1}
+	liveOC := store.RunnerSession{ID: "s-oc", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-oc", SDK: store.SDKOpenCode, LLMAccount: "openrouter", CreatedAt: 1, UpdatedAt: 1}
+	liveCX := store.RunnerSession{ID: "s-cx", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-cx", SDK: store.SDKCodex, LLMAccount: "openrouter", CreatedAt: 1, UpdatedAt: 1}
 	pending := store.RunnerSession{ID: "s-pending", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-pending", SDK: store.SDKAntigravity, LLMAccount: "", CreatedAt: 2, UpdatedAt: 2}
 	corrupt := store.RunnerSession{ID: "s-corrupt", Cwd: "/tmp", Wanted: store.SessionRunning, PaneID: "p-corrupt", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 3, UpdatedAt: 3}
 	done := store.RunnerSession{ID: "s-done", Cwd: "/tmp", Wanted: store.SessionDone, PaneID: "p-done", SDK: store.SDKClaude, LLMAccount: "openrouter", CreatedAt: 4, UpdatedAt: 4}
-	for _, r := range []store.RunnerSession{live, pending, corrupt, done} {
+	for _, r := range []store.RunnerSession{live, liveOC, liveCX, pending, corrupt, done} {
 		if err := st.AddRunnerSession(r); err != nil {
 			t.Fatal(err)
 		}
@@ -294,8 +296,8 @@ func TestSessionLLMRouteSyncAndAccountInfo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if routes["p-live"] != "openrouter" {
-		t.Fatalf("startup sync missed live session: %v", routes)
+	if routes["p-live"] != "openrouter" || routes["p-oc"] != "openrouter" || routes["p-cx"] != "openrouter" {
+		t.Fatalf("startup sync missed live Claude/OpenCode/Codex session: %v", routes)
 	}
 	if routes["p-pending"] != "openrouter" {
 		t.Fatalf("startup sync should prefer on-disk active spec over pending DB row: %v", routes)

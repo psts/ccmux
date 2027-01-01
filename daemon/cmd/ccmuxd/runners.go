@@ -360,19 +360,19 @@ func runnerSessionEnv(mgr *manager.Manager, llm *llmproxy.Service, sess store.Ru
 	return env
 }
 
-func llmAccountInfo(llm *llmproxy.Service) func(string) (string, bool, bool, error) {
+func llmAccountInfo(llm *llmproxy.Service) func(string) (runner.AccountMeta, bool, error) {
 	if llm == nil {
 		return nil
 	}
-	return func(name string) (string, bool, bool, error) {
+	return func(name string) (runner.AccountMeta, bool, error) {
 		acct, ok, err := llm.AccountByName(name)
 		if err != nil {
-			return "", false, false, err
+			return runner.AccountMeta{}, false, err
 		}
 		if !ok {
-			return "", false, false, nil
+			return runner.AccountMeta{}, false, nil
 		}
-		return acct.Kind, acct.ManualOnly, true, nil
+		return runner.AccountMeta{Kind: acct.Kind, ManualOnly: acct.ManualOnly, APIKeySet: acct.APIKeySet}, true, nil
 	}
 }
 
@@ -421,7 +421,7 @@ func syncRunnerLLMRoutes(st *store.SQLite, llm *llmproxy.Service, paths runner.P
 func startupSessionRoute(sess store.RunnerSession, paths runner.Paths) string {
 	sp, err := runner.ReadSpec(paths.SpecFile(sess.ID))
 	if err == nil {
-		if store.NormalizeSDK(sp.SDK) == store.SDKClaude {
+		if store.SupportsLLMAccount(sp.SDK) {
 			return sp.LLMAccount
 		}
 		return ""
@@ -430,7 +430,7 @@ func startupSessionRoute(sess store.RunnerSession, paths runner.Paths) string {
 		log.Printf("llm: session %s: spec unreadable on startup, leaving pane route unchanged: %v", sess.ID, err)
 		return ""
 	}
-	if sess.SDKName() == store.SDKClaude {
+	if store.SupportsLLMAccount(sess.SDKName()) {
 		return sess.LLMAccount
 	}
 	return ""

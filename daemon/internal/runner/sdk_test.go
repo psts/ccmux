@@ -356,24 +356,21 @@ var errBoom = store.ErrNoSession
 
 func TestBuildSpecClaudeThirdPartyCompatEnv(t *testing.T) {
 	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
-	accounts := map[string]struct {
-		kind       string
-		manualOnly bool
-	}{
-		"openrouter": {kind: "openai", manualOnly: true},
-		"zai":        {kind: "anthropic", manualOnly: true},
-		"backup-sub": {kind: "claude", manualOnly: true},
-		"org-key":    {kind: "anthropic", manualOnly: false},
+	accounts := map[string]AccountMeta{
+		"openrouter": {Kind: "openai", ManualOnly: true, APIKeySet: true},
+		"zai":        {Kind: "anthropic", ManualOnly: true, APIKeySet: true},
+		"backup-sub": {Kind: "claude", ManualOnly: true, APIKeySet: true},
+		"org-key":    {Kind: "anthropic", ManualOnly: false, APIKeySet: true},
 	}
 	cfg := Config{
 		Sidecar: func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
 		Env:     func() []string { return []string{"HOME=/tmp/h", "PATH=/usr/bin"} },
-		AccountInfo: func(name string) (string, bool, bool, error) {
+		AccountInfo: func(name string) (AccountMeta, bool, error) {
 			if name == "broken" {
-				return "", false, false, errors.New("db locked")
+				return AccountMeta{}, false, errors.New("db locked")
 			}
 			a, ok := accounts[name]
-			return a.kind, a.manualOnly, ok, nil
+			return a, ok, nil
 		},
 	}
 
@@ -455,11 +452,19 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 		Sidecar:    func() (string, string, error) { return "/bin/claude.mjs", "/usr/bin/node", nil },
 		AgySidecar: func() (string, string, error) { return "/bin/agy.mjs", "/usr/bin/node", nil },
 		Agy:        "/usr/bin/agy",
-		AccountInfo: func(name string) (string, bool, bool, error) {
-			if name == "openrouter" {
-				return "openai", true, true, nil
+		OpenCode:   "/usr/bin/opencode",
+		CodexAcp:   "/usr/bin/codex-acp",
+		SessionEnv: func(sess store.RunnerSession) map[string]string {
+			return map[string]string{"ANTHROPIC_BASE_URL": "http://127.0.0.1:7901/llm/pane/" + sess.PaneID}
+		},
+		AccountInfo: func(name string) (AccountMeta, bool, error) {
+			switch name {
+			case "openrouter":
+				return AccountMeta{Kind: "openai", ManualOnly: true, APIKeySet: true}, true, nil
+			case "zai":
+				return AccountMeta{Kind: "anthropic", ManualOnly: true, APIKeySet: true}, true, nil
 			}
-			return "", false, false, nil
+			return AccountMeta{}, false, nil
 		},
 		SyncPaneRoute: func(paneID, account string) error {
 			synced = append(synced, paneID+"="+account)
@@ -542,5 +547,160 @@ func TestSupervisorSetAccountAndSDKClear(t *testing.T) {
 	}
 	if err := sup.SetAccount(sess.ID, "openrouter", ""); err != ErrSessionDone {
 		t.Fatalf("SetAccount(done) = %v, want ErrSessionDone", err)
+	}
+
+	// OpenCode and Codex sessions sync their pinned LLM account routes and clear on unpin.
+	ocSess, err := sup.Create(NewSession{Cwd: t.TempDir(), WorkspaceID: "ws-app", SDK: store.SDKOpenCode, LLMAccount: "zai", Model: "glm-4.7"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if synced[len(synced)-1] != ocSess.PaneID+"=zai" {
+		t.Fatalf("OpenCode Create SyncPaneRoute = %v, want %s=zai", synced, ocSess.PaneID)
+	}
+	cxSess, err := sup.Create(NewSession{Cwd: t.TempDir(), WorkspaceID: "ws-app", SDK: store.SDKCodex, LLMAccount: "openrouter", Model: "deepseek/deepseek-chat"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if synced[len(synced)-1] != cxSess.PaneID+"=openrouter" {
+		t.Fatalf("Codex Create SyncPaneRoute = %v, want %s=openrouter", synced, cxSess.PaneID)
+	}
+	if err := sup.SetAccount(cxSess.ID, "", "gpt-6-astra"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sup.Restart(cxSess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if synced[len(synced)-1] != cxSess.PaneID+"=" {
+		t.Fatalf("Codex unpin Restart SyncPaneRoute = %v, want %s=", synced, cxSess.PaneID)
+	}
+}
+
+func TestBuildSpecOpenCodeAndCodexPinnedLLMAccount(t *testing.T) {
+	paths := Paths{State: t.TempDir(), Runtime: t.TempDir()}
+	accounts := map[string]AccountMeta{
+		"openrouter": {Kind: "openai", ManualOnly: true, APIKeySet: true},
+		"zai":        {Kind: "anthropic", ManualOnly: true, APIKeySet: true},
+		"sub":        {Kind: "claude", ManualOnly: false, APIKeySet: true},
+		"keyless":    {Kind: "openai", ManualOnly: true, APIKeySet: false},
+		"codex-pass": {Kind: "codex", ManualOnly: false, APIKeySet: false},
+	}
+	cfg := Config{
+		AgySidecar: func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil },
+		OpenCode:   "/usr/local/bin/opencode",
+		CodexAcp:   "/usr/local/bin/codex-acp",
+		Env: func() []string {
+			return []string{"HOME=/tmp/h", "CCMUX_OPENCODE_PROXY_URL=http://stale", "CODEX_CONFIG={\"stale\":true}"}
+		},
+		SessionEnv: func(sess store.RunnerSession) map[string]string {
+			return map[string]string{
+				"CCMUX_PANE_ID":           sess.PaneID,
+				"ANTHROPIC_BASE_URL":      "http://127.0.0.1:7901/llm/pane/" + sess.PaneID,
+				"CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-ccmux-proxy",
+			}
+		},
+		AccountInfo: func(name string) (AccountMeta, bool, error) {
+			if name == "broken" {
+				return AccountMeta{}, false, errors.New("db error")
+			}
+			a, ok := accounts[name]
+			return a, ok, nil
+		},
+	}
+
+	// OpenCode pinned to OpenRouter sets CCMUX_OPENCODE_PROXY_* and strips Claude proxy vars.
+	ocOR, err := cfg.BuildSpec(store.RunnerSession{
+		ID: "oc-or", Cwd: t.TempDir(), SDK: store.SDKOpenCode, PaneID: "p-oc", LLMAccount: "openrouter", Model: "deepseek/deepseek-chat",
+	}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ocOR.LLMAccount != "openrouter" {
+		t.Fatalf("ocOR.LLMAccount = %q, want openrouter", ocOR.LLMAccount)
+	}
+	for _, want := range []string{
+		"CCMUX_OPENCODE_PROXY_URL=http://127.0.0.1:7901/llm/pane/p-oc",
+		"CCMUX_OPENCODE_PROXY_KIND=openai",
+		"CCMUX_OPENCODE_PROXY_ACCOUNT=openrouter",
+	} {
+		if !slices.Contains(ocOR.Env, want) {
+			t.Errorf("ocOR.Env missing %q: %v", want, ocOR.Env)
+		}
+	}
+	for _, kv := range ocOR.Env {
+		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") || strings.HasPrefix(kv, "CLAUDE_CODE_OAUTH_TOKEN=") || strings.HasPrefix(kv, "CODEX_CONFIG=") {
+			t.Errorf("ocOR.Env leaked forbidden var %q", kv)
+		}
+	}
+
+	// OpenCode pinned to anthropic-kind Z.ai sets kind=anthropic.
+	ocZai, err := cfg.BuildSpec(store.RunnerSession{
+		ID: "oc-zai", Cwd: t.TempDir(), SDK: store.SDKOpenCode, PaneID: "p-zai", LLMAccount: "zai",
+	}, paths)
+	if err != nil || !slices.Contains(ocZai.Env, "CCMUX_OPENCODE_PROXY_KIND=anthropic") {
+		t.Fatalf("ocZai = %+v err=%v", ocZai.Env, err)
+	}
+
+	// Unpinned OpenCode drops stale daemon CCMUX_OPENCODE_PROXY_URL and sets none.
+	ocUnpinned, err := cfg.BuildSpec(store.RunnerSession{
+		ID: "oc-none", Cwd: t.TempDir(), SDK: store.SDKOpenCode, PaneID: "p-none",
+	}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range ocUnpinned.Env {
+		if strings.HasPrefix(kv, "CCMUX_OPENCODE_PROXY_") {
+			t.Errorf("unpinned OpenCode should not carry %q", kv)
+		}
+	}
+
+	// Codex pinned to OpenRouter sets CCMUX_CODEX_PROXY_* and records LLMAccount.
+	cxOR, err := cfg.BuildSpec(store.RunnerSession{
+		ID: "cx-or", Cwd: t.TempDir(), SDK: store.SDKCodex, PaneID: "p-cx", LLMAccount: "openrouter", Model: "deepseek/deepseek-chat",
+	}, paths)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cxOR.LLMAccount != "openrouter" {
+		t.Fatalf("cxOR.LLMAccount = %q, want openrouter", cxOR.LLMAccount)
+	}
+	for _, want := range []string{
+		"CCMUX_CODEX_PROXY_URL=http://127.0.0.1:7901/llm/pane/p-cx",
+		"CCMUX_CODEX_PROXY_ACCOUNT=openrouter",
+	} {
+		if !slices.Contains(cxOR.Env, want) {
+			t.Errorf("cxOR.Env missing %q: %v", want, cxOR.Env)
+		}
+	}
+
+	// Invalid / missing / keyless / incompatible accounts fail BuildSpec closed.
+	for _, tc := range []struct{ sdk, acct string }{
+		{store.SDKOpenCode, "missing"},
+		{store.SDKOpenCode, "broken"},
+		{store.SDKOpenCode, "keyless"},
+		{store.SDKOpenCode, "codex-pass"},
+		{store.SDKCodex, "missing"},
+		{store.SDKCodex, "broken"},
+		{store.SDKCodex, "keyless"},
+		{store.SDKCodex, "zai"},
+		{store.SDKCodex, "sub"},
+	} {
+		if _, err := cfg.BuildSpec(store.RunnerSession{
+			ID: "s-bad", Cwd: t.TempDir(), SDK: tc.sdk, PaneID: "p-bad", LLMAccount: tc.acct,
+		}, paths); err == nil {
+			t.Errorf("BuildSpec(%s, %s) succeeded, want error", tc.sdk, tc.acct)
+		}
+	}
+
+	// Missing proxy URL fails BuildSpec closed for pinned OpenCode/Codex.
+	cfgNoProxy := cfg
+	cfgNoProxy.SessionEnv = func(sess store.RunnerSession) map[string]string {
+		return map[string]string{"CCMUX_PANE_ID": sess.PaneID}
+	}
+	for _, sdk := range []string{store.SDKOpenCode, store.SDKCodex} {
+		if _, err := cfgNoProxy.BuildSpec(store.RunnerSession{
+			ID: "s-noproxy", Cwd: t.TempDir(), SDK: sdk, PaneID: "p-np", LLMAccount: "openrouter",
+		}, paths); err == nil {
+			t.Errorf("BuildSpec(%s) without proxy URL succeeded, want error", sdk)
+		}
 	}
 }

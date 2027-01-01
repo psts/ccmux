@@ -485,7 +485,7 @@
     if (sel.kind === "draft" && changed) {
       S.draftSDKPicked = false;
       S.draftSDK = S.defaultSDK || "claude";
-      if (Model.normalizeSDK(S.draftSDK) !== "claude") S.draftAccount = "";
+      if (!Model.supportsLLMAccount(S.draftSDK)) S.draftAccount = "";
     }
     rememberTab(sel);
     if (push) history.pushState(Phone.entry(sel.kind !== "none"), "", Side.keepAlone(R.threadHref(sel)));
@@ -1061,7 +1061,8 @@
     const wanted = target.model || "";
     const wantedOpt = options.find((o) => o.value === wanted) || options[0];
     const runningId = S.stream.info && S.stream.info.model ? S.stream.info.model : "";
-    const pending = !!runningId && !!wanted && runningId !== wanted;
+    const strip = (id) => String(id || "").replace(/^ccmux\//, "");
+    const pending = !!runningId && !!wanted && strip(runningId) !== strip(wanted);
     const wantedName = wanted ? wantedOpt.label : `${acv.wanted} (default)`;
     const loadError = cached && cached.status === "err" ? cached.error : "";
     return { options, wanted: wantedOpt.value, wantedName, runningName: runningId, pending, loadError };
@@ -1075,9 +1076,9 @@
     const sv = Model.sdkView(target, S.stream.info, S.sdks);
     const acv = Model.accountView(target, S.accounts);
     fillSelect($("sdk"), sv.options, sv.wanted);
-    show("account-box", canPick && sv.wanted === "claude" && acv.show);
+    show("account-box", canPick && Model.supportsLLMAccount(sv.wanted) && acv.show);
     fillSelect($("account"), acv.options, acv.wanted);
-    const mv = sv.wanted === "claude" && acv.custom ? accountModelView(target, acv) : Model.modelView(target, S.stream.info, S.sdks);
+    const mv = Model.supportsLLMAccount(sv.wanted) && acv.custom ? accountModelView(target, acv) : Model.modelView(target, S.stream.info, S.sdks);
     const filterKey = (sess ? sess.id : "draft") + ":" + sv.wanted + ":" + acv.wanted;
     const filterEl = $("model-filter");
     if (filterEl) {
@@ -1511,9 +1512,11 @@
   async function makeSession(ws, lead) {
     const norm = Model.normalizeSDK(S.draftSDK || S.defaultSDK);
     const sdk = lead ? norm : (norm !== "claude" ? norm : "");
-    const draftAcct = norm === "claude" && S.draftAccount ? S.accounts.find((a) => a.name === S.draftAccount) || null : null;
+    const draftAcct = Model.supportsLLMAccount(norm) && S.draftAccount
+      ? Model.accountsForSDK(norm, S.accounts).find((a) => a.name === S.draftAccount) || null
+      : null;
     const advisor = norm !== "claude" || Model.isCustomAccount(draftAcct) ? "" : S.draftAdvisor;
-    const extra = { ...(sdk ? { sdk } : {}), ...(norm === "claude" && S.draftAccount ? { llmAccount: S.draftAccount } : {}) };
+    const extra = { ...(sdk ? { sdk } : {}), ...(Model.supportsLLMAccount(norm) && S.draftAccount ? { llmAccount: S.draftAccount } : {}) };
     const plain = { cwd: ws.repoPath, workspaceId: ws.id, ...extra, model: S.draftModel, advisor };
     if (lead) return call("POST", "/v1/sessions", { ...plain, kind: "lead" });
     if (ws.git && ws.git.isGitRepo === false) return call("POST", "/v1/sessions", plain);
@@ -1688,18 +1691,20 @@
     const nextModel = Model.defaultModelForSDK(value, S.sdks);
     const sess = session();
     if (!sess) {
+      const prevSDK = Model.normalizeSDK(S.draftSDK);
       S.draftSDKPicked = true;
       S.draftSDK = value;
       S.draftModel = nextModel;
-      if (Model.normalizeSDK(value) !== "claude") S.draftAccount = "";
+      if (Model.normalizeSDK(value) !== prevSDK || !Model.supportsLLMAccount(value)) S.draftAccount = "";
       drawAll();
       return;
     }
     await act(async () => {
+      const prevSDK = Model.normalizeSDK(sess.sdk);
       await call("POST", `/v1/sessions/${sess.id}/sdk`, { sdk: value, model: nextModel });
       sess.sdk = value;
       sess.model = nextModel;
-      if (Model.normalizeSDK(value) !== "claude") sess.llmAccount = "";
+      if (Model.normalizeSDK(value) !== prevSDK || !Model.supportsLLMAccount(value)) sess.llmAccount = "";
       const sv = Model.sdkView(sess, S.stream.info, S.sdks);
       const mv = Model.modelView(sess, S.stream.info, S.sdks);
       S.picked = sv.pending || mv.pending ? sess.id : "";
@@ -1710,9 +1715,10 @@
 
   async function pickAccount(value) {
     if (value && S.accountModels.get(value)?.status === "err") S.accountModels.delete(value);
-    const acct = S.accounts.find((a) => a.name === value) || null;
-    const nextModel = Model.isCustomAccount(acct) ? "" : Model.defaultModelForSDK("claude", S.sdks);
     const sess = session();
+    const targetSDK = Model.normalizeSDK(sess ? sess.sdk : S.draftSDK);
+    const acct = Model.accountsForSDK(targetSDK, S.accounts).find((a) => a.name === value) || null;
+    const nextModel = Model.accountUsesProviderModels(targetSDK, acct) ? "" : Model.defaultModelForSDK(targetSDK, S.sdks);
     if (!sess) {
       S.draftAccount = value;
       S.draftModel = nextModel;
@@ -2098,7 +2104,7 @@
       S.defaultSDK = r.defaultSessionSdk;
       if (!S.draftSDKPicked && S.defaultSDK) {
         S.draftSDK = S.defaultSDK;
-        if (Model.normalizeSDK(S.draftSDK) !== "claude") S.draftAccount = "";
+        if (!Model.supportsLLMAccount(S.draftSDK)) S.draftAccount = "";
       }
     }
     drawAll();
@@ -2110,7 +2116,7 @@
     S.defaultSDK = sdk;
     if (!S.draftSDKPicked) {
       S.draftSDK = sdk;
-      if (Model.normalizeSDK(sdk) !== "claude") S.draftAccount = "";
+      if (!Model.supportsLLMAccount(sdk)) S.draftAccount = "";
     }
     drawAll();
   }

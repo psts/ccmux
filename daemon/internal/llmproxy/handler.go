@@ -38,6 +38,11 @@ type infoKey struct{}
 // the host expires, while the proxy swaps Authorization upstream.
 const ProxyOAuthPlaceholder = "sk-ant-oat01-ccmux-proxy"
 
+// ProxyKeyPlaceholder is the dummy API key passed to OpenCode and Codex
+// sessions pinned to a custom LLM account; the host proxy replaces it with the
+// account's stored credential and refuses to forward it on any pass-through.
+const ProxyKeyPlaceholder = "ccmux-proxy"
+
 // Handler serves the pane-scoped LLM routes. It expects to be mounted on
 // patterns of the form `/llm/pane/{pane}/{rest...}` (the api server owns the
 // mux and the loopback guard); {rest} is the upstream path, e.g. v1/messages.
@@ -104,12 +109,19 @@ func (s *Service) Handler() http.Handler {
 	})
 }
 
-// guardPlaceholder ensures ccmux's OAuth placeholder token is never forwarded
+func isPlaceholderAuth(h http.Header) bool {
+	auth := h.Get("Authorization")
+	return auth == "Bearer "+ProxyOAuthPlaceholder ||
+		auth == "Bearer "+ProxyKeyPlaceholder ||
+		h.Get("x-api-key") == ProxyKeyPlaceholder
+}
+
+// guardPlaceholder ensures ccmux's placeholder credentials are never forwarded
 // to a keyless or pass-through upstream if a live pane's route changes after
 // startup. Mixed pools drop keyless accounts so failover stays keyed; all-
 // keyless pools fail closed with restart advice instead of leaking a 401.
 func guardPlaceholder(pane, rest string, pool []Account, passthrough bool, h http.Header) ([]Account, string) {
-	if h.Get("Authorization") != "Bearer "+ProxyOAuthPlaceholder {
+	if !isPlaceholderAuth(h) {
 		return pool, ""
 	}
 	out := make([]Account, 0, len(pool))
@@ -354,6 +366,23 @@ func (s *Service) servableOnly(pool []Account, rest, pane string) []Account {
 	return out
 }
 
+// upstreamPath returns the request path relative to baseURL, collapsing a
+// duplicate /v1 segment when baseURL already ends in /v1 (e.g.
+// https://openrouter.ai/api/v1) and the client sends v1/chat/completions,
+// v1/responses, or v1/messages.
+func upstreamPath(baseURL, rest string) string {
+	trimmed := strings.TrimRight(baseURL, "/")
+	if strings.HasSuffix(trimmed, "/v1") {
+		if after, ok := strings.CutPrefix(rest, "v1/"); ok {
+			return "/" + after
+		}
+		if rest == "v1" {
+			return "/"
+		}
+	}
+	return "/" + rest
+}
+
 // rewrite points the outbound request at the account's upstream: the pane
 // prefix is dropped, the client's auth is replaced only when the account
 // holds a credential (see Account).
@@ -365,7 +394,7 @@ func rewrite(pr *httputil.ProxyRequest) {
 		// just fails the dial with a loggable error instead.
 		target = &url.URL{}
 	}
-	pr.Out.URL.Path = "/" + info.rest
+	pr.Out.URL.Path = upstreamPath(info.account.BaseURL, info.rest)
 	pr.Out.URL.RawPath = ""
 	pr.SetURL(target)
 	pr.Out.Host = target.Host

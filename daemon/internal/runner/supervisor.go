@@ -746,7 +746,7 @@ func (s *Supervisor) syncPaneRoute(sess store.RunnerSession, route string) error
 	if s.cfg.SyncPaneRoute == nil || sess.PaneID == "" {
 		return nil
 	}
-	if sess.SDKName() != store.SDKClaude {
+	if !store.SupportsLLMAccount(sess.SDKName()) {
 		route = ""
 	}
 	if err := s.cfg.SyncPaneRoute(sess.PaneID, route); err != nil {

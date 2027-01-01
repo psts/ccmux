@@ -381,23 +381,27 @@
       select.value = hasPreferred ? preferredValue : firstVal;
     }
 
-    function buildCoworkerAccountField(accounts, initSDK) {
+    function buildCoworkerAccountField(allAccounts, initSDK) {
       const acctSel = el("select", "nr-select");
       acctSel.id = "cw-account";
-      add(acctSel, Object.assign(el("option", "", "Default (Claude pool)"), { value: "" }));
-      for (const a of accounts) add(acctSel, Object.assign(el("option", "", Model.accountLabel(a)), { value: a.name }));
-      acctSel.value = "";
       const acctLbl = el("label", "", "Account");
       acctLbl.setAttribute("for", "cw-account");
       const field = add(el("div", "cw-field"), acctLbl, acctSel);
       field.id = "cw-account-field";
+      let visible = [];
       const syncVisibility = (sdk) => {
-        const show = Model.normalizeSDK(sdk) === "claude" && Model.hasCustomAccounts(accounts);
+        const norm = Model.normalizeSDK(sdk);
+        visible = Model.accountsForSDK(norm, allAccounts);
+        const show = norm === "claude" ? Model.hasCustomAccounts(visible) : visible.length > 0;
+        acctSel.textContent = "";
+        const defLabel = norm === "claude" ? "Default (Claude pool)" : "Default (native auth)";
+        add(acctSel, Object.assign(el("option", "", defLabel), { value: "" }));
+        for (const a of visible) add(acctSel, Object.assign(el("option", "", Model.accountLabel(a)), { value: a.name }));
+        acctSel.value = "";
         field.classList.toggle("hidden", !show);
-        if (!show) acctSel.value = "";
       };
       syncVisibility(initSDK);
-      const selected = () => accounts.find((a) => a.name === acctSel.value) || null;
+      const selected = () => visible.find((a) => a.name === acctSel.value) || null;
       return { field, acctSel, syncVisibility, selected };
     }
 
@@ -450,7 +454,7 @@
 
       const fillModels = (sdk, acct) => {
         const gen = ++fetchGen;
-        if (Model.normalizeSDK(sdk) === "claude" && Model.isCustomAccount(acct)) {
+        if (Model.accountUsesProviderModels(sdk, acct)) {
           fillAccountModels(acct, gen);
           return;
         }
@@ -475,7 +479,7 @@
         workspaceId: ws.id, cwd: ws.repoPath, kind: "coworker",
         name, title: name, sdk: fields.sdkSel.value, model: custom || fields.modelSel.value,
       };
-      if (Model.normalizeSDK(fields.sdkSel.value) === "claude" && fields.acctSel && fields.acctSel.value) {
+      if (Model.supportsLLMAccount(fields.sdkSel.value) && fields.acctSel && fields.acctSel.value) {
         body.llmAccount = fields.acctSel.value;
       }
       try {
@@ -503,7 +507,7 @@
         const picked = acct.selected();
         mod.fillModels(sdkSel.value, picked);
         if (!nameIn.dataset.edited) {
-          const suggestAcct = picked && Model.isCustomAccount(picked) ? picked.name : "";
+          const suggestAcct = picked && Model.accountUsesProviderModels(sdkSel.value, picked) ? picked.name : "";
           nameIn.value = Dash.suggestedCoworkerName(sdkSel.value, mine, suggestAcct);
         }
       };
@@ -521,7 +525,7 @@
       st.cwWs = ws;
       const mine = (d.sessions() || []).filter((s) => s.workspaceId === ws.id && s.state !== "done");
       const init = Dash.defaultCoworkerForm(mine, d.sdks());
-      const accounts = Model.claudeAccounts(d.accounts ? d.accounts() : []);
+      const accounts = d.accounts ? d.accounts() : [];
       const sheet = d.sheet();
       sheet.textContent = "";
 

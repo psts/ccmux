@@ -350,21 +350,29 @@ shows what this host allows with the command that fixes what it lacks.
     a `gitdir:` file (including submodules and `--separate-git-dir` repos).
     `ExecGit.AddWorktree` also unlinks any 0-byte regular placeholder file at
     `<repo>/.git/worktrees` when `<repo>/.git` is a real directory.
-  - **OpenCode ACP co-workers under `srt` (tasks #384–#385):** OpenCode
+  - **OpenCode ACP co-workers under `srt` (tasks #384–#385, #407):** OpenCode
     runner sessions (`sdk == "opencode"`) use the same `walls.SrtOpenCodeWrite`
     and `SrtOpenCodeEnv` redirection (`XDG_DATA_HOME`, `XDG_STATE_HOME`, and
     `XDG_CACHE_HOME` under the session's `ownDir`) while keeping host
     `~/.config/opencode` and host `auth.json` sealed. Built-in `opencode/*`
     free models (such as `opencode/deepseek-v4.1-flash-free`) work inside `srt`
-    without host `auth.json`. Additional providers such as OpenRouter can be
-    enabled by supplying `OPENROUTER_API_KEY` (e.g. via ccmux Keys or shared
-    `.env`) or authenticating OpenCode on the host when running unsandboxed.
-  - **Codex ACP co-workers under `srt` (task #393):** Codex runner sessions
+    without host `auth.json`. Keyed custom accounts configured in Settings ->
+    Accounts (`openai`, `anthropic`, or `claude` kind) can be pinned per
+    session via `llmAccount`: `runner/spec.go` passes only the loopback
+    `ccmux-llm-proxy` URL (`CCMUX_OPENCODE_PROXY_URL`, bridged port-for-port
+    into `srt` via `srtLoopbackPorts`), and `agyagent.mjs` configures a
+    `"ccmux"` provider in `OPENCODE_CONFIG_CONTENT` with placeholder key
+    `ccmux-proxy` so upstream API keys never enter the sandbox.
+  - **Codex ACP co-workers under `srt` (tasks #393, #407):** Codex runner sessions
     (`sdk == "codex"`) use `walls.SrtCodexWrite` and `walls.SrtCodexEnv`
     (`CODEX_HOME=<ownDir>/codex`) plus `CODEX_ACP_EXTERNAL_SANDBOX=true`,
     seeding `auth.json`, `config.toml`, and `models_cache.json` (`0600`) from
     host `~/.codex` into `<ownDir>/codex` when missing or stale while keeping
-    host `~/.codex` sealed in `denyWrite`.
+    host `~/.codex` sealed in `denyWrite`. When pinned to a keyed `openai`
+    account via `llmAccount`, host `auth.json` is not seeded (and any stale
+    copy in `<ownDir>/codex` is removed); `agyagent.mjs` points
+    `MODEL_PROVIDER=ccmux` and `CODEX_CONFIG` at the bridged `ccmux-llm-proxy`
+    URL with `CODEX_API_KEY=ccmux-proxy` so upstream keys stay on the host.
   - **Builder (task #395): what a task builder or a thread helper
     (`sess.Role != ""`) runs as in a repo that is `standard`**
     (`walls.RepoModeBuilder`, `memberMode`). It is only ever an effective

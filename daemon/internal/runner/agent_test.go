@@ -281,11 +281,11 @@ func TestAStartCanSayWhichConversationItWants(t *testing.T) {
 func TestAnAgentPinnedRouteReachesSessionEnvAndSyncPaneRoute(t *testing.T) {
 	a := newAgentRig(t)
 	a.start.Route = "zai"
-	a.sup.cfg.AccountInfo = func(name string) (string, bool, bool, error) {
+	a.sup.cfg.AccountInfo = func(name string) (AccountMeta, bool, error) {
 		if name == "zai" {
-			return "anthropic", true, true, nil
+			return AccountMeta{Kind: "anthropic", ManualOnly: true, APIKeySet: true}, true, nil
 		}
-		return "", false, false, nil
+		return AccountMeta{}, false, nil
 	}
 	var seenEnvAccount string
 	a.sup.cfg.SessionEnv = func(sess store.RunnerSession) map[string]string {
@@ -340,11 +340,11 @@ func TestAnAgentClearedModelOnThirdPartyRouteOmitsStaleModelEnv(t *testing.T) {
 	a := newAgentRig(t)
 	a.start.Model = ""
 	a.start.Route = "zai"
-	a.sup.cfg.AccountInfo = func(name string) (string, bool, bool, error) {
+	a.sup.cfg.AccountInfo = func(name string) (AccountMeta, bool, error) {
 		if name == "zai" {
-			return "anthropic", true, true, nil
+			return AccountMeta{Kind: "anthropic", ManualOnly: true, APIKeySet: true}, true, nil
 		}
-		return "", false, false, nil
+		return AccountMeta{}, false, nil
 	}
 
 	sess, err := a.sup.Create(agentSession()) // sess.Model is "opus"
@@ -372,17 +372,17 @@ func TestAnAgentClearedModelOnThirdPartyRouteOmitsStaleModelEnv(t *testing.T) {
 func TestAnAgentSpecFailsWhenAccountInfoErrorsOrDeleted(t *testing.T) {
 	cases := []struct {
 		name    string
-		info    func(string) (string, bool, bool, error)
+		info    func(string) (AccountMeta, bool, error)
 		wantErr string
 	}{
 		{
 			name:    "read error",
-			info:    func(string) (string, bool, bool, error) { return "", false, false, errors.New("db locked") },
+			info:    func(string) (AccountMeta, bool, error) { return AccountMeta{}, false, errors.New("db locked") },
 			wantErr: "db locked",
 		},
 		{
 			name:    "deleted account",
-			info:    func(string) (string, bool, bool, error) { return "", false, false, nil },
+			info:    func(string) (AccountMeta, bool, error) { return AccountMeta{}, false, nil },
 			wantErr: "no longer exists",
 		},
 	}
@@ -413,11 +413,11 @@ func TestAnAgentSpecFailsWhenAccountInfoErrorsOrDeleted(t *testing.T) {
 func TestAnAgentWakeAfterClearingRouteClearsCompatEnv(t *testing.T) {
 	a := newAgentRig(t)
 	a.start.Route = "zai"
-	a.sup.cfg.AccountInfo = func(name string) (string, bool, bool, error) {
+	a.sup.cfg.AccountInfo = func(name string) (AccountMeta, bool, error) {
 		if name == "zai" {
-			return "anthropic", true, true, nil
+			return AccountMeta{Kind: "anthropic", ManualOnly: true, APIKeySet: true}, true, nil
 		}
-		return "", false, false, nil
+		return AccountMeta{}, false, nil
 	}
 	var synced []string
 	a.sup.cfg.SyncPaneRoute = func(paneID, route string) error {

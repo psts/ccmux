@@ -115,22 +115,35 @@ fresh); its typed `/clear` is refused with that.
   `titleFromFirstPrompt` still skips `lead` sessions so only an explicit
   rename sets a lead's title.
 
-## Per-session Claude custom accounts (Linux)
+## Per-session custom LLM accounts (Linux)
 
-- **Pinning a Claude session to a custom account** (tasks #386–#387): any
-  Claude-compatible LLM account configured in Settings > Accounts (such as
-  OpenRouter at `https://openrouter.ai/api` or Z.ai at
-  `https://api.z.ai/api/anthropic`, typically marked `Manual only`) can be
+- **Pinning a Claude, OpenCode, or Codex session to a custom account** (tasks
+  #386–#387, #407): configured LLM accounts in Settings > Accounts (such as
+  OpenRouter, Z.ai, DeepSeek, or Ollama, typically marked `Manual only`) can be
   selected per co-worker in the `+ Co-worker` modal (`POST /v1/sessions` with
-  `llmAccount`) or switched in a Claude session's header Account picker
+  `llmAccount`) or switched in the session header's Account picker
   (`POST /v1/sessions/{id}/account`, taking effect on the next restart).
+  Antigravity does not support custom LLM accounts (400), and switching between
+  SDKs clears any pinned `llmAccount`.
+  - **Claude:** any Claude-compatible account (`llmproxy.KindAllowed`).
+  - **OpenCode:** keyed accounts (`apiKeySet`) of kind `openai`, `anthropic`,
+    or `claude`. `runner/spec.go` passes `CCMUX_OPENCODE_PROXY_URL`,
+    `CCMUX_OPENCODE_PROXY_KIND`, and `CCMUX_OPENCODE_PROXY_ACCOUNT`, and
+    `agyagent.mjs` injects a `"ccmux"` provider into `OPENCODE_CONFIG_CONTENT`
+    with placeholder key `ccmux-proxy` (mapping model slugs to `ccmux/<model>`).
+  - **Codex:** keyed accounts (`apiKeySet`) of kind `openai`. `runner/spec.go`
+    passes `CCMUX_CODEX_PROXY_URL` and `CCMUX_CODEX_PROXY_ACCOUNT`, and
+    `agyagent.mjs` sets `MODEL_PROVIDER=ccmux`, `CODEX_API_KEY=ccmux-proxy`,
+    and merges `CODEX_CONFIG` (`model` + `model_providers.ccmux` pointing at
+    the pane proxy URL).
 - **Model selection:** picking a custom account queries
   `GET /v1/llm/accounts/{name}/models` and offers `Provider default` (for
   gateways like Z.ai that map `opus`/`sonnet`/`haiku` server-side), a
   searchable/grouped picker when more than 12 models are returned, and a custom
   model input in `+ Co-worker` when an upstream does not serve `/v1/models`.
   Claude-only features like the header Advisor picker are hidden on custom
-  accounts.
+  accounts. Model changes on third-party Claude or pinned OpenCode/Codex
+  sessions apply on the next restart.
 - **Third-party Claude compatibility env:** when a Claude session is pinned to
   an `openai`-kind or non-`claude` `manualOnly` account, `runner/spec.go`
   (`claudeCompatEnv`) automatically sets

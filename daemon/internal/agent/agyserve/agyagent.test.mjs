@@ -2224,3 +2224,136 @@ test("the session's own browser asks nobody; another server's tool still does", 
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("AgyAgent with OpenCode pinned LLM account injects ccmux provider and prefixes model slug", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ccmux-oc-pin-"));
+  try {
+    const cases = [
+      { kind: "openai", npm: "@ai-sdk/openai-compatible", account: "openrouter", model: "deepseek/deepseek-chat", wantSlug: "ccmux/deepseek/deepseek-chat" },
+      { kind: "anthropic", npm: "@ai-sdk/anthropic", account: "zai", model: "glm-4.7", wantSlug: "ccmux/glm-4.7" },
+      { kind: "claude", npm: "@ai-sdk/anthropic", account: "sub", model: "", wantSlug: "ccmux/default" },
+    ];
+    for (const tc of cases) {
+      let spawned = null;
+      const setModels = [];
+      const acp = {
+        async initialize() { return { protocolVersion: 1, agentInfo: { name: "opencode", version: "2.2.5" } }; },
+        async newSession() { return { sessionId: `oc-${tc.account}`, configOptions: [] }; },
+        async setConfigOption(_sid, id, value) {
+          if (id === "model") setModels.push(value);
+          return { configOptions: [] };
+        },
+        async closeSession() {},
+        close() {},
+      };
+      const args = [
+        "--runtime", "opencode", "--opencode", "/usr/bin/opencode",
+        "--socket", join(tmp, `${tc.account}.sock`), "--state", join(tmp, `${tc.account}.state.json`), "--session-auto", `conv-${tc.account}`,
+      ];
+      if (tc.model) args.push("--model", tc.model);
+      const agent = new AgyAgent(parseAgyArgs(args), {
+        cwd: tmp,
+        env: {
+          CCMUX_OPENCODE_PROXY_URL: "http://127.0.0.1:7901/llm/pane/p-oc/",
+          CCMUX_OPENCODE_PROXY_KIND: tc.kind,
+          CCMUX_OPENCODE_PROXY_ACCOUNT: tc.account,
+        },
+        readFile: (p, enc) => readFileSync(p, enc), writeFile: writeFileSync, rename: renameSync,
+        exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+        createACPClient: (opts) => { spawned = opts; return acp; },
+      });
+      await agent.preload();
+      const cfg = JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT);
+      assert.equal(cfg.provider.ccmux.npm, tc.npm, tc.account);
+      assert.equal(cfg.provider.ccmux.name, tc.account, tc.account);
+      assert.equal(cfg.provider.ccmux.options.baseURL, "http://127.0.0.1:7901/llm/pane/p-oc/v1", tc.account);
+      assert.equal(cfg.provider.ccmux.options.apiKey, "ccmux-proxy", tc.account);
+      const rawKey = tc.model || "default";
+      assert.deepEqual(cfg.provider.ccmux.models[rawKey], { name: rawKey }, tc.account);
+      assert.deepEqual(setModels, [tc.wantSlug], tc.account);
+      await agent.shutdown();
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("AgyAgent with Codex pinned LLM account sets MODEL_PROVIDER, CODEX_API_KEY, and merged CODEX_CONFIG", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ccmux-cx-pin-"));
+  try {
+    let spawned = null;
+    let failAuth = false;
+    const acp = {
+      async initialize() { return { protocolVersion: 1, agentInfo: { name: "codex-acp", version: "2.18.0" } }; },
+      async newSession() {
+        if (failAuth) throw Object.assign(new Error("invalid_api_key"), { code: -32000 });
+        return { sessionId: "cx-pin-1", configOptions: [{ id: "model", category: "model", currentValue: "deepseek/deepseek-chat", options: [] }] };
+      },
+      async setConfigOption() { return { configOptions: [] }; },
+      async closeSession() {},
+      close() {},
+    };
+    const agent = new AgyAgent(parseAgyArgs([
+      "--runtime", "codex", "--codex-acp", "/usr/bin/codex-acp", "--model", "deepseek/deepseek-chat",
+      "--socket", join(tmp, "cx.sock"), "--state", join(tmp, "cx.state.json"), "--session-auto", "conv-cx-pin",
+    ]), {
+      cwd: tmp,
+      env: {
+        CCMUX_CODEX_PROXY_URL: "http://127.0.0.1:7901/llm/pane/p-cx",
+        CCMUX_CODEX_PROXY_ACCOUNT: "openrouter",
+        CODEX_CONFIG: JSON.stringify({ approval_policy: "never", model_providers: { other: { base_url: "https://other.test/v1" } } }),
+      },
+      readFile: (p, enc) => readFileSync(p, enc), writeFile: writeFileSync, rename: renameSync,
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: (opts) => { spawned = opts; return acp; },
+    });
+    await agent.preload();
+    assert.equal(spawned.env.MODEL_PROVIDER, "ccmux");
+    assert.equal(spawned.env.CODEX_API_KEY, "ccmux-proxy");
+    const cfg = JSON.parse(spawned.env.CODEX_CONFIG);
+    assert.equal(cfg.approval_policy, "never");
+    assert.equal(cfg.model, "deepseek/deepseek-chat");
+    assert.equal(cfg.model_providers.other.base_url, "https://other.test/v1");
+    assert.deepEqual(cfg.model_providers.ccmux, {
+      name: "openrouter",
+      base_url: "http://127.0.0.1:7901/llm/pane/p-cx/v1",
+      env_key: "CODEX_API_KEY",
+      wire_api: "responses",
+    });
+    await agent.shutdown();
+
+    // Auth failure on pinned Codex points user to Settings -> Accounts instead of codex login.
+    failAuth = true;
+    const agent2 = new AgyAgent(parseAgyArgs([
+      "--runtime", "codex", "--socket", join(tmp, "cx2.sock"), "--state", join(tmp, "cx2.state.json"), "--session-auto", "conv-cx-pin2",
+    ]), {
+      cwd: tmp,
+      env: { CCMUX_CODEX_PROXY_URL: "http://127.0.0.1:7901/llm/pane/p-cx", CCMUX_CODEX_PROXY_ACCOUNT: "openrouter" },
+      readFile: (p, enc) => readFileSync(p, enc), writeFile: writeFileSync, rename: renameSync,
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: () => acp,
+    });
+    await assert.rejects(agent2.preload(), /pinned LLM account openrouter.*Settings -> Accounts/);
+    await agent2.shutdown();
+
+    // Unpinned Codex leaves env untouched (no MODEL_PROVIDER or CODEX_CONFIG injected).
+    failAuth = false;
+    let unpinnedEnv = null;
+    const agent3 = new AgyAgent(parseAgyArgs([
+      "--runtime", "codex", "--socket", join(tmp, "cx3.sock"), "--state", join(tmp, "cx3.state.json"), "--session-auto", "conv-cx-unpin",
+    ]), {
+      cwd: tmp,
+      env: { HOME: tmp },
+      readFile: (p, enc) => readFileSync(p, enc), writeFile: writeFileSync, rename: renameSync,
+      exit: () => {}, fetch: async () => ({ ok: true, json: async () => ({}) }), out: () => {}, err: () => {},
+      createACPClient: (opts) => { unpinnedEnv = opts.env; return acp; },
+    });
+    await agent3.preload();
+    assert.equal(unpinnedEnv.MODEL_PROVIDER, undefined);
+    assert.equal(unpinnedEnv.CODEX_CONFIG, undefined);
+    assert.equal(unpinnedEnv.CODEX_API_KEY, undefined);
+    await agent3.shutdown();
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

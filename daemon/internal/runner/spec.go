@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -49,8 +50,8 @@ type Spec struct {
 	// SDK names which runner backend this spec starts ("claude" when empty,
 	// or "antigravity"). Used to detect cross-SDK restarts.
 	SDK string `json:"sdk,omitempty"`
-	// LLMAccount names the pinned LLM account for a Claude session ("" when
-	// following automatic routing).
+	// LLMAccount names the pinned LLM account for a session ("" when following
+	// automatic routing / native auth).
 	LLMAccount string `json:"llmAccount,omitempty"`
 	// Srt wraps a walled session through srtwrap; SrtSpec is written
 	// atomically to Srt.SpecFile. Nil for a session that runs open.
@@ -261,10 +262,10 @@ type Config struct {
 	CodexAcp string
 	// CodexRunsNow is the CodexRunsMark a new Codex session would get.
 	CodexRunsNow func() string
-	// AccountInfo resolves a pinned LLM account's kind and manualOnly flag
-	// without exposing its secret key, so buildClaudeSpec can inject third-party
-	// compatibility env vars. Errors fail closed; nil leaves compat env off.
-	AccountInfo func(name string) (kind string, manualOnly bool, ok bool, err error)
+	// AccountInfo resolves redacted metadata for a pinned LLM account without
+	// exposing its secret key, so BuildSpec can validate and configure per-SDK
+	// proxy env vars. Errors fail closed.
+	AccountInfo func(name string) (AccountMeta, bool, error)
 	// SyncPaneRoute updates llmproxy's per-pane account override right before a
 	// runner starts or restarts, so account and SDK changes only take effect on
 	// restart and never disrupt an already-running process.
@@ -377,6 +378,14 @@ func (c Config) buildClaudeSpec(sess store.RunnerSession, paths Paths) (Spec, er
 	return sp, nil
 }
 
+// AccountMeta holds redacted metadata about one configured LLM account (never
+// its API key) used when building session specs.
+type AccountMeta struct {
+	Kind       string
+	ManualOnly bool
+	APIKeySet  bool
+}
+
 // IsThirdPartyAccount reports whether a pinned LLM account points at a
 // non-Anthropic-first-party upstream (openai-kind gateways like OpenRouter or
 // manual-only non-claude upstreams like Z.ai / DeepSeek).
@@ -384,14 +393,43 @@ func (c Config) IsThirdPartyAccount(name string) (bool, error) {
 	if name == "" || c.AccountInfo == nil {
 		return false, nil
 	}
-	kind, manualOnly, ok, err := c.AccountInfo(name)
+	meta, ok, err := c.AccountInfo(name)
 	if err != nil {
 		return false, fmt.Errorf("llm account %q unreadable: %w", name, err)
 	}
 	if !ok {
 		return false, fmt.Errorf("pinned llm account %q no longer exists; pick another account in the session header", name)
 	}
-	return kind == "openai" || (manualOnly && kind != "claude"), nil
+	return meta.Kind == "openai" || (meta.ManualOnly && meta.Kind != "claude"), nil
+}
+
+func paneProxyURL(env []string) string {
+	for _, kv := range env {
+		if v, ok := strings.CutPrefix(kv, "ANTHROPIC_BASE_URL="); ok {
+			return strings.TrimRight(strings.TrimSpace(v), "/")
+		}
+	}
+	return ""
+}
+
+func (c Config) pinnedProxyAccount(name, label string, kinds ...string) (AccountMeta, error) {
+	if c.AccountInfo == nil {
+		return AccountMeta{}, fmt.Errorf("llm account %q cannot be verified: llm proxy unavailable", name)
+	}
+	meta, ok, err := c.AccountInfo(name)
+	if err != nil {
+		return AccountMeta{}, fmt.Errorf("llm account %q unreadable: %w", name, err)
+	}
+	if !ok {
+		return AccountMeta{}, fmt.Errorf("pinned llm account %q no longer exists; pick another account in the session header", name)
+	}
+	if !meta.APIKeySet {
+		return AccountMeta{}, fmt.Errorf("pinned llm account %q holds no API key; %s custom accounts require a keyed account", name, label)
+	}
+	if !slices.Contains(kinds, meta.Kind) {
+		return AccountMeta{}, fmt.Errorf("pinned llm account %q has kind %q, which cannot serve %s sessions", name, meta.Kind, label)
+	}
+	return meta, nil
 }
 
 // claudeCompatEnv adds Claude Code compatibility env vars when a Claude session
@@ -447,9 +485,13 @@ func (c Config) buildOpenCodeSpec(sess store.RunnerSession, paths Paths) (Spec, 
 	if err != nil {
 		return Spec{}, fmt.Errorf("opencode session runner: %w", err)
 	}
+	env, err := c.openCodeEnv(sess)
+	if err != nil {
+		return Spec{}, fmt.Errorf("opencode session runner: %w", err)
+	}
 	sp := Spec{
-		Node: node, Script: script, Dir: sess.Cwd, Env: c.agyEnv(sess),
-		Runs: OpenCodeRunsMark(c.OpenCode, script, c.AgyRunnerCode), SDK: store.SDKOpenCode,
+		Node: node, Script: script, Dir: sess.Cwd, Env: env,
+		Runs: OpenCodeRunsMark(c.OpenCode, script, c.AgyRunnerCode), SDK: store.SDKOpenCode, LLMAccount: sess.LLMAccount,
 	}
 	files, err := c.attach(&sp, sess, paths)
 	if err != nil {
@@ -462,6 +504,27 @@ func (c Config) buildOpenCodeSpec(sess store.RunnerSession, paths Paths) (Spec, 
 	return sp, nil
 }
 
+func (c Config) openCodeEnv(sess store.RunnerSession) ([]string, error) {
+	full := c.env(sess)
+	env := stripClaudeProxyEnv(full)
+	if sess.LLMAccount == "" {
+		return env, nil
+	}
+	meta, err := c.pinnedProxyAccount(sess.LLMAccount, "OpenCode", "openai", "anthropic", "claude")
+	if err != nil {
+		return nil, err
+	}
+	proxyURL := paneProxyURL(full)
+	if proxyURL == "" {
+		return nil, fmt.Errorf("pinned llm account %q requires ccmux-llm-proxy URL, but none is set for this session", sess.LLMAccount)
+	}
+	return withEnv(env, map[string]string{
+		"CCMUX_OPENCODE_PROXY_URL":     proxyURL,
+		"CCMUX_OPENCODE_PROXY_KIND":    meta.Kind,
+		"CCMUX_OPENCODE_PROXY_ACCOUNT": sess.LLMAccount,
+	}), nil
+}
+
 func (c Config) buildCodexSpec(sess store.RunnerSession, paths Paths) (Spec, error) {
 	if c.AgySidecar == nil || c.CodexAcp == "" {
 		return Spec{}, errors.New("session runner: Codex (codex-acp) is not installed on this host")
@@ -470,9 +533,13 @@ func (c Config) buildCodexSpec(sess store.RunnerSession, paths Paths) (Spec, err
 	if err != nil {
 		return Spec{}, fmt.Errorf("codex session runner: %w", err)
 	}
+	env, err := c.codexEnv(sess)
+	if err != nil {
+		return Spec{}, fmt.Errorf("codex session runner: %w", err)
+	}
 	sp := Spec{
-		Node: node, Script: script, Dir: sess.Cwd, Env: c.agyEnv(sess),
-		Runs: CodexRunsMark(c.CodexAcp, script, c.AgyRunnerCode), SDK: store.SDKCodex,
+		Node: node, Script: script, Dir: sess.Cwd, Env: env,
+		Runs: CodexRunsMark(c.CodexAcp, script, c.AgyRunnerCode), SDK: store.SDKCodex, LLMAccount: sess.LLMAccount,
 	}
 	files, err := c.attach(&sp, sess, paths)
 	if err != nil {
@@ -483,6 +550,25 @@ func (c Config) buildCodexSpec(sess store.RunnerSession, paths Paths) (Spec, err
 		return Spec{}, err
 	}
 	return sp, nil
+}
+
+func (c Config) codexEnv(sess store.RunnerSession) ([]string, error) {
+	full := c.env(sess)
+	env := stripClaudeProxyEnv(full)
+	if sess.LLMAccount == "" {
+		return env, nil
+	}
+	if _, err := c.pinnedProxyAccount(sess.LLMAccount, "Codex", "openai"); err != nil {
+		return nil, err
+	}
+	proxyURL := paneProxyURL(full)
+	if proxyURL == "" {
+		return nil, fmt.Errorf("pinned llm account %q requires ccmux-llm-proxy URL, but none is set for this session", sess.LLMAccount)
+	}
+	return withEnv(env, map[string]string{
+		"CCMUX_CODEX_PROXY_URL":     proxyURL,
+		"CCMUX_CODEX_PROXY_ACCOUNT": sess.LLMAccount,
+	}), nil
 }
 
 func (c Config) agyStartArgs(sess store.RunnerSession, paths Paths) []string {
@@ -525,7 +611,10 @@ func (c Config) acpCommonArgs(sess store.RunnerSession, paths Paths) []string {
 // ANTHROPIC_BASE_URL proxy override or OAuth placeholder (Antigravity uses
 // its own account auth).
 func (c Config) agyEnv(sess store.RunnerSession) []string {
-	full := c.env(sess)
+	return stripClaudeProxyEnv(c.env(sess))
+}
+
+func stripClaudeProxyEnv(full []string) []string {
 	out := make([]string, 0, len(full))
 	for _, kv := range full {
 		if strings.HasPrefix(kv, "ANTHROPIC_BASE_URL=") ||
@@ -665,6 +754,9 @@ var dropEnv = []string{
 	"ANTHROPIC_BASE_URL=", "_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL=", "CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH=",
 	"CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-ccmux-proxy",
 	"CLAUDE_CODE_ARTIFACT=", "OPENCODE_CONFIG_CONTENT=", "ZDOTDIR=",
+	"CCMUX_OPENCODE_PROXY_URL=", "CCMUX_OPENCODE_PROXY_KIND=", "CCMUX_OPENCODE_PROXY_ACCOUNT=",
+	"CCMUX_CODEX_PROXY_URL=", "CCMUX_CODEX_PROXY_ACCOUNT=",
+	"CODEX_CONFIG=", "MODEL_PROVIDER=",
 }
 
 // env is a session's whole environment: the daemon's, without what must

@@ -1889,6 +1889,31 @@ func TestSessionSrtSpecCodex(t *testing.T) {
 		t.Errorf("Codex SrtEnv must preserve SrtCacheEnv entries: %+v", env)
 	}
 
+	// Pinned Codex session behind srt skips host auth.json seeding (and removes stale auth.json)
+	// while still bridging llmProxyURL's port.
+	sb.llmProxyURL = "http://127.0.0.1:7901"
+	pinnedSess := store.RunnerSession{ID: "cx-pin", Kind: store.SessionCoworker, SDK: store.SDKCodex, LLMAccount: "openrouter", Repo: repo, Cwd: repo}
+	pinnedCodexDir := filepath.Join(paths.OwnDir(pinnedSess.ID), "codex")
+	if err := os.MkdirAll(pinnedCodexDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pinnedCodexDir, "auth.json"), []byte(`{"stale":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pinnedSpec, err := sb.sessionSrtSpec(pinnedSess, paths)
+	if err != nil || pinnedSpec == nil {
+		t.Fatalf("pinned codex srt spec: %+v %v", pinnedSpec, err)
+	}
+	if !slices.Contains(pinnedSpec.AllowedLoopbackPorts, 7901) {
+		t.Errorf("pinned codex AllowedLoopbackPorts missing llmProxyURL port 7901: %v", pinnedSpec.AllowedLoopbackPorts)
+	}
+	if _, err := os.Stat(filepath.Join(pinnedCodexDir, "auth.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("pinned codex must not keep/seed host auth.json: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(pinnedCodexDir, "config.toml")); err != nil {
+		t.Errorf("pinned codex should still seed config.toml: %v", err)
+	}
+
 	// Tampered symlink inside ownDir/codex fails sessionSrtSpec closed.
 	_ = os.Remove(filepath.Join(codexDir, "auth.json"))
 	if err := os.Symlink(filepath.Join(hostCodex, "auth.json"), filepath.Join(codexDir, "auth.json")); err != nil {
@@ -1911,7 +1936,7 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Missing config.toml and models_cache.json are optional; initial seed copies auth.json.
-	if err := ensureCodexHomeDir(home, ownDir); err != nil {
+	if err := ensureCodexHomeDir(home, ownDir, true); err != nil {
 		t.Fatalf("initial seed: %v", err)
 	}
 	authDst := filepath.Join(ownDir, "codex", "auth.json")
@@ -1926,7 +1951,7 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 	}
 	old := time.Now().Add(-time.Hour)
 	_ = os.Chtimes(authSrc, old, old)
-	if err := ensureCodexHomeDir(home, ownDir); err != nil {
+	if err := ensureCodexHomeDir(home, ownDir, true); err != nil {
 		t.Fatalf("preserve newer: %v", err)
 	}
 	if got, _ := os.ReadFile(authDst); string(got) != `{"token":"sandbox-newer"}` {
@@ -1939,7 +1964,7 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 	}
 	future := time.Now().Add(time.Minute)
 	_ = os.Chtimes(authSrc, future, future)
-	if err := ensureCodexHomeDir(home, ownDir); err != nil {
+	if err := ensureCodexHomeDir(home, ownDir, true); err != nil {
 		t.Fatalf("refresh from newer host: %v", err)
 	}
 	if got, _ := os.ReadFile(authDst); string(got) != `{"token":"v2"}` {
@@ -1955,7 +1980,7 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 	if err := os.Symlink(victim, authDst); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureCodexHomeDir(home, ownDir); err == nil {
+	if err := ensureCodexHomeDir(home, ownDir, true); err == nil {
 		t.Fatal("symlinked auth.json must fail closed")
 	}
 	if got, _ := os.ReadFile(victim); string(got) != "untouched" {
@@ -1971,7 +1996,7 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 	if err := os.Symlink(escapeDir, filepath.Join(ownDir2, "codex")); err != nil {
 		t.Fatal(err)
 	}
-	if err := ensureCodexHomeDir(home, ownDir2); err == nil {
+	if err := ensureCodexHomeDir(home, ownDir2, true); err == nil {
 		t.Fatal("symlinked codex dir must fail closed")
 	}
 	if _, err := os.Stat(filepath.Join(escapeDir, "auth.json")); !errors.Is(err, os.ErrNotExist) {
@@ -1985,7 +2010,7 @@ func TestEnsureCodexHomeDirSeedingAndSymlinkDefense(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = os.Chmod(authSrc, 0o600) }()
-		if err := ensureCodexHomeDir(home, ownDir3); err == nil {
+		if err := ensureCodexHomeDir(home, ownDir3, true); err == nil {
 			t.Fatal("unreadable host auth.json must fail closed")
 		}
 	}

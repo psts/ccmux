@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"ccmux.dev/ccmuxd/internal/agent"
@@ -133,8 +134,9 @@ func (s *Server) llmAccountTaken(w http.ResponseWriter, sdk, account string) boo
 	if account == "" {
 		return true
 	}
-	if store.NormalizeSDK(sdk) != store.SDKClaude {
-		writeError(w, http.StatusBadRequest, "llmAccount is only supported for Claude sessions")
+	norm := store.NormalizeSDK(sdk)
+	if !store.SupportsLLMAccount(norm) {
+		writeError(w, http.StatusBadRequest, "llmAccount is not supported for Antigravity sessions")
 		return false
 	}
 	if s.llm == nil {
@@ -150,11 +152,35 @@ func (s *Server) llmAccountTaken(w http.ResponseWriter, sdk, account string) boo
 		writeError(w, http.StatusBadRequest, "unknown llmAccount: "+account)
 		return false
 	}
-	if !llmproxy.KindAllowed(nil, acct.Kind) {
-		writeError(w, http.StatusBadRequest, "llmAccount "+account+" has kind "+acct.Kind+", which cannot serve Claude sessions")
+	if msg := accountSDKProblem(norm, acct); msg != "" {
+		writeError(w, http.StatusBadRequest, msg)
 		return false
 	}
 	return true
+}
+
+func accountSDKProblem(sdk string, acct llmproxy.RedactedAccount) string {
+	switch sdk {
+	case store.SDKClaude:
+		if !llmproxy.KindAllowed(nil, acct.Kind) {
+			return "llmAccount " + acct.Name + " has kind " + acct.Kind + ", which cannot serve Claude sessions"
+		}
+	case store.SDKOpenCode:
+		return keyedAccountProblem(acct, "OpenCode", "openai", "anthropic", "claude")
+	case store.SDKCodex:
+		return keyedAccountProblem(acct, "Codex", "openai")
+	}
+	return ""
+}
+
+func keyedAccountProblem(acct llmproxy.RedactedAccount, label string, kinds ...string) string {
+	if !acct.APIKeySet {
+		return "llmAccount " + acct.Name + " holds no API key; " + label + " custom accounts require a keyed account"
+	}
+	if !slices.Contains(kinds, acct.Kind) {
+		return "llmAccount " + acct.Name + " has kind " + acct.Kind + ", which cannot serve " + label + " sessions"
+	}
+	return ""
 }
 
 func (s *Server) syncSessionPaneRoute(paneID, account string) error {
@@ -165,8 +191,8 @@ func (s *Server) syncSessionPaneRoute(paneID, account string) error {
 }
 
 // setRunnerAccount: POST /v1/sessions/{id}/account with {account, model?}.
-// Pins a Claude session to a configured LLM account (or "" to clear the pin)
-// and records its model; takes effect on the next restart.
+// Pins a Claude, OpenCode, or Codex session to a configured LLM account (or ""
+// to clear the pin) and records its model; takes effect on the next restart.
 func (s *Server) setRunnerAccount(w http.ResponseWriter, r *http.Request) {
 	if !s.runnersReady(w) {
 		return

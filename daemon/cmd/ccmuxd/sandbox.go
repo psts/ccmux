@@ -990,7 +990,7 @@ func ensureRealSubdir(root *os.Root, name string) error {
 	return nil
 }
 
-func ensureCodexHomeDir(home, ownDir string) error {
+func ensureCodexHomeDir(home, ownDir string, seedAuth bool) error {
 	if ownDir == "" {
 		return nil
 	}
@@ -1010,11 +1010,31 @@ func ensureCodexHomeDir(home, ownDir string) error {
 		return fmt.Errorf("sandbox: opening Codex home dir: %w", err)
 	}
 	defer codexRoot.Close()
+	if !seedAuth {
+		if err := removeIfExists(codexRoot, "auth.json"); err != nil {
+			return fmt.Errorf("sandbox: removing stale Codex auth.json: %w", err)
+		}
+	}
 	if home == "" {
 		return nil
 	}
-	srcDir := filepath.Join(home, ".codex")
-	for _, name := range []string{"auth.json", "config.toml", "models_cache.json"} {
+	return seedCodexFiles(codexRoot, filepath.Join(home, ".codex"), seedAuth)
+}
+
+func removeIfExists(root *os.Root, name string) error {
+	err := root.Remove(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func seedCodexFiles(codexRoot *os.Root, srcDir string, seedAuth bool) error {
+	files := []string{"config.toml", "models_cache.json"}
+	if seedAuth {
+		files = append([]string{"auth.json"}, files...)
+	}
+	for _, name := range files {
 		if err := seedCodexFile(codexRoot, filepath.Join(srcDir, name), name); err != nil {
 			return err
 		}
@@ -1091,7 +1111,7 @@ func (s *sandbox) srtHarnessPaths(sess store.RunnerSession, ownDir string) (allo
 		ensureOpenCodeXDGDirs(ownDir)
 		return walls.SrtOpenCodeWrite(s.home, ownDir), walls.SrtOpenCodeDenyWrite(s.home), nil
 	case store.SDKCodex:
-		if err := ensureCodexHomeDir(s.home, ownDir); err != nil {
+		if err := ensureCodexHomeDir(s.home, ownDir, sess.LLMAccount == ""); err != nil {
 			return nil, nil, err
 		}
 		return walls.SrtCodexWrite(s.home, ownDir), walls.SrtCodexDenyWrite(s.home), nil
