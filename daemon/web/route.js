@@ -2,7 +2,7 @@
 // browser windows back after the app is quit and relaunched.
 //
 // The Mac app gives each of its windows one ccmux window; this is the same rule
-// for the browser. The page's address holds it (/?w=<window>&ws=<session>), so
+// for the browser. The page's address holds it (/old.html?w=<window>&ws=<session>), so
 // a reload keeps it, two browser windows can show two different ccmux windows,
 // and a browser that restores its own windows restores the right ones for free.
 //
@@ -27,26 +27,33 @@
     return { w: p.get("w") || "", ws: p.get("ws") || "" };
   }
 
+  // The terminal page's own address. Its links must name it: "/" is the
+  // thread page.
+  const OLD_LENS = "/old.html";
+
   function href(w, ws) {
     const p = new URLSearchParams();
     if (w) p.set("w", w);
     if (ws) p.set("ws", ws);
     const s = p.toString();
-    return "/" + (s ? "?" + s : "");
+    return OLD_LENS + (s ? "?" + s : "");
   }
 
-  // The thread page (threads.html) has its own address: it shows runner
-  // sessions, which are not tmux sessions and belong to no browser-window
-  // rule above. /threads.html?s=<session> is one session. A lead or a thread
-  // that is not made yet (it is made by its first message) is
-  // ?ws=<workspace>&new=lead or &new=thread.
-  const THREADS = "/threads.html";
+  // The thread page is the page at "/". It shows runner sessions, which are
+  // not tmux sessions and belong to no browser-window rule above.
+  // /?s=<session> is one session. A lead or a thread that is not made yet (it
+  // is made by its first message) is ?ws=<workspace>&new=lead or &new=thread.
+  // A bare ?ws=<workspace> is what an attention alert opens: "go to this
+  // repo", which the page turns into a session or the Dashboard once it has
+  // read its lists. It is never a draft.
+  const THREADS = "/";
 
   function threadHref(sel) {
     const p = new URLSearchParams();
     if (sel && sel.kind === "session" && sel.id) p.set("s", sel.id);
     if (sel && sel.kind === "dash" && sel.ws) { p.set("ws", sel.ws); p.set("tab", "dashboard"); }
     if (sel && sel.kind === "draft" && sel.ws) { p.set("ws", sel.ws); p.set("new", sel.as === "thread" ? "thread" : "lead"); }
+    if (sel && sel.kind === "repo" && sel.ws) p.set("ws", sel.ws);
     const q = p.toString();
     return THREADS + (q ? "?" + q : "");
   }
@@ -65,13 +72,16 @@
     return s ? threadHref({ kind: "session", id: s.id }) : "";
   }
 
+  const DRAFTS = new Set(["lead", "thread"]);
+
   // parseThread reads that address back. Anything it does not hold is
   // {kind: "none"}: the page then shows its sidebar and waits for a pick.
   function parseThread(search) {
     const p = new URLSearchParams(search || "");
     if (p.get("s")) return { kind: "session", id: p.get("s") };
     if (p.get("ws") && p.get("tab") === "dashboard") return { kind: "dash", ws: p.get("ws") };
-    if (p.get("ws")) return { kind: "draft", ws: p.get("ws"), as: p.get("new") === "thread" ? "thread" : "lead" };
+    if (p.get("ws") && DRAFTS.has(p.get("new"))) return { kind: "draft", ws: p.get("ws"), as: p.get("new") };
+    if (p.get("ws")) return { kind: "repo", ws: p.get("ws") };
     return { kind: "none" };
   }
 

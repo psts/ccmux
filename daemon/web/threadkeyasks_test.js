@@ -24,8 +24,8 @@ test("where a page cannot answer it says where to", () => {
   assert.equal(A.off({ cannot: "", origin: here }, here, "/x"), null);
   assert.match(A.off({ cannot: "this-machine", origin: here }, here, "/x").text, /another device/);
   assert.match(A.off({ cannot: "new-word", origin: here }, here, "/x").text, /cannot answer/);
-  assert.equal(A.off({ cannot: "", origin: here }, "https://dev.example.invalid", A.pathOf(ask())).link, here + "/threads.html?s=s1");
-  assert.equal(A.pathOf(ask({ sessionId: undefined })), "/threads.html?settings=keys");
+  assert.equal(A.off({ cannot: "", origin: here }, "https://dev.example.invalid", A.pathOf(ask())).link, here + "/?s=s1");
+  assert.equal(A.pathOf(ask({ sessionId: undefined })), "/?settings=keys");
 });
 
 test("a card says who wants which keys, what each is for, and that a long command was cut", () => {

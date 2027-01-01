@@ -1,9 +1,9 @@
 // ccmux push client: registers the service worker (makes the lens installable),
 // is the Settings window's Notifications tab (the opt-in), and handles the
 // deep-link when a notification is tapped. Kept separate from app.js — the
-// terminal works with or without notifications. Both pages load it: the
-// thread page gets the tab and the worker, but takes no deep-link here (it
-// has no terminal to attach; threads.js follows a tap itself). Loads after
+// terminal works with or without notifications. Both pages load it; where a
+// tap leads is the page's own: threads.js (window.ccmuxTap), or a workspace
+// to attach on the old lens (window.ccmux). Loads after
 // settingsmodal.js, which gives it its tab, and identity.js.
 "use strict";
 
@@ -46,15 +46,11 @@
       } catch (e) {
         console.warn("[ccmux] service worker registration failed", e);
       }
-      if (window.ccmux) takeTaps();
-      else dropOwnTap();
+      takeTaps();
     }
   }
 
-  // takeTaps has this page follow notification taps. Only a page that can
-  // attach a workspace does (the lens, which sets window.ccmux): on any
-  // other page the tap would be read, cleared from the stash and then
-  // dropped, so the lens it was meant for never saw it.
+  // takeTaps has this page follow notification taps.
   function takeTaps() {
     navigator.serviceWorker.addEventListener("message", onSWMessage);
     // Frozen/backgrounded PWAs (iOS) can drop the postMessage above, so also
@@ -62,30 +58,31 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") consumePendingNav();
     });
-    consumePendingNav();
+    consumePendingNav(true);
   }
 
-  // dropOwnTap: the worker stashes every tap, and a tap for the thread page
-  // ends with that page loading. Left in the stash, it would move the next
-  // lens window that is looked at. A tap for the lens is left for the lens.
-  async function dropOwnTap() {
-    if (!window.caches) return;
+  // takeTap follows a tap and then clears it from the stash, so it is taken
+  // once. The thread page clears it only when it has arrived: a page coming
+  // back into view may reload onto a new build (update.js) in the middle, and
+  // the loaded page then finds the tap still there. Following one tap twice
+  // is harmless there; the old lens clears first.
+  async function takeTap(url, atBoot) {
+    if (!window.ccmuxTap) { await clearPendingNav(); return navToURL(url); }
     try {
-      const stashed = await (await caches.open(NAV_CACHE)).match(PENDING_NAV);
-      if (stashed && !(await stashed.text()).startsWith("/?")) await clearPendingNav();
-    } catch (e) {
-      console.warn("ccmux: could not read the stashed notification tap:", e);
+      await window.ccmuxTap(url, !!atBoot);
+    } finally {
+      await clearPendingNav();
     }
   }
 
-  // Attach to the workspace named by a deep-link URL (/?ws=<id>), or go to
-  // the page it names when that is another one (a session on the thread page).
+  // The old lens: attach to the workspace named by a deep-link URL
+  // (/?ws=<id>), or go to what it names when that is on the thread page.
   async function navToURL(url) {
     if (!url) return;
     const to = new URL(url, location.origin);
-    if (to.pathname !== "/") { location.href = to.pathname + to.search; return; }
     const ws = to.searchParams.get("ws");
-    if (!ws || !window.ccmux) return;
+    if (to.pathname !== "/" || !ws) { location.href = to.pathname + to.search; return; }
+    if (!window.ccmux) return;
     await identityReady();
     window.ccmux.attach(ws, null);
   }
@@ -93,11 +90,10 @@
   // Notification tap → the SW asks an open window to deep-link (fast path).
   function onSWMessage(ev) {
     const m = ev.data || {};
-    if (m.type === "ccmux-navigate") {
+    if (m.type === "ccmux-navigate" && m.url) {
       // This window took the tap, so the stash for a missed message is spent:
       // left in place, the next window to become visible would take it too.
-      clearPendingNav();
-      navToURL(m.url);
+      takeTap(m.url);
     }
   }
 
@@ -110,20 +106,23 @@
   }
 
   // Read + clear a deep-link the SW stashed for a client that may have dropped
-  // the postMessage. Idempotent: the entry is deleted once consumed. The stash
+  // the postMessage: the entry is deleted once consumed. The stash
   // is a plain URL (/?w=&ws=&t=), so a page from before per-window pages still
   // reads its ws; route.js's takesNav drops one nobody took in time.
-  async function consumePendingNav() {
+  async function consumePendingNav(atBoot) {
+    if (!window.caches) return;
     try {
       const cache = await caches.open(NAV_CACHE);
       const resp = await cache.match(PENDING_NAV);
       if (!resp) return;
       const url = await resp.text();
       const verdict = window.ccmuxRoute ? window.ccmuxRoute.takesNav(url, Date.now()) : "take";
+      if (verdict === "take") return await takeTap(url, atBoot);
       await cache.delete(PENDING_NAV);
-      if (verdict === "take") navToURL(url);
-      else console.info("ccmux: dropped a notification tap nobody took within a minute:", url);
-    } catch (_) {}
+      console.info("ccmux: dropped a notification tap nobody took within a minute:", url);
+    } catch (e) {
+      console.warn("ccmux: could not follow the stashed notification tap:", e);
+    }
   }
 
   // --- the Notifications tab ---

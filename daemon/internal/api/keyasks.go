@@ -171,9 +171,9 @@ func (s *Server) tellOfAsk(ws *model.Workspace, a store.KeyAsk) {
 	if s.sender == nil || s.pushStore == nil {
 		return
 	}
-	url := "/threads.html?settings=keys" // a session with no conversation is answered there
+	url := "/?settings=keys" // a session with no conversation is answered there
 	if a.SessionID != "" {
-		url = "/threads.html?s=" + a.SessionID
+		url = "/?s=" + a.SessionID
 	}
 	tag := fmt.Sprintf("key-ask-%d", a.ID)
 	body, _ := json.Marshal(pushPayload{Title: ws.Name + " asks for a key", Body: a.Who + " wants to use " + askedNames(a) + ". Open it to allow or deny.", Tag: tag, URL: url, State: "page"})

@@ -474,6 +474,6 @@ func sessionAgentPane(w http.ResponseWriter, p *model.Pane) bool {
 	if p.Runtime != model.RuntimeRunner {
 		return false
 	}
-	writeError(w, http.StatusConflict, "this agent runs as a session: open it at /threads.html?s="+p.SessionID)
+	writeError(w, http.StatusConflict, "this agent runs as a session: open it at /?s="+p.SessionID)
 	return true
 }

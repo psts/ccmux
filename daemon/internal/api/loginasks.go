@@ -280,9 +280,9 @@ func (s *Server) tellOfLoginAsk(ws *model.Workspace, a store.LoginAsk) {
 	if s.sender == nil || s.pushStore == nil {
 		return
 	}
-	url := "/threads.html"
+	url := "/"
 	if a.SessionID != "" {
-		url = "/threads.html?s=" + a.SessionID
+		url = "/?s=" + a.SessionID
 	}
 	title, text := ws.Name+" needs a login for "+siteOfAddress(a.Address), a.Who+" needs someone to log in to "+a.Name+". Open it to log in."
 	if a.Kind == store.LoginAskUse {

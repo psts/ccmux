@@ -142,3 +142,25 @@ fresh); its typed `/clear` is refused with that.
   models at process start), or the runner refuses/lacks `/model`, the API
   answers `"applies": "on the next restart"` and the web UI keeps the restart
   bar. Account, SDK, and Claude Advisor changes remain restart-only.
+
+## The page's address, and notification taps
+
+- **The thread page is the page at `/`** (`daemon/web/index.html`, task
+  #399). The terminal page it replaced is at `/old.html`, which nothing links
+  to, until it is deleted. `/threads.html` redirects to `/` with its query
+  (`web.go`), for saved links, the installed app and old notifications; the
+  manifest keeps the id `/threads.html`, so the installed app stays the same
+  app.
+- **What an address names** (`route.js parseThread`): `?s=<session>`,
+  `?ws=<repo>&tab=dashboard`, `?ws=<repo>&new=lead|thread` (a draft), and a
+  bare `?ws=<repo>`, which is what an attention alert opens
+  (`api/notifier.go`). That one means "go to this repo", never a draft: once
+  the lists are read, `threads.js arrive` turns it into what a click on the
+  repo's row opens (a helper that waits there comes before the Dashboard),
+  an agent's home into its conversation, and an unknown id into the sidebar
+  with a line. Until all three lists were read it waits; it never guesses.
+- **A tap has one path** (`push.js takeTap` to `threads.js follow`), by the
+  service worker's message or by the tap it stashed (a phone that froze the
+  page drops the message). It selects in place. The stash is cleared only
+  after the page has arrived, since a page coming back into view may reload
+  onto a new build in the middle; one older than a minute is dropped.

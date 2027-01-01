@@ -1,6 +1,6 @@
 // threadclean.js: the question the thread page's composer asks before a
 // message on a cold prompt cache (threadgauge.js coldAsk): start clean, go
-// on in the same conversation, or not send yet. A <dialog> in threads.html
+// on in the same conversation, or not send yet. A <dialog> in index.html
 // whose buttons close it with their value; Escape closes it with none.
 (function (root) {
   "use strict";

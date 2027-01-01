@@ -33,7 +33,7 @@
     return origin === here ? null : { text: "You can answer only at ", link: origin + path };
   }
 
-  const pathOf = (ask) => (ask.sessionId ? `/threads.html?s=${encodeURIComponent(ask.sessionId)}` : "/threads.html?settings=keys");
+  const pathOf = (ask) => (ask.sessionId ? `/?s=${encodeURIComponent(ask.sessionId)}` : "/?settings=keys");
 
   // card is an ask as it reads: who wants what, each key with what it is
   // for, the command, and what of the command is not shown.

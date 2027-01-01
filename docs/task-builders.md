@@ -92,4 +92,4 @@ watchdog, reports, the merge and tidy-up jobs, send-back.
   `-llm-proxy-unit` (or none), and to remove its unit files after
   (`taskq.serverRules`).
 - "Open session" on a part opens the builder's conversation
-  (`/threads.html?s=<session>`); the part's view carries `sessionId`.
+  (`/?s=<session>`); the part's view carries `sessionId`.

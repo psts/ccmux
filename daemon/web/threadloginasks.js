@@ -22,7 +22,7 @@
     return changed;
   }
 
-  const pathOf = (ask) => `/threads.html?s=${encodeURIComponent(ask.sessionId || "")}`;
+  const pathOf = (ask) => `/?s=${encodeURIComponent(ask.sessionId || "")}`;
 
   // card is a card as it reads: who needs what, why, and what to do.
   function card(ask, clock) {

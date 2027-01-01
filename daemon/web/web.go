@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-//go:embed index.html dom.js identity.js settingsmodal.js settingsllm.js settingsllmedit.js settingsaccounts.js settingsharness.js settingsharnesses.js settingsharnessrules.js settingsagents.js retry.js app.js route.js pagewin.js touchscroll.js drawerswipe.js agentchat.js notes.js scratchpad.js board.js tasklist.js taskview.js tasks.js sidebarresize.js tasksettings.js settingssandbox.js settingstunnels.js settingspublic.js owns.js agentcaps.js agentmodal.js peers.js push.js paste.js keys.js flash.js windowwake.js update.js sw.js style.css settings.css tasks.css manifest.webmanifest vendor icons threads.html threads.webmanifest threads.css threads.js threadview.js threadmodel.js threadgauge.js threadteam.js threadstream.js threadwork.js threadmd.js threaddoc.js threaddoccards.js threaddocctl.js threadimage.js threadattach.js threadpending.js threadcmds.js threadcaps.js threadcapsview.js threadcapsctl.js threadsandbox.js threadsandboxctl.js threadtasks.js threadtodo.js threadtodoview.js threadtodo.css threaddash.js threaddashctl.js threaddash.css threadsideprefs.js threadsidectl.js threadpast.js threadgroups.js threadgroupsctl.js threadnewrepo.js threadhostnames.js threadhostnamesctl.js threadpublic.js threadpublicctl.js threadkeys.js threadkeysctl.js threadlogins.js threadloginsform.js threadloginsctl.js threadkeyasks.js threadkeyasksctl.js threadloginasks.js threadloginasksctl.js threadkeysvalue.js threadpasskeys.js threadpasskeysctl.js threadclipboard.js threadnotesctl.js threadedit.js threadlive.js threadmention.js threadtheme.js threadadvisor.js threadearlier.js threadwindow.js threadolder.js threadfollow.js threadclean.js threadshell.js threadpill.js threadcommits.js threadphone.js
+//go:embed index.html old.html dom.js identity.js settingsmodal.js settingsllm.js settingsllmedit.js settingsaccounts.js settingsharness.js settingsharnesses.js settingsharnessrules.js settingsagents.js retry.js app.js route.js pagewin.js touchscroll.js drawerswipe.js agentchat.js notes.js scratchpad.js board.js tasklist.js taskview.js tasks.js sidebarresize.js tasksettings.js settingssandbox.js settingstunnels.js settingspublic.js owns.js agentcaps.js agentmodal.js peers.js push.js paste.js keys.js flash.js windowwake.js update.js sw.js style.css settings.css tasks.css manifest.webmanifest vendor icons threads.webmanifest threads.css threads.js threadview.js threadmodel.js threadgauge.js threadteam.js threadstream.js threadwork.js threadmd.js threaddoc.js threaddoccards.js threaddocctl.js threadimage.js threadattach.js threadpending.js threadcmds.js threadcaps.js threadcapsview.js threadcapsctl.js threadsandbox.js threadsandboxctl.js threadtasks.js threadtodo.js threadtodoview.js threadtodo.css threaddash.js threaddashctl.js threaddash.css threadsideprefs.js threadsidectl.js threadpast.js threadgroups.js threadgroupsctl.js threadnewrepo.js threadhostnames.js threadhostnamesctl.js threadpublic.js threadpublicctl.js threadkeys.js threadkeysctl.js threadlogins.js threadloginsform.js threadloginsctl.js threadkeyasks.js threadkeyasksctl.js threadloginasks.js threadloginasksctl.js threadkeysvalue.js threadpasskeys.js threadpasskeysctl.js threadclipboard.js threadnotesctl.js threadedit.js threadlive.js threadmention.js threadtheme.js threadadvisor.js threadearlier.js threadwindow.js threadolder.js threadfollow.js threadclean.js threadshell.js threadpill.js threadcommits.js threadphone.js
 var Files embed.FS
 
 // Build names this exact set of lens files: a short hash of every embedded
@@ -53,6 +53,21 @@ func hashFiles(fsys fs.FS) string {
 	return hex.EncodeToString(h.Sum(nil))[:12]
 }
 
+// oldThreads is where the thread page was until it became the page at "/".
+// Saved links, the installed Threads app and notifications already on phones
+// still name it.
+const oldThreads = "/threads.html"
+
+// toThreads sends such an address to "/", its query kept. Not a permanent
+// redirect: a browser would hold on to that for good.
+func toThreads(w http.ResponseWriter, r *http.Request) {
+	to := "/"
+	if r.URL.RawQuery != "" {
+		to += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, to, http.StatusFound)
+}
+
 // Handler serves the lens: the embedded files plus /build.js. Every answer
 // carries Build as its ETag with no-cache, so a browser asks "still this
 // build?" on every load and gets a 304 instead of the bytes when nothing
@@ -70,6 +85,10 @@ func Handler() http.Handler {
 		// answer's Origin check does not see that, since the click is the lens's.
 		w.Header().Set("Content-Security-Policy", "frame-ancestors 'none'")
 		w.Header().Set("X-Frame-Options", "DENY")
+		if r.URL.Path == oldThreads {
+			toThreads(w, r)
+			return
+		}
 		if r.URL.Path == "/build.js" {
 			http.ServeContent(w, r, "build.js", time.Time{}, strings.NewReader(buildJS))
 			return

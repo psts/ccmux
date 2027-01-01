@@ -31,7 +31,7 @@ test("a card that asks to log in names the project and the site, and says how; i
   assert.match(A.card(ask({ who: "app-task-7", why: "  " }), clock).how, /^app-task-7 \(app\) cannot go on/);
   assert.equal(A.card(ask({ why: undefined }), clock).why, "");
   assert.deepEqual(A.buttons(ask()).map((b) => [b.do, b.label]), [["open", "Open"], ["done", "Done"], ["no", "No"]]);
-  assert.equal(A.pathOf(ask()), "/threads.html?s=s1");
+  assert.equal(A.pathOf(ask()), "/?s=s1");
 });
 
 test("a card that asks for the use says who wants which login; its buttons are Allow and No", () => {

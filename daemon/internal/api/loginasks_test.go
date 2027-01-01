@@ -232,7 +232,7 @@ func TestLoginAsks_OnePushPerCard(t *testing.T) {
 	for range 3 {
 		k.use("p-main", "tree")
 	}
-	out.next(t, `"title":"app needs a login for tree.example.com","body":"app needs someone to log in to tree. Open it to log in.","tag":"login-ask-1","url":"/threads.html?s=s-main"`)
+	out.next(t, `"title":"app needs a login for tree.example.com","body":"app needs someone to log in to tree. Open it to log in.","tag":"login-ask-1","url":"/?s=s-main"`)
 	select {
 	case b := <-out.bodies:
 		t.Errorf("one push too many: %s", b)

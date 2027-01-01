@@ -10,7 +10,7 @@
 
   // create takes the page: user() and windows() as the lens's are, leave()
   // takes the conversation off screen, changed() redraws the page, and
-  // openSession(wsId, paneId) shows a worker's terminal (the lens has it).
+  // openSession(wsId, paneId, sessionId) opens a worker's conversation.
   function create(page) {
     const box = () => document.getElementById("tasks");
     const view = window.ccmuxTaskView.create({

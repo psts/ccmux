@@ -1,4 +1,4 @@
-/* The thread page (threads.html). Its own sheet: the lens's style.css is a
+/* The thread page (index.html). Its own sheet: the lens's style.css is a
    dark terminal chrome with overflow locked on body, and this page is a
    light reading surface, after the mockup the user approved. */
 :root {
@@ -69,7 +69,7 @@ a:hover { color: var(--blue-d); }
 #tree { display: flex; flex-direction: column; }
 .group { display: flex; flex-direction: column; padding: 8px 0 10px; }
 .group + .group { border-top: 1px solid var(--line2); }
-.side-note, .side-alone { margin-bottom: 8px; }
+.side-note, .side-doing, .side-alone { margin-bottom: 8px; }
 /* A group's name is shown in capitals, however it was typed. */
 .group-name { font-size: 12px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--fg); padding: 2px 8px; }
 .group-body { display: flex; flex-direction: column; gap: 1px; padding-left: 20px; margin-top: 4px; }

@@ -36,7 +36,7 @@ test("why Copy and Show are not here", () => {
   assert.equal(P.off(ok), null);
   assert.match(P.off({ ...ok, error: { code: "this-machine" } }).text, /another device/);
   assert.match(P.off({ ...ok, error: { message: "boom" } }).text, /off: boom/);
-  assert.equal(P.off({ ...ok, here: "https://b" }).link, "https://a/threads.html");
+  assert.equal(P.off({ ...ok, here: "https://b" }).link, "https://a/");
   assert.match(P.off({ ...ok, able: false }).text, /no passkeys/);
 });
 

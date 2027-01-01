@@ -179,7 +179,7 @@ function run(opts = {}) {
   const ctx = makeContext(opts, book);
   ctx.window = ctx; ctx.globalThis = ctx; ctx.self = ctx;
   vm.createContext(ctx);
-  // Same order as index.html: dom.js and identity.js, whose helpers and
+  // Same order as old.html: dom.js and identity.js, whose helpers and
   // identity app.js uses as globals, the Settings window and its tabs (the
   // block both pages load), retry.js, which app.js reads at load, app.js,
   // then the per-window glue that boots it, and windowwake.js, which a
@@ -615,7 +615,7 @@ async function taskSessionChecks(r, box, on, setReply) {
   };
   const before = r.opened.length;
   press(5);
-  check("a builder's session opens as a conversation on the thread page", r.opened[before] === "/threads.html?s=sess-9", String(r.opened.slice(before)));
+  check("a builder's session opens as a conversation on the thread page", r.opened[before] === "/?s=sess-9", String(r.opened.slice(before)));
   check("and the task view stays open under it", r.ctx.ccmuxTasks.isOpen());
   press(6);
   check("a tmux worker's session opens as a terminal here, leaving the view", !r.ctx.ccmuxTasks.isOpen() && r.opened.length === before + 1, String(r.opened.slice(before)));
@@ -964,7 +964,7 @@ async function pageWindowCases() {
   const link = run({ windowsReply: twoWindows, search: "?ws=ws-2" });
   await settle();
   check("a notification link opens its session in the session's window",
-    attachedTo(link).join() === "ws-2" && lastAddress(link) === "/?w=win-b&ws=ws-2",
+    attachedTo(link).join() === "ws-2" && lastAddress(link) === "/old.html?w=win-b&ws=ws-2",
     `attached ${attachedTo(link).join()}, address ${lastAddress(link)}; errors: ${link.errors.join(" | ")}`);
 
   // The map the service worker routes taps by (sw_test.js reads the same key).
@@ -982,8 +982,8 @@ async function pageWindowCases() {
   const fresh = run({ windowsReply: twoWindows });
   await settle();
   check("a launch with two windows open and nothing remembered opens both",
-    fresh.ctx.ccmuxPage.current() === "win-a" && lastAddress(fresh).startsWith("/?w=win-a") &&
-    fresh.opened.join() === "/?w=win-b",
+    fresh.ctx.ccmuxPage.current() === "win-a" && lastAddress(fresh).startsWith("/old.html?w=win-a") &&
+    fresh.opened.join() === "/old.html?w=win-b",
     `current ${fresh.ctx.ccmuxPage.current()}, address ${lastAddress(fresh)}, opened ${fresh.opened.join()}`);
   await phoneCases();
   // A window open on this device but closed in the daemon's list for this
@@ -1002,13 +1002,13 @@ async function pageWindowCases() {
   await menus.ctx.ccmuxPage.openClosed(winB, "");
   await settle();
   check("a plain click on a closed window, from a browser window showing another, opens a new browser window",
-    menus.opened.join() === "/?w=win-b" && menus.ctx.ccmuxPage.current() === "win-a",
+    menus.opened.join() === "/old.html?w=win-b" && menus.ctx.ccmuxPage.current() === "win-a",
     `opened ${menus.opened.join()}, current ${menus.ctx.ccmuxPage.current()}`);
   menus.opened.length = 0;
   await menus.ctx.ccmuxPage.openClosed(winB, "new");
   await settle();
   check("Open in new window on a closed window opens a browser window and keeps this one",
-    menus.opened.join() === "/?w=win-b" && menus.ctx.ccmuxPage.current() === "win-a",
+    menus.opened.join() === "/old.html?w=win-b" && menus.ctx.ccmuxPage.current() === "win-a",
     `opened ${menus.opened.join()}, current ${menus.ctx.ccmuxPage.current()}`);
   await menus.ctx.ccmuxPage.openClosed(winB, "here");
   await settle();
@@ -1017,20 +1017,20 @@ async function pageWindowCases() {
     `opened ${menus.opened.join()}, current ${menus.ctx.ccmuxPage.current()}`);
   menus.ctx.ccmuxPage.openElsewhere(menus.evalIn("state.windows").find((w) => w.id === "win-a"));
   check("Open in new window on an open window opens a browser window for it",
-    menus.opened[menus.opened.length - 1] === "/?w=win-a" && menus.ctx.ccmuxPage.current() === "win-b",
+    menus.opened[menus.opened.length - 1] === "/old.html?w=win-a" && menus.ctx.ccmuxPage.current() === "win-b",
     `opened ${menus.opened.join()}, current ${menus.ctx.ccmuxPage.current()}`);
 
   const quit = JSON.stringify({ p1: { w: "win-a", seen: 0, closedAt: 1000 }, p2: { w: "win-b", seen: 0, closedAt: 1001 } });
   const relaunch = run({ windowsReply: twoWindows, storage: { "ccmux-pages": quit } });
   await settle();
   check("a relaunch shows the first window here and asks the browser for the rest",
-    lastAddress(relaunch).startsWith("/?w=win-a") && relaunch.opened.join() === "/?w=win-b",
+    lastAddress(relaunch).startsWith("/old.html?w=win-a") && relaunch.opened.join() === "/old.html?w=win-b",
     `address ${lastAddress(relaunch)}, opened ${relaunch.opened.join()}; errors: ${relaunch.errors.join(" | ")}`);
 
   const refused = run({ windowsReply: twoWindows, storage: { "ccmux-pages": quit }, openRefused: true });
   await settle();
   check("a browser that refuses the extra windows costs nothing but a button",
-    lastAddress(refused).startsWith("/?w=win-a") && refused.opened.join() === "/?w=win-b" && refused.errors.length === 0,
+    lastAddress(refused).startsWith("/old.html?w=win-a") && refused.opened.join() === "/old.html?w=win-b" && refused.errors.length === 0,
     `opened ${refused.opened.join()}; errors: ${refused.errors.join(" | ")}`);
 
   // A cold launch from a notification tap: push.js attaches from the stashed
@@ -1040,7 +1040,7 @@ async function pageWindowCases() {
     pendingNav: `/?w=win-b&ws=ws-2&t=${Date.now()}` });
   await settle();
   check("a notification that launches the app lands on its session, in its window",
-    cold.ctx.ccmuxPage.current() === "win-b" && lastAddress(cold) === "/?w=win-b&ws=ws-2",
+    cold.ctx.ccmuxPage.current() === "win-b" && lastAddress(cold) === "/old.html?w=win-b&ws=ws-2",
     `current ${cold.ctx.ccmuxPage.current()}, addresses ${cold.addresses.join(" ")}`);
 
   // Switching windows from a header takes down the old window's board: only
@@ -1084,7 +1084,7 @@ async function pageWindowCases() {
   await late.ctx.fetchWorkspaces();
   await settle();
   check("the first good read finishes the boot", late.ctx.ccmuxPage.current() === "win-b" &&
-    lastAddress(late) === "/?w=win-b&ws=ws-2" && attachedTo(late).join() === "ws-2",
+    lastAddress(late) === "/old.html?w=win-b&ws=ws-2" && attachedTo(late).join() === "ws-2",
     `current ${late.ctx.ccmuxPage.current()}, address ${lastAddress(late)}, attached ${attachedTo(late).join()}`);
 
   // The session in a link decides: a window id from before the session moved
@@ -1107,9 +1107,9 @@ async function pageWindowCases() {
   // A tap that names another page (an ask for a key, on the thread page) goes there.
   const other = run({ windowsReply: twoWindows, search: "?w=win-a", withPush: true });
   await settle();
-  for (const fn of other.swListeners) fn({ data: { type: "ccmux-navigate", url: "/threads.html?s=s1" } });
+  for (const fn of other.swListeners) fn({ data: { type: "ccmux-navigate", url: "/?s=s1" } });
   await settle();
-  check("a tap for another page opens that page", other.ctx.location.href === "/threads.html?s=s1", `at ${other.ctx.location.href}`);
+  check("a tap for another page opens that page", other.ctx.location.href === "/?s=s1", `at ${other.ctx.location.href}`);
   // Only a missed message leaves a stash to read, and the window that reads it
   // is the one the tap brought back: an iPhone's single window showing Mixed
   // must still open a ChartLabs session it was tapped for.
@@ -1136,44 +1136,44 @@ async function pageWindowCases() {
   await settle();
   check("a session in no window shows inside this browser window's window",
     avail.evalIn("state.wsId") === "loose" && avail.ctx.ccmuxPage.current() === "win-a" &&
-    lastAddress(avail) === "/?w=win-a&ws=loose",
+    lastAddress(avail) === "/old.html?w=win-a&ws=loose",
     `on ${avail.evalIn("state.wsId")}, current ${avail.ctx.ccmuxPage.current()}, address ${lastAddress(avail)}`);
   let again = avail;
   for (let i = 0; i < 2; i++) {
-    const search = lastAddress(again).slice(1);
+    const search = lastAddress(again).slice("/old.html".length);
     again = run({ windowsReply: twoWindows, workspacesReply: sessions, search, storage: looseStore, name: "ccmux-page:loose" });
     await settle();
   }
   check("reloading twice on a session in no window keeps the window and the session",
     again.ctx.ccmuxPage.current() === "win-a" && again.evalIn("state.wsId") === "loose" &&
-    lastAddress(again) === "/?w=win-a&ws=loose",
+    lastAddress(again) === "/old.html?w=win-a&ws=loose",
     `current ${again.ctx.ccmuxPage.current()}, on ${again.evalIn("state.wsId")}, address ${lastAddress(again)}`);
   const looseTap = run({ windowsReply: twoWindows, workspacesReply: sessions, search: "?w=win-a", withPush: true,
     pendingNav: `/?ws=loose&t=${Date.now()}`, storage: { "ccmux-last-ws:win-a": "ws-1" } });
   await settle();
   check("a tap for a session in no window, read while the page starts, is not undone",
     looseTap.evalIn("state.wsId") === "loose" && looseTap.ctx.ccmuxPage.current() === "win-a" &&
-    lastAddress(looseTap) === "/?w=win-a&ws=loose" && !attachedTo(looseTap).includes("ws-1"),
+    lastAddress(looseTap) === "/old.html?w=win-a&ws=loose" && !attachedTo(looseTap).includes("ws-1"),
     `on ${looseTap.evalIn("state.wsId")}, current ${looseTap.ctx.ccmuxPage.current()}, address ${lastAddress(looseTap)}, attached ${attachedTo(looseTap).join()}`);
   // With no window in the address it shows on its own, and a reload keeps it.
   const alone = run({ windowsReply: twoWindows, workspacesReply: sessions, search: "?ws=loose" });
   await settle();
   check("a session in no window with no window in the address shows alone and stays in the address",
-    alone.evalIn("state.wsId") === "loose" && alone.ctx.ccmuxPage.current() === "" && lastAddress(alone) === "/?ws=loose",
+    alone.evalIn("state.wsId") === "loose" && alone.ctx.ccmuxPage.current() === "" && lastAddress(alone) === "/old.html?ws=loose",
     `on ${alone.evalIn("state.wsId")}, current ${alone.ctx.ccmuxPage.current()}, address ${lastAddress(alone)}`);
 
   // A window whose session was deleted keeps its window on a reload or restore.
   const orphan = run({ windowsReply: twoWindows, search: "?w=win-a&ws=gone" });
   await settle();
   check("an address whose session is gone keeps its window",
-    orphan.ctx.ccmuxPage.current() === "win-a" && !attachedTo(orphan).includes("gone") && lastAddress(orphan) === "/?w=win-a",
+    orphan.ctx.ccmuxPage.current() === "win-a" && !attachedTo(orphan).includes("gone") && lastAddress(orphan) === "/old.html?w=win-a",
     `current ${orphan.ctx.ccmuxPage.current()}, attached ${attachedTo(orphan).join()}, address ${lastAddress(orphan)}`);
   const orphanBack = run({ windowsReply: twoWindows, workspacesReply: sessions, search: "?w=win-a&ws=gone",
     storage: { "ccmux-last-ws:win-a": "ws-1" } });
   await settle();
   check("an address whose session is gone shows the window's remembered session",
     orphanBack.ctx.ccmuxPage.current() === "win-a" && orphanBack.evalIn("state.wsId") === "ws-1" &&
-    lastAddress(orphanBack) === "/?w=win-a&ws=ws-1",
+    lastAddress(orphanBack) === "/old.html?w=win-a&ws=ws-1",
     `current ${orphanBack.ctx.ccmuxPage.current()}, on ${orphanBack.evalIn("state.wsId")}, address ${lastAddress(orphanBack)}`);
 
   // A reload of the picker is not a relaunch: windows closed earlier stay closed.
@@ -1191,7 +1191,7 @@ async function pageWindowCases() {
   follow.ctx.openWorkspace("ws-2", null);
   await settle();
   check("opening another window's session moves this browser window there",
-    lastAddress(follow) === "/?w=win-b&ws=ws-2" && follow.ctx.ccmuxPage.current() === "win-b", lastAddress(follow));
+    lastAddress(follow) === "/old.html?w=win-b&ws=ws-2" && follow.ctx.ccmuxPage.current() === "win-b", lastAddress(follow));
 }
 
 // phoneCases: a phone is a support lens. It mirrors what its person has open

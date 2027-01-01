@@ -304,7 +304,7 @@ func TestKeyAsks_OnePushPerAskToTheWindowsPeople(t *testing.T) {
 	}
 	out.next(t, `"title":"app asks for a key"`) // nobody has the window open: everyone
 	k.pane("p-build", runBody(0, "PROD", "./deploy"))
-	out.next(t, `"body":"app-task-7 wants to use PROD. Open it to allow or deny.","tag":"key-ask-2","url":"/threads.html?s=s-build"`)
+	out.next(t, `"body":"app-task-7 wants to use PROD. Open it to allow or deny.","tag":"key-ask-2","url":"/?s=s-build"`)
 	select {
 	case b := <-out.bodies:
 		t.Errorf("one push too many: %s", b)

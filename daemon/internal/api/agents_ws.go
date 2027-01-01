@@ -38,7 +38,7 @@ type agentInstance struct {
 	PaneVersion string `json:"paneVersion,omitempty"`
 	Drift       bool   `json:"drift,omitempty"`
 	// Session is the agent's runner session, when it runs as one: a lens
-	// opens its conversation on the thread page (/threads.html?s=<id>).
+	// opens its conversation on the thread page (/?s=<id>).
 	Session string `json:"session,omitempty"`
 }
 

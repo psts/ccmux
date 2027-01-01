@@ -363,7 +363,7 @@ func (c *chatConn) movedToSession() bool {
 	if p == nil || p.Runtime != model.RuntimeRunner {
 		return false
 	}
-	url := "/threads.html?s=" + p.SessionID
+	url := "/?s=" + p.SessionID
 	c.send(chatFrame{T: "error", Error: c.agent + " now runs as a session. Its conversation is at " + url})
 	c.send(chatFrame{T: "moved", URL: url})
 	return true

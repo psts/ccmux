@@ -66,7 +66,7 @@ function phone(opts = {}) {
     go(n) { book.back = n; },
   };
   let open = !!opts.open;
-  const ui = P.create({ doc, media, history, location: { href: "/threads.html?s=a" }, swipe: null, viewOpen: () => open, toList: () => { book.toList++; } });
+  const ui = P.create({ doc, media, history, location: { href: "/?s=a" }, swipe: null, viewOpen: () => open, toList: () => { book.toList++; } });
   return { ui, doc, media, history, book, setOpen: (v) => { open = v; } };
 }
 
@@ -124,14 +124,14 @@ test("back with no list entry under the view goes to the list itself", () => {
 
 test("an address opened straight at a view gets the list under it", () => {
   const t = phone({ open: true });
-  t.ui.land("/threads.html");
-  assert.deepStrictEqual(t.book.replaced, ["/threads.html"]);
-  assert.deepStrictEqual(t.book.pushed, ["/threads.html?s=a"]);
+  t.ui.land("/");
+  assert.deepStrictEqual(t.book.replaced, ["/"]);
+  assert.deepStrictEqual(t.book.pushed, ["/?s=a"]);
   assert.deepStrictEqual(t.history.state, { view: 1 });
-  t.ui.land("/threads.html");
+  t.ui.land("/");
   assert.strictEqual(t.book.pushed.length, 1, "a reload of it adds nothing");
   const list = phone({ open: false });
-  list.ui.land("/threads.html");
+  list.ui.land("/");
   assert.strictEqual(list.book.replaced.length, 0, "the list needs nothing under it");
 });
 

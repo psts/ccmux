@@ -1,9 +1,9 @@
 {
   "id": "/threads.html",
-  "name": "ccmux Threads",
-  "short_name": "Threads",
+  "name": "ccmux",
+  "short_name": "ccmux",
   "description": "Your Claude sessions as conversations, without a terminal.",
-  "start_url": "/threads.html",
+  "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",

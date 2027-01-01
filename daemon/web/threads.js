@@ -17,7 +17,9 @@
 
   const S = {
     windows: [], workspaces: [], sessions: [], threads: [], detail: null, listed: false,
-    sel: R.parseThread(location.search), // what is on screen: a session, a draft, or nothing
+    sel: R.parseThread(location.search), // what is on screen: a session, a draft, a repo still to be resolved (arrive), or nothing
+    goto: "", // the repo a tap named while something else is on screen, until the lists are read (arrive)
+    note: "", doing: "", waking: new Set(), // lines above the sidebar, and the agents being started (openAgent)
     stream: Stream.fresh(), sock: null, retry: window.ccmuxRetry.backoff(), feedRetry: window.ccmuxRetry.backoff(),
     drawn: new Map(), drawnFor: "", cardsSig: "", open: new Set(), dirty: false, jump: false,
     win: Win.fresh(), // how much of a long earlier conversation is drawn (threadwindow.js)
@@ -33,7 +35,7 @@
   const Follow = window.ccmuxThreadFollow.create({ box: $("stream"), contents: [$("blocks"), $("cards"), $("key-asks"), $("login-asks"), $("sandbox-blocks")] });
 
   // The Settings window is the one the lens has (settingsmodal.js and the
-  // tab files threads.html loads); it owns the Settings button. This page
+  // tab files index.html loads); it owns the Settings button. This page
   // adds its own tab to it, skills and plugins, and keeps the panel a
   // right-click on a repo or group opens (threadcapsctl.js).
   const Settings = window.ccmuxSettings;
@@ -162,13 +164,14 @@
   // of a conversation: opening it leaves the one on screen, and picking
   // anything (select) closes it. A part's builder is a session, so its
   // conversation opens here, in place of the queue. A worker from before
-  // builders were sessions is a terminal, so it opens in the lens.
+  // builders were sessions ran in a terminal, which this page does not show.
   const Tasks = window.ccmuxThreadTasks.create({
     user: () => S.user, windows: () => S.windows, changed: () => schedule(),
     leave: () => { Todo.close(); pick({ kind: "none" }, S.sel.kind !== "none"); },
-    openSession: (wsId, _paneId, sessionId) => {
-      if (sessionId) select({ kind: "session", id: sessionId });
-      else window.open(R.href(R.windowOf(S.windows, wsId), wsId), "_blank");
+    openSession: (_wsId, _paneId, sessionId) => {
+      if (sessionId) { select({ kind: "session", id: sessionId }); return; }
+      S.error = "This worker ran in a terminal, so there is no conversation to open here.";
+      drawAll();
     },
   });
 
@@ -278,6 +281,7 @@
     S.listError = failed;
     S.listed = true;
     rememberCommands();
+    if (!failed) arrive(); // a list that was not read must not read as "no such repo"
     drawAll();
     Side.load();
     Caps.listsChanged();
@@ -437,7 +441,7 @@
     S.cardsSig = "";
     S.open.clear();
     S.win = Win.fresh();
-    Object.assign(S, { error: "", restarted: false, awaitBoot: null, picked: "", menu: false, detail: null, said: "" });
+    Object.assign(S, { error: "", restarted: false, awaitBoot: null, picked: "", menu: false, detail: null, said: "", goto: "", note: "" });
     closeSock();
     if (sel.kind === "session") openSock();
     drawAll();
@@ -457,7 +461,113 @@
     S.drafts.delete(next);
     input.value = back.text;
     S.images = back.images;
+    markDrafts();
     Mention.close(); // an open "@" list was for the text that left
+  }
+
+  // markDrafts tells update.js that text waits for another conversation: a
+  // reload onto a new build would lose it, like text in the box.
+  const markDrafts = () => $("page").classList.toggle("has-drafts", S.drafts.size > 0);
+
+  // --- "go to this repo": a bare ?ws=, in the address or a notification ---
+
+  const agentSession = (wsId) => S.sessions.find((s) => s.workspaceId === wsId && s.kind === "agent" && s.state !== "done") || null;
+
+  // repoTarget is where workspace id leads, from the lists just read: what
+  // a click on its row opens, or a note saying why there is nothing. It
+  // starts nothing: an agent with no session is started by a click only.
+  function repoTarget(id) {
+    const ws = S.workspaces.find((w) => w.id === id);
+    if (!ws) return { note: "The repo that link or notification names is not on this host any more." };
+    if (ws.agent) {
+      const sess = agentSession(id);
+      return sess ? { sel: { kind: "session", id: sess.id } } : { note: `${Model.repoName(ws)} has no conversation now. Click it below to start it.` };
+    }
+    for (const g of sideGroups()) {
+      const r = g.repos.find((x) => x.id === id);
+      if (r) return { sel: helperAsking(r) || rowTarget(r, g, false) };
+    }
+    return { sel: { kind: "dash", ws: id } };
+  }
+
+  // helperAsking is a helper in repo r that waits for a person, when none of
+  // the repo's own sessions does: its alert names this repo, but the row,
+  // which leaves helpers to their thread, would open the Dashboard.
+  function helperAsking(r) {
+    if (r.alert.state === "waiting") return null;
+    const s = S.sessions.find((x) => x.workspaceId === r.id && x.role === "helper" && Model.stateOf(x) === "waiting");
+    return s ? { kind: "session", id: s.id } : null;
+  }
+
+  // arrive ends a "go to this repo" once the lists are read. One the page
+  // was opened at has its address replaced, in the same history entry; one
+  // tapped while something else is on screen is an ordinary pick, and no
+  // pick at all when its conversation is the one on screen.
+  function arrive() {
+    const opened = S.sel.kind === "repo";
+    const id = S.goto || (opened ? S.sel.ws : "");
+    if (!id) return;
+    const to = repoTarget(id);
+    const sel = to.sel || { kind: "none" };
+    S.goto = "";
+    if (opened) {
+      history.replaceState(to.sel ? history.state : null, "", Side.keepAlone(R.threadHref(sel)));
+      pick(sel, false);
+    } else if (!onScreen(sel)) select(sel);
+    S.note = to.note || "";
+    drawAll();
+  }
+
+  const onScreen = (sel) => !Tasks.isOpen() && !Todo.isOpen() && R.threadHref(sel) === R.threadHref(S.sel);
+
+  // placeOf is what an address of this page names, whatever else it carries
+  // (the w= and t= of a tap). openedAt is the one this page was loaded at.
+  const placeOf = (query) => R.threadHref(R.parseThread(query)) + " " + (new URLSearchParams(query).get("settings") || "");
+  const openedAt = placeOf(location.search);
+  let setReady;
+  const ready = new Promise((done) => { setReady = done; }); // boot has come far enough for a pick
+
+  // follow goes where a notification tap points, without loading the page
+  // again: push.js calls it, and forgets the tap once it is done. atBoot is a
+  // tap found waiting when the page loaded, which is most often the very one
+  // that loaded it.
+  async function follow(url, atBoot) {
+    await ready;
+    const [path, query = ""] = String(url).split("?");
+    if (path !== R.THREADS && path !== "/threads.html") { location.href = url; return; }
+    if (atBoot && placeOf(query) === openedAt) return;
+    const settingsPage = new URLSearchParams(query).get("settings");
+    if (settingsPage) Settings.open(settingsPage);
+    const sel = R.parseThread(query);
+    if (sel.kind === "none") return; // it only asks for the page, which is here
+    if (sel.kind === "repo") { S.goto = sel.ws; await Tasks.refresh(); } else if (!onScreen(sel)) select(sel);
+    await loadLists(); // a page the phone had frozen has old ones
+  }
+  window.ccmuxTap = follow;
+
+  // openAgent starts a role agent that has no session and opens the one it
+  // gets, unless the person has gone elsewhere meanwhile. What goes wrong is
+  // said above the sidebar, where the click was: on a phone nothing else is
+  // on screen.
+  async function openAgent(a, g) {
+    if (S.waking.has(a.id)) return;
+    if (!g.id) { S.note = `${a.name} is in no group, and an agent can only start in one.`; drawAll(); return; }
+    const was = S.sel, ws = S.workspaces.find((w) => w.id === a.id) || {};
+    S.waking.add(a.id);
+    Object.assign(S, { note: "", doing: `Starting ${a.name}…` });
+    drawAll();
+    let why = `${a.name} runs in a terminal, which this page does not show.`, id = "";
+    try {
+      const pane = await call("POST", `/v1/windows/${encodeURIComponent(g.id)}/agents/${encodeURIComponent(ws.agent || a.name)}`, { prompt: "", createdBy: S.user });
+      id = pane.sessionId || "";
+    } catch (e) { why = `${a.name} did not start: ${e.message}`; }
+    await loadLists();
+    S.waking.delete(a.id);
+    S.doing = "";
+    id = id || (agentSession(a.id) || {}).id; // refused because something else had just started it
+    if (!id) S.note = why;
+    else if (S.sel === was) { select({ kind: "session", id }); return; }
+    drawAll();
   }
 
   function closeSock() {
@@ -643,7 +753,9 @@
     }
   }
 
-  function drawTree(sess, ws) {
+  // sideGroups is the sidebar's groups, each repo with what needs a person
+  // rolled up into its row.
+  function sideGroups() {
     const groups = Team.decorate(Model.tree(S.windows, S.workspaces, S.sessions), S.sessions, S.workspaces, S.threads);
     for (const g of groups) {
       for (const r of g.repos) {
@@ -651,17 +763,21 @@
         Model.rollupRepo(r, info.taskNeeds, info.taskSession);
       }
     }
-    View.sidebar($("tree"), Side.arrange(groups), {
+    return groups;
+  }
+
+  function drawTree(sess, ws) {
+    View.sidebar($("tree"), Side.arrange(sideGroups()), {
       isLead: (r) => !Tasks.isOpen() && !!ws && ws.id === r.id,
       isSession: (s) => !!sess && s.id === sess.id,
       inRepo: (r) => !Tasks.isOpen() && !!ws && ws.id === r.id,
       pickRepo,
       pickSession: (s) => select({ kind: "session", id: s.id }),
-      openAgent: (a, g) => { location.href = R.href(g.id, a.id); },
+      openAgent,
       menu: (kind, item, e) => Caps.menu(kind, item, e),
       tasks: Tasks.sidebar,
       todos: Todo.sidebar,
-      side: Side.side,
+      side: { ...Side.side, note: () => [S.note, Side.side.note()].filter(Boolean).join(" "), doing: () => S.doing },
     });
   }
 
@@ -669,23 +785,26 @@
     ? repoTaskInfo(g, r)
     : { taskNeeds: !!(r.alert && r.alert.task), taskSession: r.alert ? r.alert.session : null });
 
-  // pickRepo applies the 1-row sidebar click rule:
+  // rowTarget is where repo r's row leads, by the 1-row sidebar rule:
   // flashing -> flashing session (including a needing task's live builder);
   // quiet + same repo on session tab -> Dashboard;
   // quiet otherwise -> last open tab for this repo (or Dashboard).
-  function pickRepo(r, g) {
-    const curWs = workspace();
-    const overlayOpen = Tasks.isOpen() || Todo.isOpen();
-    const sameRepo = !overlayOpen && !!curWs && curWs.id === r.id;
+  // sameRepo is a second click on the repo on screen; an alert is never one.
+  function rowTarget(r, g, sameRepo) {
     const info = repoClickAlert(r, g);
-    const target = Model.repoClickTarget(r, {
+    return Model.repoClickTarget(r, {
       taskNeeds: info.taskNeeds,
       taskSession: info.taskSession,
       sameRepo,
       activeTab: sameRepo ? activeTabOf() : "",
       lastTab: Model.readLastTab(storage(), r.id),
     });
-    if (overlayOpen || R.threadHref(target) !== R.threadHref(S.sel)) select(target);
+  }
+
+  function pickRepo(r, g) {
+    const curWs = workspace();
+    const target = rowTarget(r, g, !Tasks.isOpen() && !Todo.isOpen() && !!curWs && curWs.id === r.id);
+    if (!onScreen(target)) select(target);
   }
 
   // isMerging says the picked session's thread has a merge job running right
@@ -738,6 +857,7 @@
       return { title: lead ? repo : "New thread", meta: `${group} · ${lead ? "main session for " + repo : "a new thread under " + repo} · it starts with your first message` };
     }
     if (S.sel.kind === "none") return { title: "Repos", meta: "" };
+    if (S.sel.kind === "repo") return { title: "…", meta: "" }; // arrive has yet to say what it means
     // Named in the address but not in the lists: not read yet, or gone.
     return S.listed ? { title: "Not found", meta: "This session or repo is not on this host any more." } : { title: "…", meta: "" };
   }
@@ -1057,7 +1177,7 @@
     const asks = KeyAsks.draw($("key-asks"), shownIn) + LoginAsks.draw($("login-asks"), shownIn) + sbBlocks;
     const picked = S.sel.kind !== "none";
     show("empty", !said.length && !S.stream.cards.length && !asks);
-    $("empty").textContent = !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
+    $("empty").textContent = S.sel.kind === "repo" ? "" : !picked ? "Pick a repo on the left to talk to its lead, or start a thread."
       : S.sel.kind === "draft" ? "Nothing here yet. Your first message starts the session." : "No messages yet.";
     if (follow) Follow.pin();
     Older.watch(past ? null : box.querySelector(".b-more"), $("stream"));
@@ -1357,6 +1477,7 @@
     if (!kept) return;
     S.drafts.delete(from);
     if (!shown) { S.drafts.set(to, kept); return; }
+    markDrafts();
     $("input").value = kept.text;
     S.images = kept.images;
     drawAll();
@@ -1896,19 +2017,20 @@
     window.addEventListener("popstate", () => {
       const sel = R.parseThread(location.search);
       if (!Reader.popped(history.state, R.threadHref(sel) === R.threadHref(S.sel))) select(sel, false);
+      if (S.sel.kind === "repo") loadLists();
     });
     window.addEventListener("resize", Reader.resized);
-    // A notification tap that lands on this page names where to go.
-    if (navigator.serviceWorker) navigator.serviceWorker.addEventListener("message", (e) => { if (e.data && e.data.type === "ccmux-navigate" && e.data.url) location.href = e.data.url; });
     S.user = await identity();
     call("GET", "/v1/sdks").then((r) => { S.sdks = (r && r.sdks) || []; drawAll(); }).catch(() => {});
     loadAccounts();
     await Side.load(); // before the first draw, so the groups do not jump into place
     Phone.land(Side.keepAlone(R.THREADS));
-    Tasks.refresh();
+    const tasks = Tasks.refresh();
     Todo.refresh();
     connectFeed();
     if (S.sel.kind === "session") openSock();
+    setReady();
+    if (S.sel.kind === "repo") await tasks; // a task that needs a person decides where it leads
     await loadLists();
     if (settingsPage) Settings.open(settingsPage); // a notification about a key leads to the Keys tab
     setInterval(loadLists, 20000);

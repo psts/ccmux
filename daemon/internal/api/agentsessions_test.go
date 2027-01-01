@@ -428,12 +428,12 @@ func TestAnAgentInATmuxPaneMovesAtItsNextStart(t *testing.T) {
 		t.Fatal("the chat on its old pane must see the move")
 	}
 	said, moved := <-c.out, <-c.out
-	if said.T != "error" || !strings.Contains(said.Error, "/threads.html?s=sess-1") || moved.T != "moved" || moved.URL != "/threads.html?s=sess-1" {
+	if said.T != "error" || !strings.Contains(said.Error, "/?s=sess-1") || moved.T != "moved" || moved.URL != "/?s=sess-1" {
 		t.Fatalf("frames: %+v %+v", said, moved)
 	}
 	for _, path := range []string{"/agent", "/agent/reply"} {
 		method := map[string]string{"/agent": "GET", "/agent/reply": "POST"}[path]
-		if rec := do(t, f.srv, method, "/v1/panes/"+pane.ID+path, `{}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), "/threads.html?s=sess-1") {
+		if rec := do(t, f.srv, method, "/v1/panes/"+pane.ID+path, `{}`); rec.Code != 409 || !strings.Contains(rec.Body.String(), "/?s=sess-1") {
 			t.Fatalf("%s %s on a session's pane = %d %s", method, path, rec.Code, rec.Body)
 		}
 	}

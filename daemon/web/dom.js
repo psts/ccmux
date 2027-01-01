@@ -1,6 +1,6 @@
 // dom.js: the three helpers every piece of shared page code leans on. Both
-// pages load it first: the lens (index.html) and the thread page
-// (threads.html). Function declarations at the top level on purpose, so a
+// pages load it first: the old lens (old.html) and the thread page
+// (index.html). Function declarations at the top level on purpose, so a
 // later script sees them as plain globals; a script that wants its own $
 // (the thread page's are all wrapped) simply shadows this one.
 "use strict";

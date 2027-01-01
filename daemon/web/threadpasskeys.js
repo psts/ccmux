@@ -41,7 +41,7 @@
   };
   function off({ error, origin, here, able }) {
     if (error) return { text: OFF[error.code] || `Copy and Show are off: ${error.message}` };
-    if (origin !== here) return { text: "Copy and Show work only at ", link: `${origin}/threads.html` };
+    if (origin !== here) return { text: "Copy and Show work only at ", link: `${origin}/` };
     return able ? null : { text: "This browser has no passkeys, which Copy and Show need." };
   }
 

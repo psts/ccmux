@@ -698,7 +698,7 @@ function openWsMenu(ws, x, y) {
   };
   const sep = () => menu.appendChild(Object.assign(document.createElement("div"), { className: "sep" }));
 
-  add("Open in New Tab", () => window.open(`/?ws=${ws.id}`, "_blank"));
+  add("Open in New Tab", () => window.open(window.ccmuxRoute.href("", ws.id), "_blank"));
   sep();
   // Windows are SHARED (v2): placing, moving, and removing change the one
   // arrangement everyone sees.

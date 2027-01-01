@@ -35,8 +35,8 @@ test("the chat box and the dialogs still carry the names busy() looks for", () =
   assert.match(src("update.js"), /"\.ac-compose textarea"/);
   assert.match(src("agentchat.js"), /<form class="ac-compose"><textarea/);
   assert.match(src("update.js"), /"\.modal:not\(\.hidden\)"/);
-  const modals = src("index.html").match(/<div id="[^"]*-modal" class="[^"]*"/g) || [];
-  assert.ok(modals.length >= 4, "index.html has its dialogs");
+  const modals = src("old.html").match(/<div id="[^"]*-modal" class="[^"]*"/g) || [];
+  assert.ok(modals.length >= 4, "old.html has its dialogs");
   for (const m of modals) assert.match(m, /class="modal[ "]/, m);
 });
 
@@ -46,9 +46,12 @@ test("the chat box and the dialogs still carry the names busy() looks for", () =
 test("the thread page's message box counts as busy, and its bar has a look", () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
   assert.match(src("update.js"), /"#input"/);
-  assert.match(src("threads.html"), /<textarea id="input"/);
-  assert.match(src("threads.html"), /<script src="\/update\.js">/);
+  assert.match(src("index.html"), /<textarea id="input"/);
+  assert.match(src("index.html"), /<script src="\/update\.js">/);
   assert.match(src("threads.css"), /#update-bar \{/);
+  // So does text typed for a conversation that is not on screen now.
+  assert.match(src("update.js"), /"#page\.has-drafts"/);
+  assert.match(src("threads.js"), /toggle\("has-drafts"/);
 });
 
 // The thread page's own pop-up windows (skills, repo, hosts) are .overlay,
@@ -56,8 +59,8 @@ test("the thread page's message box counts as busy, and its bar has a look", () 
 test("the thread page's pop-up windows count as busy", () => {
   const src = (f) => fs.readFileSync(path.join(__dirname, f), "utf8");
   assert.match(src("update.js"), /"\.overlay:not\(\.hidden\)"/);
-  const pops = src("threads.html").match(/<div id="[^"]*-overlay" class="[^"]*"/g) || [];
-  assert.ok(pops.length >= 3, "threads.html has its pop-up windows");
+  const pops = src("index.html").match(/<div id="[^"]*-overlay" class="[^"]*"/g) || [];
+  assert.ok(pops.length >= 3, "index.html has its pop-up windows");
   for (const m of pops) assert.match(m, /class="overlay[ "]/, m);
 });
 

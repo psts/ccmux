@@ -46,7 +46,7 @@ func TestBuildJSSaysTheBuild(t *testing.T) {
 
 // A framed lens would let another page steal a click on "Allow once".
 func TestNoPageMayFrameTheLens(t *testing.T) {
-	for _, path := range []string{"/", "/threads.html", "/nothing-here"} {
+	for _, path := range []string{"/", "/old.html", "/threads.html", "/nothing-here"} {
 		for _, etag := range []string{"", `"` + Build + `"`} {
 			h := get(t, path, etag).Header
 			if h.Get("Content-Security-Policy") != "frame-ancestors 'none'" || h.Get("X-Frame-Options") != "DENY" {
@@ -94,11 +94,39 @@ func TestBuildFollowsEveryByte(t *testing.T) {
 	}
 }
 
-// Every file index.html loads and every icon the manifest names must be
+// The thread page is the page at "/", and its old address leads there with
+// its query kept: saved links, the installed app and notifications already on
+// phones name it.
+func TestTheThreadPageIsThePageAtTheRoot(t *testing.T) {
+	body := func(path string) string {
+		b, _ := io.ReadAll(get(t, path, "").Body)
+		return string(b)
+	}
+	if !strings.Contains(body("/"), `src="/threads.js"`) || !strings.Contains(body("/old.html"), `src="/app.js"`) {
+		t.Error("want the thread page at / and the terminal page at /old.html")
+	}
+	for from, want := range map[string]string{
+		"/threads.html":                     "/",
+		"/threads.html?s=x":                 "/?s=x",
+		"/threads.html?ws=a%20b&new=thread": "/?ws=a%20b&new=thread",
+	} {
+		for _, etag := range []string{"", `"` + Build + `"`} {
+			resp := get(t, from, etag)
+			if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != want {
+				t.Errorf("GET %s = %d to %q, want 302 to %q", from, resp.StatusCode, resp.Header.Get("Location"), want)
+			}
+		}
+	}
+	if strings.Contains(body("/"), "old.html\"") {
+		t.Error("the thread page links to the terminal page")
+	}
+}
+
+// Every file old.html loads and every icon its manifest names must be
 // served, each stamped with the build: a browser revalidates it by that ETag
 // on every load. Catches a name left out of go:embed.
 func TestEveryLensFileIsServed(t *testing.T) {
-	html, err := os.ReadFile("index.html")
+	html, err := os.ReadFile("old.html")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -125,21 +153,18 @@ func TestEveryLensFileIsServed(t *testing.T) {
 	}
 }
 
-// The thread page is its own document beside the lens: it and every file it
-// loads must be embedded too, or the page opens blank on a deployed daemon.
+// The thread page and every file it loads must be embedded too, or it opens
+// blank on a deployed daemon.
 func TestEveryThreadPageFileIsServed(t *testing.T) {
-	html, err := os.ReadFile("threads.html")
+	html, err := os.ReadFile("index.html")
 	if err != nil {
 		t.Fatal(err)
 	}
 	page := matches(`(?:src|href)="(/[^"]+)"`, html)
 	if len(page) < 12 {
-		t.Fatalf("found %d paths in threads.html; the pattern no longer matches the file", len(page))
+		t.Fatalf("found %d paths in index.html; the pattern no longer matches the file", len(page))
 	}
-	for _, p := range append(page, "/threads.html") {
-		if p == "/" {
-			continue // the link back to the lens
-		}
+	for _, p := range page {
 		resp := get(t, p, "")
 		if resp.StatusCode != http.StatusOK {
 			t.Errorf("GET %s = %d", p, resp.StatusCode)
@@ -152,14 +177,15 @@ func TestEveryThreadPageFileIsServed(t *testing.T) {
 	// own; a script tag with a relative path would slip past the pattern
 	// above and 404 only in a browser.
 	if rel := matches(`(?:src|href)="([^/"#][^"]*)"`, html); len(rel) != 0 {
-		t.Errorf("threads.html loads by relative path, which nothing checks: %v", rel)
+		t.Errorf("index.html loads by relative path, which nothing checks: %v", rel)
 	}
 }
 
-// The thread page installs as its own app: its manifest opens on it, has an
-// id the lens's manifest does not (a browser takes two manifests with one id,
-// or none and one start_url, for the same app), and names icons that are
-// served.
+// The thread page installs as an app that opens on it. Its id is still the
+// address the page had before it moved to "/": a browser knows an installed
+// app by its id, so another one would leave people's Threads app behind. The
+// old page's manifest must have another id (a browser takes two manifests
+// with one id, or none and one start_url, for the same app).
 func TestThreadPageIsItsOwnApp(t *testing.T) {
 	var lens, threads struct {
 		ID       string `json:"id"`
@@ -181,7 +207,7 @@ func TestThreadPageIsItsOwnApp(t *testing.T) {
 	if lensID == "" {
 		lensID = lens.StartURL
 	}
-	if threads.StartURL != "/threads.html" || threads.ID == "" || threads.ID == lensID {
+	if threads.StartURL != "/" || threads.ID != "/threads.html" || threads.ID == lensID {
 		t.Errorf("threads manifest start_url %q id %q, lens id %q: not an app of its own", threads.StartURL, threads.ID, lensID)
 	}
 	resp := get(t, "/threads.webmanifest", "")
@@ -219,7 +245,7 @@ func TestBothPagesLoadTheSameSettingsWindow(t *testing.T) {
 		}
 		return scripts[from : to+1]
 	}
-	lens, threads := block("index.html"), block("threads.html")
+	lens, threads := block("old.html"), block("index.html")
 	if len(lens) < 10 {
 		t.Fatalf("the lens's settings block is %v; the frame and five tabs are more files than that", lens)
 	}

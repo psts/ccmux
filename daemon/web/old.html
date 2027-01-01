@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ccmux</title>
+  <meta name="theme-color" content="#1c1e22">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="ccmux">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/vendor/xterm.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/settings.css">
+  <link rel="stylesheet" href="/tasks.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <header>
+        <span class="logo">ccmux</span>
+        <div class="hdr-actions">
+          <button id="open-settings" title="Settings">&#9881;</button>
+          <button id="new-ws" title="New workspace">+</button>
+        </div>
+      </header>
+      <ul id="ws-list"></ul>
+    </aside>
+    <div id="drawer-backdrop"></div>
+    <main id="main">
+      <div id="bar">
+        <button id="menu-toggle" title="Sessions" aria-label="Sessions">&#9776;</button>
+        <button id="takeover" title="Resize this session to fit your screen">&#8596; Take over</button>
+        <div id="tabs"></div>
+        <button id="scratch-tab" class="tab hidden" title="Scratchpad: notes shared with everyone in this workspace" aria-label="Scratchpad"><span class="tab-icon">&#x270E;&#xFE0E;</span><span class="tab-label">Scratchpad</span></button>
+        <button id="pane-add" title="New pane…">+</button>
+        <div id="presence"></div>
+      </div>
+      <div id="harness-bar" class="harness-bar hidden"></div>
+      <div id="agent-chat-bar" class="agent-bar hidden"></div>
+      <p id="daemon-warning" class="daemon-warning hidden"></p>
+      <p id="pane-notice" class="pane-notice hidden"></p>
+      <div id="terminal"></div>
+      <div id="agent-chat" class="agent-chat hidden"></div>
+      <div id="scratchpad" class="scratchpad"></div>
+      <div id="empty" class="empty">Select a workspace</div>
+      <div id="board" class="board hidden"></div>
+      <div id="tasks" class="tasks hidden"></div>
+    </main>
+  </div>
+
+  <div id="project-modal" class="modal hidden">
+    <div class="sheet">
+      <header>
+        <span>New workspace</span>
+        <button id="project-close" title="Close">&times;</button>
+      </header>
+      <select id="project-host" class="setting-input project-cmd hidden"
+              title="Create on which host"></select>
+      <p id="project-path" class="crumb"></p>
+      <p id="project-status" class="status hidden"></p>
+      <ul id="project-list" class="project-list"></ul>
+      <!-- New folder in the currently listed location: plain (a group of
+           projects) or git-inited (a repo-to-be). -->
+      <div class="new-folder">
+        <input id="project-folder" class="setting-input" type="text" spellcheck="false"
+               autocomplete="off" placeholder="new folder here">
+        <label><input id="project-folder-git" type="checkbox"> git init</label>
+        <button id="project-folder-mk">Create</button>
+      </div>
+      <input id="project-cmd" class="setting-input project-cmd" type="text" spellcheck="false"
+             autocomplete="off" placeholder="startup command — empty = shell (pick a harness in the workspace)">
+      <input id="project-group" class="setting-input project-cmd" type="text" spellcheck="false"
+             autocomplete="off" list="project-group-options"
+             placeholder="window group — empty = auto">
+      <datalist id="project-group-options"></datalist>
+    </div>
+  </div>
+
+  <!-- Workspace context menu (right-click / ⋯) — mirrors the Mac hosted menu. -->
+  <div id="ctx-menu" class="ctx-menu hidden"></div>
+
+  <!-- What It Owns — the repo's line every session in its window is told (owns.js). -->
+  <div id="owns-modal" class="modal hidden">
+    <div class="sheet">
+      <header>
+        <span id="owns-title">What it owns</span>
+        <button id="owns-close" title="Close">&times;</button>
+      </header>
+      <p class="crumb">Every session in this window is told what each repo owns, so work in this repo is handed to its session. Haiku writes it from the repo's CLAUDE.md and README; type your own line to override it.</p>
+      <p id="owns-auto" class="crumb"></p>
+      <input id="owns-manual" class="setting-input" type="text" spellcheck="false" autocomplete="off" maxlength="200"
+             placeholder="e.g. API, database, auth, billing jobs">
+      <p id="owns-error" class="status hidden"></p>
+      <div class="sheet-actions"><button id="owns-clear" type="button">Use summary</button><button id="owns-save">Save</button></div>
+    </div>
+  </div>
+
+  <!-- Hostnames editor — dev hostname↔port mappings + the ▶ dev command. -->
+  <div id="hostnames-modal" class="modal hidden">
+    <div class="sheet">
+      <header>
+        <span id="hostnames-title">Hostnames</span>
+        <button id="hostnames-close" title="Close">&times;</button>
+      </header>
+      <p class="crumb">Dev hostnames served over the tailnet. Each name routes to the port its app binds on its own — ccmux never tells the server where to listen.</p>
+      <ul id="hostnames-rows" class="hostname-rows"></ul>
+      <button id="hostnames-add" class="hn-add">+ add mapping</button>
+      <!-- What this workspace's panes are listening on right now (daemon socket
+           scan, refreshed while the sheet is open); "map" adds a row for one. -->
+      <p class="crumb hn-live-label">Listening now</p>
+      <ul id="hostnames-live" class="hostname-live"></ul>
+      <input id="hostnames-cmd" class="setting-input" type="text" spellcheck="false"
+             autocomplete="off" placeholder="dev command — what ▶ runs">
+      <!-- Where the prefilled command came from; saving it unchanged keeps
+           following the repo instead of freezing today's detection. -->
+      <p id="hostnames-cmd-caption" class="crumb hidden"></p>
+      <!-- Shown when a stored command's repo-detected counterpart changed. -->
+      <p id="hostnames-cmd-hint" class="crumb hidden">
+        <span id="hostnames-cmd-detected"></span>
+        <button id="hostnames-cmd-use" class="hn-add" type="button">use detected</button>
+      </p>
+      <p id="hostnames-error" class="status hidden"></p>
+      <div class="sheet-actions"><button id="hostnames-save">Save</button></div>
+    </div>
+  </div>
+
+  <div id="peers-modal" class="modal hidden">
+    <div class="sheet peers-sheet">
+      <header>
+        <span id="peers-title">Messages</span>
+        <button id="peers-close" title="Close">&times;</button>
+      </header>
+      <ul id="peers-list" class="peers-list"></ul>
+      <p id="peers-status" class="status hidden"></p>
+      <p id="peers-note" class="status hidden"></p>
+      <div id="peers-msgs" class="peers-msgs"></div>
+    </div>
+  </div>
+
+  <!-- The Settings window (settingsmodal.js) makes its own markup, and each
+       tab is its own file; the thread page loads the same block. -->
+  <script src="/vendor/xterm.js"></script>
+  <script src="/vendor/addon-fit.js"></script>
+
+  <script src="/dom.js"></script>
+  <script src="/identity.js"></script>
+  <script src="/settingsmodal.js"></script>
+  <script src="/settingsllm.js"></script>
+  <script src="/settingsllmedit.js"></script>
+  <script src="/settingsaccounts.js"></script>
+  <script src="/settingsharness.js"></script>
+  <script src="/settingsharnesses.js"></script>
+  <script src="/settingsharnessrules.js"></script>
+  <script src="/settingsagents.js"></script>
+  <script src="/tasksettings.js"></script>
+  <script src="/settingssandbox.js"></script>
+  <script src="/settingstunnels.js"></script>
+  <script src="/settingspublic.js"></script>
+  <script src="/push.js"></script>
+  <script src="/agentcaps.js"></script>
+  <script src="/agentmodal.js"></script>
+  <script src="/retry.js"></script>
+  <script src="/app.js"></script>
+  <script src="/sidebarresize.js"></script>
+  <script src="/route.js"></script>
+  <script src="/pagewin.js"></script>
+  <script src="/touchscroll.js"></script>
+  <script src="/drawerswipe.js"></script>
+  <script src="/agentchat.js"></script>
+  <script src="/notes.js"></script>
+  <script src="/scratchpad.js"></script>
+  <script src="/board.js"></script>
+  <script src="/threadmd.js"></script>
+  <script src="/tasklist.js"></script>
+  <script src="/taskview.js"></script>
+  <script src="/tasks.js"></script>
+  <script src="/owns.js"></script>
+  <script src="/peers.js"></script>
+  <script src="/paste.js"></script>
+  <script src="/keys.js"></script>
+  <script src="/flash.js"></script>
+  <script src="/windowwake.js"></script>
+  <script src="/build.js"></script>
+  <script src="/update.js"></script>
+</body>
+</html>

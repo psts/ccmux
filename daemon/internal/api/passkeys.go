@@ -357,7 +357,7 @@ func (s *Server) tellOfPasskeys(what string) {
 	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%s\x00%d", what, time.Now().UnixNano()))
 	id := "pk" + hex.EncodeToString(sum[:15]) // its own, so it replaces no other alert
-	body, _ := json.Marshal(pushPayload{Title: "ccmux passkeys", Body: what + " Not expected? Look at Settings, Keys.", Tag: id, URL: "/threads.html", State: "page"})
+	body, _ := json.Marshal(pushPayload{Title: "ccmux passkeys", Body: what + " Not expected? Look at Settings, Keys.", Tag: id, URL: "/", State: "page"})
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), passkeyPushFor)
 		defer cancel()

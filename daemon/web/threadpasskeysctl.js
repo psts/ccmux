@@ -208,7 +208,7 @@
     function line() {
       if (!st.off) return st.error ? el("div", "cap-error", st.error) : null;
       const box = el("div", "keys-hint pk-off", st.off.text);
-      if (st.off.link) add(box, Object.assign(el("a", "", st.off.link.replace(/\/threads\.html$/, "")), { href: st.off.link }));
+      if (st.off.link) add(box, Object.assign(el("a", "", st.off.link.replace(/\/$/, "")), { href: st.off.link }));
       return box;
     }
 

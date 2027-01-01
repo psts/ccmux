@@ -376,6 +376,14 @@ func TestLocalGate_AKeyLinkBecomesACookieUnderTheLensesOwnName(t *testing.T) {
 		t.Fatalf("the cookie: %+v", c)
 	}
 	withCookie := func(r *http.Request) { lens(r); r.AddCookie(c) }
+	// The page is at "/" now: its old address leads there, the session kept.
+	if rec := gateCall(s, "GET", "/threads.html?s=abc", fromHere, withCookie); rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?s=abc" {
+		t.Fatalf("the old address: %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	atRoot := gateCall(s, "GET", "/?key="+linkKey(t, s)+"&s=abc", fromHere, lens)
+	if atRoot.Code != http.StatusSeeOther || atRoot.Header().Get("Location") != "/?s=abc" || len(atRoot.Result().Cookies()) != 1 {
+		t.Fatalf("a link to the page itself: %d %q", atRoot.Code, atRoot.Header().Get("Location"))
+	}
 	if rec := gateCall(s, "GET", "/v1/sandbox", fromHere, withCookie); rec.Code != http.StatusOK {
 		t.Fatalf("the cookie opens the API: %d", rec.Code)
 	}
@@ -448,7 +456,7 @@ func TestLocalGate_AKeyLinkWorksOnceAndNotForLong(t *testing.T) {
 
 func TestLocalGate_APageOpenedHereWithoutTheKeySaysHowToGetIt(t *testing.T) {
 	s := gatedServer(t)
-	for _, page := range []string{"/", "/index.html", "/threads.html"} {
+	for _, page := range []string{"/", "/index.html", "/old.html", "/threads.html"} {
 		rec := gateCall(s, "GET", page, fromHere, nil)
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "ccmuxd lens-url") {
 			t.Errorf("%s: %d %s", page, rec.Code, rec.Body.String())

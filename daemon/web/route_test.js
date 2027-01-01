@@ -11,8 +11,8 @@ function memStorage() {
 }
 
 test("the address round-trips window and session", () => {
-  assert.deepStrictEqual(R.parse(R.href("win-1", "ws-2").slice(1)), { w: "win-1", ws: "ws-2" });
-  assert.strictEqual(R.href("", ""), "/");
+  assert.deepStrictEqual(R.parse(R.href("win-1", "ws-2").split("?")[1]), { w: "win-1", ws: "ws-2" });
+  assert.strictEqual(R.href("", ""), "/old.html"); // the terminal page's links stay on it
   assert.deepStrictEqual(R.parse("?ws=ws-9"), { w: "", ws: "ws-9" }); // a notification link from before
 });
 
@@ -162,13 +162,13 @@ test("another window shows w only while it is open and says so", () => {
 });
 
 test("the thread page's address names a session, a dashboard, or a lead or thread not made yet", () => {
-  assert.strictEqual(R.threadHref({ kind: "session", id: "0a1b" }), "/threads.html?s=0a1b");
-  assert.strictEqual(R.threadHref({ kind: "dash", ws: "ws1" }), "/threads.html?ws=ws1&tab=dashboard");
-  assert.strictEqual(R.threadHref({ kind: "draft", ws: "ws1", as: "thread" }), "/threads.html?ws=ws1&new=thread");
-  assert.strictEqual(R.threadHref({ kind: "draft", ws: "ws1", as: "lead" }), "/threads.html?ws=ws1&new=lead");
-  assert.strictEqual(R.threadHref({ kind: "none" }), "/threads.html");
-  assert.strictEqual(R.threadHref(null), "/threads.html");
-  for (const sel of [{ kind: "session", id: "0a1b" }, { kind: "dash", ws: "ws1" }, { kind: "draft", ws: "ws1", as: "thread" }, { kind: "draft", ws: "ws1", as: "lead" }, { kind: "none" }]) {
+  assert.strictEqual(R.threadHref({ kind: "session", id: "0a1b" }), "/?s=0a1b");
+  assert.strictEqual(R.threadHref({ kind: "dash", ws: "ws1" }), "/?ws=ws1&tab=dashboard");
+  assert.strictEqual(R.threadHref({ kind: "draft", ws: "ws1", as: "thread" }), "/?ws=ws1&new=thread");
+  assert.strictEqual(R.threadHref({ kind: "draft", ws: "ws1", as: "lead" }), "/?ws=ws1&new=lead");
+  assert.strictEqual(R.threadHref({ kind: "none" }), "/");
+  assert.strictEqual(R.threadHref(null), "/");
+  for (const sel of [{ kind: "session", id: "0a1b" }, { kind: "dash", ws: "ws1" }, { kind: "draft", ws: "ws1", as: "thread" }, { kind: "draft", ws: "ws1", as: "lead" }, { kind: "repo", ws: "ws1" }, { kind: "none" }]) {
     assert.deepStrictEqual(R.parseThread(R.threadHref(sel).split("?")[1] || ""), sel);
   }
 });
@@ -176,10 +176,22 @@ test("the thread page's address names a session, a dashboard, or a lead or threa
 test("a thread address that names nothing, or the lens's own fields, shows no session", () => {
   assert.deepStrictEqual(R.parseThread(""), { kind: "none" });
   assert.deepStrictEqual(R.parseThread("?w=mixed&ws="), { kind: "none" }, "an empty ws is not a workspace");
-  assert.deepStrictEqual(R.parseThread("?ws=ws1&new=something"), { kind: "draft", ws: "ws1", as: "lead" });
   assert.deepStrictEqual(R.parseThread("?s=abc&ws=ws1"), { kind: "session", id: "abc" }, "a session wins over a draft");
   // And the lens's own parse is as it was: it reads w and ws, nothing else.
   assert.deepStrictEqual(R.parse("?s=abc"), { w: "", ws: "" });
+});
+
+// The daemon's attention alerts open exactly "/?ws=<id>" (api/notifier.go),
+// and sw.js may add a w=: that means "go to this repo", never a new session.
+test("a bare ?ws= is a repo to go to; only new=lead or new=thread makes a draft", () => {
+  for (const q of ["?ws=ws1", "?w=win-a&ws=ws1", "?ws=ws1&w=win-a&t=5", "?ws=ws1&new=something", "?ws=ws1&g=w1"]) {
+    assert.deepStrictEqual(R.parseThread(q), { kind: "repo", ws: "ws1" }, q);
+  }
+  assert.deepStrictEqual(R.parseThread("?ws=ws1&new=lead"), { kind: "draft", ws: "ws1", as: "lead" });
+  assert.deepStrictEqual(R.parseThread("?ws=ws1&new=thread&g=w1"), { kind: "draft", ws: "ws1", as: "thread" });
+  assert.deepStrictEqual(R.parseThread("?w=win-a&ws=ws1&tab=dashboard"), { kind: "dash", ws: "ws1" });
+  assert.deepStrictEqual(R.parseThread("?s=x&w=win-a"), { kind: "session", id: "x" });
+  assert.deepStrictEqual(R.parseThread("?settings=keys"), { kind: "none" });
 });
 
 test("a role agent that runs as a session opens on the thread page", () => {
@@ -193,7 +205,7 @@ test("a role agent that runs as a session opens on the thread page", () => {
     { id: "old", workspaceId: "h", kind: "agent", state: "done" },
     { id: "a1", workspaceId: "h", kind: "agent", state: "asleep" },
   ];
-  assert.equal(R.agentSessionHref(sessions, "h"), "/threads.html?s=a1", "its session that has not ended, asleep or not");
+  assert.equal(R.agentSessionHref(sessions, "h"), "/?s=a1", "its session that has not ended, asleep or not");
   assert.equal(R.agentSessionHref(sessions, "other"), "", "a home with no session yet");
   assert.equal(R.agentSessionHref(undefined, "h"), "");
 });

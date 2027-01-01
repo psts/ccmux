@@ -27,7 +27,7 @@
 
   // elsewhere is the page Make public works on when it is not this one, or
   // "" when it is, or when none is known. origins has the best one first.
-  const elsewhere = (origins, here) => (origins.length && !origins.includes(here) ? `${origins[0]}/threads.html` : "");
+  const elsewhere = (origins, here) => (origins.length && !origins.includes(here) ? `${origins[0]}/` : "");
 
   // offered reports whether a row can be made public: only a saved name, as
   // it was saved.

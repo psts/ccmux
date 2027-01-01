@@ -547,12 +547,12 @@
   // agentEl is a role agent's row, under its group's "Agents" heading: its
   // dot and its name. An agent that runs as a
   // session opens its conversation here, and its row pulses like a thread's;
-  // one still in a terminal opens in the terminal lens, where its chat is.
+  // one with none is started by the click (threads.js openAgent).
   function agentEl(a, ctx, g) {
     const here = !!a.session && ctx.isSession(a.session);
     const row = el("button", "row agent" + (here ? " on" : "") + (a.session ? attClass(a.state) : ""));
     row.type = "button";
-    row.title = a.session ? `${Model.stateLabel(a.state)}. Opens its conversation.` : `${a.state === "live" ? "Running" : "Asleep"}. Opens in the terminal lens.`;
+    row.title = a.session ? `${Model.stateLabel(a.state)}. Opens its conversation.` : `${a.state === "live" ? "Running in a terminal" : "Asleep. A click starts it"}.`;
     row.onclick = () => (a.session ? ctx.pickSession(a.session) : ctx.openAgent(a, g));
     const top = add(el("span", "row-top"), el("span", "row-name", a.name));
     return add(row, el("span", "dot " + a.state), add(el("span", "row-body"), top));
@@ -562,13 +562,15 @@
     tree.textContent = "";
     const note = ctx.side ? ctx.side.note() : "";
     if (note) add(tree, el("div", "side-note", note));
+    const doing = ctx.side && ctx.side.doing ? ctx.side.doing() : "";
+    if (doing) add(tree, el("div", "side-doing quiet", doing));
     if (ctx.side && ctx.side.allHref) {
       const all = el("a", "side-alone", "Only this group. Show every group");
       all.href = ctx.side.allHref;
       add(tree, all);
     }
     for (const g of groups) add(tree, groupEl(g, ctx));
-    if (!groups.length) add(tree, el("div", "quiet", "No repos yet. Open one in the terminal lens first."));
+    if (!groups.length) add(tree, el("div", "quiet", "No repos yet. Add one with + above."));
   }
 
   // --- the right-hand tabs ---
