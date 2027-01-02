@@ -35,7 +35,10 @@ var deniedEnvKeys = map[string]bool{
 
 // Whole families: loaders, git's own knobs, config locations, and every
 // variable ccmux and the peers shim use for a pane's identity and bus.
-var deniedEnvPrefixes = []string{"LD_", "DYLD_", "GIT_", "XDG_", "OPENCODE_CONFIG", "CCMUX_", "CLAUDE_PEERS_"}
+// Each harness's own switches are here whole: CLAUDE_CODE_SHELL_PREFIX names
+// a program Claude Code runs every command and MCP server through, and
+// CODEX_CONFIG and OPENCODE_CONFIG_CONTENT carry the rules an agent is held to.
+var deniedEnvPrefixes = []string{"LD_", "DYLD_", "GIT_", "XDG_", "CLAUDE_CODE_", "CODEX_", "OPENCODE_", "CCMUX_", "CLAUDE_PEERS_"}
 
 // DeniedEnvKey says whether a .env line with this key is refused.
 func DeniedEnvKey(k string) bool {

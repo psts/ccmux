@@ -13,6 +13,24 @@ import (
 	"ccmux.dev/ccmuxd/internal/harness"
 )
 
+// A tmux pane cannot wall another harness, so a walled base on one is
+// refused there instead of started without its walls.
+func TestResolveAgentLaunch_NoWalledPaneOnAnotherHarness(t *testing.T) {
+	f := newWindowAgentFixture(t, "sleep 1;:")
+	d, _, msg := f.srv.agentDefinition("x-poster")
+	if msg != "" {
+		t.Fatal(msg)
+	}
+	d.Walls = true
+	if _, status, msg := f.srv.resolveAgentLaunch(d, t.TempDir(), nil, "", "", "", nil); status != 400 || !strings.Contains(msg, "walls on "+d.Harness) {
+		t.Errorf("walled %s in a pane = %d %q, want 400", d.Harness, status, msg)
+	}
+	d.Walls = false
+	if _, status, msg := f.srv.resolveAgentLaunch(d, t.TempDir(), nil, "", "", "", nil); msg != "" {
+		t.Errorf("open %s in a pane = %d %q", d.Harness, status, msg)
+	}
+}
+
 // A claude start goes through the sidecar: it lands BEFORE the resume
 // lookup (which reads history through it), its script and node reach the
 // launch line with a real chat port, the prompt stays off the line, and a

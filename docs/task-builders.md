@@ -54,7 +54,9 @@ watchdog, reports, the merge and tidy-up jobs, send-back.
   also stores per-SDK default Normal and Hard builder models
   (`task_builder_models` / `taskBuilderModels`), falling back to built-in
   defaults for Claude (`opus` / `fable`) and Antigravity (`gemini-4-neon`),
-  and to an empty model (harness default) for OpenCode and Codex.
+  and to an empty model (harness default) for OpenCode and Codex. A part is
+  hard by its effort alone (`taskq.IsHard`): a normal part may be set to run
+  on the hard one's model.
 - **A builder's commit reviews outlive its worktree** (task #204; the change
   is in the qa plugin, not in this repo). The plugin's commit-time hook keeps
   its marks and reports in the repo's shared `.git/qa/`, under the sha and

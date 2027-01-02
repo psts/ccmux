@@ -68,7 +68,17 @@ func TestParseEnvFileReadsOnlyAPlainFile(t *testing.T) {
 			t.Errorf("%s: vars %v, err %v; want it refused", filepath.Base(p), vars, err)
 		}
 	}
-	if !DeniedEnvKey("OPENSSL_CONF") {
-		t.Error("OPENSSL_CONF loads code into node before its script runs")
+	for key, why := range map[string]string{
+		"OPENSSL_CONF":             "loads code into node before its script runs",
+		"CLAUDE_CODE_SHELL_PREFIX": "names a program every command runs through",
+		"CODEX_CONFIG":             "carries the settings Codex runs under",
+		"OPENCODE_CONFIG_CONTENT":  "carries the rules an OpenCode agent is held to",
+	} {
+		if !DeniedEnvKey(key) {
+			t.Errorf("%s is let through; it %s", key, why)
+		}
+	}
+	if DeniedEnvKey("KB_API_KEY_FILE") {
+		t.Error("an agent's own variable is refused")
 	}
 }

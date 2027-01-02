@@ -29,9 +29,11 @@ var (
 	AgyHardRun   = Run{SDK: store.SDKAntigravity, Model: "gemini-4-neon", Effort: "high"}
 )
 
-// IsHard reports whether p was filed or edited as a hard part.
+// IsHard reports whether p was filed or edited as a hard part. Only the
+// effort says so: a run saves the model it started on, and Settings -> Tasks
+// may have a normal part run on the hard one's model.
 func IsHard(p store.Part) bool {
-	return p.Effort != "" && (p.Model == HardRun.Model || p.Effort == HardRun.Effort)
+	return p.Effort == HardRun.Effort
 }
 
 // WithRun returns p set to start as a hard part or a normal one, keeping p.SDK.

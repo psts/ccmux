@@ -118,6 +118,22 @@ func TestResolveSDK_Precedence(t *testing.T) {
 	}
 }
 
+// A normal part that ran on the hard one's model is still a normal part: a
+// retry keeps its effort and follows Settings -> Tasks as one.
+func TestIsHard_ReadsTheEffortNotTheModel(t *testing.T) {
+	ran := store.Part{Plan: "p", Model: HardRun.Model, Effort: NormalRun.Effort}
+	if IsHard(ran) {
+		t.Fatal("a normal part on the hard model reads as hard")
+	}
+	defaults := map[string]BuilderModels{store.SDKClaude: {Normal: "fable", Hard: "opus-max"}}
+	if got := RunForWithDefaults(ran, store.SDKClaude, defaults); got.Model != "fable" || got.Effort != "medium" {
+		t.Fatalf("retry = %+v, want the normal model at medium effort", got)
+	}
+	if !IsHard(WithRun(store.Part{Plan: "p"}, true)) || IsHard(store.Part{}) {
+		t.Fatal("a part filed hard must read hard, and one never set must not")
+	}
+}
+
 // RunFor follows the filer under "Same as the filer" and keeps the model
 // rules: a part's saved model only applies to its own SDK.
 func TestRunFor_FollowsFiler(t *testing.T) {
