@@ -691,3 +691,212 @@ func TestDevMuxCannotTellWhenTheSpecCannotBeLookedAt(t *testing.T) {
 		t.Fatalf("DevMux with an unreadable state folder = (%q, %v, %v), want an error", sock, walled, err)
 	}
 }
+
+func newAgyWalledRig(t *testing.T, walled *bool) *walledRig {
+	t.Helper()
+	w := newWalledRig(t)
+	w.sup.cfg.AgySidecar = func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil }
+	w.sup.cfg.Agy = "/usr/bin/agy"
+	w.sup.cfg.OpenCode = "/usr/bin/opencode"
+	w.sup.cfg.CodexAcp = "/usr/bin/codex-acp"
+	w.srt = func(s store.RunnerSession, p Paths) (*walls.SrtSpec, error) {
+		if !*walled {
+			return nil, nil
+		}
+		return &walls.SrtSpec{AllowWrite: []string{w.worktree}, AllowPublicInternet: true}, nil
+	}
+	return w
+}
+
+func mustMkdirFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAgyWallCrossingMovesTranscriptAndPrunesOppositeLoadout(t *testing.T) {
+	walled := true
+	w := newAgyWalledRig(t, &walled)
+	sess, err := w.sup.Create(NewSession{Cwd: "/r/app", SDK: store.SDKAntigravity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conv := sess.ConversationID()
+	ownDir := w.paths.OwnDir(sess.ID)
+	walledState := w.paths.WalledStateFile(sess.ID)
+	openState := w.paths.StateFile(conv)
+
+	mustMkdirFile(t, walledState, `{"delivered":["p1"]}`)
+	mustMkdirFile(t, walledState+".transcript.json", `{"entries":[{"id":"e1"}]}`)
+	ownLoadout := filepath.Join(ownDir, conv+".agy-loadout")
+	ownExtraLoadout := filepath.Join(ownDir, "old-conv.agy-loadout")
+	ownKeep := filepath.Join(ownDir, "keep.txt")
+	mustMkdirFile(t, filepath.Join(ownLoadout, ".agents", "ccmux-fence-hook.mjs"), "stale")
+	mustMkdirFile(t, filepath.Join(ownExtraLoadout, ".agents", "ccmux-fence-hook.mjs"), "stale2")
+	mustMkdirFile(t, ownKeep, "keep")
+
+	// Walled -> Unwalled.
+	walled = false
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+
+	if b, err := os.ReadFile(openState); err != nil || string(b) != `{"delivered":["p1"]}` {
+		t.Fatalf("open state = (%q, %v)", b, err)
+	}
+	if b, err := os.ReadFile(openState + ".transcript.json"); err != nil || string(b) != `{"entries":[{"id":"e1"}]}` {
+		t.Fatalf("open transcript cache = (%q, %v)", b, err)
+	}
+	for _, gone := range []string{walledState, walledState + ".transcript.json", ownLoadout, ownExtraLoadout} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed, stat err=%v", gone, err)
+		}
+	}
+	if b, err := os.ReadFile(ownKeep); err != nil || string(b) != "keep" {
+		t.Fatalf("unrelated own file must be preserved: (%q, %v)", b, err)
+	}
+
+	// Unwalled -> Walled (also prunes left conversation loadout in State, preserves other sessions).
+	leftConv := "left-conv-1"
+	if err := w.st.SwitchConversationSDK(sess.ID, store.LeftConversation{ID: leftConv, At: 1, Key: "k1"}, conv, store.SDKAntigravity, "", 1); err != nil {
+		t.Fatal(err)
+	}
+	stateLoadout := filepath.Join(w.paths.State, conv+".agy-loadout")
+	leftLoadout := filepath.Join(w.paths.State, leftConv+".agy-loadout")
+	otherLoadout := filepath.Join(w.paths.State, "other-session.agy-loadout")
+	mustMkdirFile(t, filepath.Join(stateLoadout, ".agents", "ccmux-fence-hook.mjs"), "open-hook")
+	mustMkdirFile(t, filepath.Join(leftLoadout, ".agents", "ccmux-fence-hook.mjs"), "left-hook")
+	mustMkdirFile(t, filepath.Join(otherLoadout, ".agents", "ccmux-fence-hook.mjs"), "other-hook")
+
+	walled = true
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+
+	if b, err := os.ReadFile(walledState); err != nil || string(b) != `{"delivered":["p1"]}` {
+		t.Fatalf("walled state = (%q, %v)", b, err)
+	}
+	if b, err := os.ReadFile(walledState + ".transcript.json"); err != nil || string(b) != `{"entries":[{"id":"e1"}]}` {
+		t.Fatalf("walled transcript cache = (%q, %v)", b, err)
+	}
+	for _, gone := range []string{openState, openState + ".transcript.json", stateLoadout, leftLoadout} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s to be removed, stat err=%v", gone, err)
+		}
+	}
+	if _, err := os.Stat(otherLoadout); err != nil {
+		t.Fatalf("other session's .agy-loadout must be preserved: %v", err)
+	}
+
+	// Ending the walled session via unwall also cleans any .own/*.agy-loadout.
+	mustMkdirFile(t, filepath.Join(ownLoadout, ".agents", "ccmux-fence-hook.mjs"), "ended-hook")
+	if err := w.sup.SetWanted(sess.ID, store.SessionDone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ownLoadout); !os.IsNotExist(err) {
+		t.Fatalf("unwall must remove %s, stat err=%v", ownLoadout, err)
+	}
+	if _, err := os.Stat(ownKeep); err != nil {
+		t.Fatalf("unwall must preserve unrelated file %s: %v", ownKeep, err)
+	}
+}
+
+func TestAgyOppositeLoadoutSelfHealsWithoutPreviousSpec(t *testing.T) {
+	// 1. Unwalled start self-heals a leftover .own/*.agy-loadout with no prior spec or garbled spec.
+	walled := false
+	w := newAgyWalledRig(t, &walled)
+	sess, err := w.sup.Create(NewSession{Cwd: "/r/app", SDK: store.SDKAntigravity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownLoadout := filepath.Join(w.paths.OwnDir(sess.ID), sess.ConversationID()+".agy-loadout")
+	mustMkdirFile(t, filepath.Join(ownLoadout, ".agents", "ccmux-fence-hook.mjs"), "stale")
+	if err := os.Remove(w.paths.SpecFile(sess.ID)); err != nil {
+		t.Fatal(err)
+	}
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+	if _, err := os.Stat(ownLoadout); !os.IsNotExist(err) {
+		t.Fatalf("unwalled start with no prior spec must prune %s, err=%v", ownLoadout, err)
+	}
+
+	// Same-side unwalled restart with garbled spec also self-heals.
+	mustMkdirFile(t, filepath.Join(ownLoadout, ".agents", "ccmux-fence-hook.mjs"), "stale2")
+	if err := os.WriteFile(w.paths.SpecFile(sess.ID), []byte("{garbled"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.units.set(w.paths.Unit(sess.ID), false)
+	w.reconcile()
+	if _, err := os.Stat(ownLoadout); !os.IsNotExist(err) {
+		t.Fatalf("unwalled start with garbled spec must prune %s, err=%v", ownLoadout, err)
+	}
+
+	// 2. Walled start self-heals a leftover <State>/<conv>.agy-loadout with no prior spec.
+	walled = true
+	w2 := newAgyWalledRig(t, &walled)
+	sess2, err := w2.sup.Create(NewSession{Cwd: "/r/app", SDK: store.SDKAntigravity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateLoadout := filepath.Join(w2.paths.State, sess2.ConversationID()+".agy-loadout")
+	mustMkdirFile(t, filepath.Join(stateLoadout, ".agents", "ccmux-fence-hook.mjs"), "stale-open")
+	if err := os.Remove(w2.paths.SpecFile(sess2.ID)); err != nil {
+		t.Fatal(err)
+	}
+	w2.units.set(w2.paths.Unit(sess2.ID), false)
+	w2.reconcile()
+	if _, err := os.Stat(stateLoadout); !os.IsNotExist(err) {
+		t.Fatalf("walled start with no prior spec must prune %s, err=%v", stateLoadout, err)
+	}
+}
+
+func TestNonAgyWallCrossingMovesTranscriptAndLeavesUnrelatedDirs(t *testing.T) {
+	for _, sdk := range []string{store.SDKClaude, store.SDKOpenCode, store.SDKCodex} {
+		t.Run(sdk, func(t *testing.T) {
+			walled := false
+			w := newAgyWalledRig(t, &walled)
+			sess, err := w.sup.Create(NewSession{Cwd: "/r/app", SDK: sdk})
+			if err != nil {
+				t.Fatal(err)
+			}
+			openState := w.paths.StateFile(sess.ConversationID())
+			walledState := w.paths.WalledStateFile(sess.ID)
+			mustMkdirFile(t, openState, `{"delivered":["p1"]}`)
+			mustMkdirFile(t, openState+".transcript.json", `{"entries":["t1"]}`)
+			stateDir := filepath.Join(w.paths.State, sess.ConversationID()+".agy-loadout")
+			mustMkdirFile(t, filepath.Join(stateDir, "keep"), "keep")
+
+			// Unwalled -> Walled.
+			walled = true
+			w.units.set(w.paths.Unit(sess.ID), false)
+			w.reconcile()
+			if b, err := os.ReadFile(walledState); err != nil || string(b) != `{"delivered":["p1"]}` {
+				t.Fatalf("walled state = (%q, %v)", b, err)
+			}
+			if b, err := os.ReadFile(walledState + ".transcript.json"); err != nil || string(b) != `{"entries":["t1"]}` {
+				t.Fatalf("walled transcript cache = (%q, %v)", b, err)
+			}
+			if _, err := os.Stat(stateDir); err != nil {
+				t.Fatalf("non-agy session must not touch %s: %v", stateDir, err)
+			}
+
+			// Walled -> Unwalled.
+			ownDir := filepath.Join(w.paths.OwnDir(sess.ID), sess.ConversationID()+".agy-loadout")
+			mustMkdirFile(t, filepath.Join(ownDir, "keep"), "keep")
+			walled = false
+			w.units.set(w.paths.Unit(sess.ID), false)
+			w.reconcile()
+			if b, err := os.ReadFile(openState); err != nil || string(b) != `{"delivered":["p1"]}` {
+				t.Fatalf("open state = (%q, %v)", b, err)
+			}
+			if b, err := os.ReadFile(openState + ".transcript.json"); err != nil || string(b) != `{"entries":["t1"]}` {
+				t.Fatalf("open transcript cache = (%q, %v)", b, err)
+			}
+			if _, err := os.Stat(ownDir); err != nil {
+				t.Fatalf("non-agy session must not touch %s: %v", ownDir, err)
+			}
+		})
+	}
+}

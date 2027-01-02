@@ -556,7 +556,9 @@ shows what this host allows with the command that fixes what it lacks.
 - **A walled session keeps its state file in `<state>/<id>.own/`**, not
   beside every other session's spec, which it must not be able to rewrite
   (systemd restarts a crashed session on the spec that is on disk). The file
-  follows the session when it becomes walled or open (`moveState`).
+  and its sibling `.transcript.json` cache follow the session when it becomes
+  walled or open (`moveState`), and Antigravity sessions prune opposite-side
+  `.agy-loadout` directories on every start (`pruneOppositeAgyLoadout`).
 - **Claude Code's legacy inner shell sandbox (`shellBox`)**
   (`claudeserve/shellbox.mjs`, `--shell-box-write`) has been removed from
   **Settings > Sandbox** (the UI always sends `shellBox: false` for API

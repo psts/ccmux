@@ -213,6 +213,7 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 	if err := s.moveState(sess, *sp); err != nil {
 		return err
 	}
+	s.pruneOppositeAgyLoadout(sess, *sp)
 	// It starts open: its socket is beside the others' again.
 	s.dropSocketDir(sess.ID)
 	return s.setDropIn(sess.ID, "", false)
@@ -236,6 +237,7 @@ func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 	if err := s.moveState(sess, *sp); err != nil {
 		return err
 	}
+	s.pruneOppositeAgyLoadout(sess, *sp)
 	// Isolate /tmp via a minimal PrivateTmp=yes drop-in while leaving all
 	// other filesystem and network walls to srtwrap (caps stay in the unit
 	// template). When sshOptIn="agent" forwards a host SSH_AUTH_SOCK under
@@ -350,16 +352,94 @@ func (s *Supervisor) moveState(sess store.RunnerSession, sp Spec) error {
 	if from == "" || to == "" || (from == walled) == (to == walled) {
 		return nil // the same side of the walls
 	}
+	if _, err := os.Stat(from); err == nil {
+		if err := os.Rename(from, to); err != nil {
+			return fmt.Errorf("session runner: its state file did not follow it to %s: %w", to, err)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		s.note(sess.ID, "its state file was not read, so it stays where it was: "+err.Error())
+	}
+	s.moveTranscriptCache(sess.ID, from+".transcript.json", to+".transcript.json")
+	return nil
+}
+
+func (s *Supervisor) moveTranscriptCache(sessionID, from, to string) {
 	if _, err := os.Stat(from); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			s.note(sess.ID, "its state file was not read, so it stays where it was: "+err.Error())
+			s.note(sessionID, "its transcript cache was not read, so it stays where it was: "+err.Error())
 		}
-		return nil
+		return
 	}
 	if err := os.Rename(from, to); err != nil {
-		return fmt.Errorf("session runner: its state file did not follow it to %s: %w", to, err)
+		s.note(sessionID, "its transcript cache did not follow it to "+to+": "+err.Error())
 	}
-	return nil
+}
+
+// pruneOppositeAgyLoadout removes any stale .agy-loadout directory on the
+// opposite side of the sandbox walls before an Antigravity session starts.
+// Antigravity remembers prior --add-dir workspaces per conversation, so a
+// leftover fence hook from the other side of the walls would run against a
+// dead FenceServer port and fail-closed deny every tool call.
+func (s *Supervisor) pruneOppositeAgyLoadout(sess store.RunnerSession, sp Spec) {
+	if s.paths.State == "" {
+		return
+	}
+	if store.NormalizeSDK(sp.SDK) != store.SDKAntigravity && sess.SDKName() != store.SDKAntigravity {
+		return
+	}
+	to := stateArg(sp)
+	if to == "" {
+		return
+	}
+	if to == s.paths.WalledStateFile(sess.ID) {
+		s.pruneStateAgyLoadouts(sess)
+		return
+	}
+	s.pruneOwnAgyLoadouts(sess.ID)
+}
+
+func (s *Supervisor) pruneOwnAgyLoadouts(sessionID string) {
+	if s.paths.State == "" {
+		return
+	}
+	ownDir := s.paths.OwnDir(sessionID)
+	entries, err := os.ReadDir(ownDir)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			log.Printf("runner: session %s: read own dir %s for agy-loadout cleanup: %v", short(sessionID), ownDir, err)
+		}
+		return
+	}
+	for _, entry := range entries {
+		if !strings.HasSuffix(entry.Name(), ".agy-loadout") {
+			continue
+		}
+		dir := filepath.Join(ownDir, entry.Name())
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("runner: session %s: remove stale agy-loadout %s: %v", short(sessionID), dir, err)
+		}
+	}
+}
+
+func (s *Supervisor) pruneStateAgyLoadouts(sess store.RunnerSession) {
+	ids := make([]string, 0, 1+len(sess.Left))
+	if conv := sess.ConversationID(); conv != "" {
+		ids = append(ids, conv)
+	}
+	for _, left := range sess.Left {
+		if left.ID != "" {
+			ids = append(ids, left.ID)
+		}
+	}
+	for _, id := range ids {
+		if filepath.Base(id) != id || id == "." || id == ".." {
+			continue
+		}
+		dir := filepath.Join(s.paths.State, id+".agy-loadout")
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("runner: session %s: remove stale agy-loadout %s: %v", short(sess.ID), dir, err)
+		}
+	}
 }
 
 // dropSocketDir removes a session's own socket folder, so that its socket
@@ -382,6 +462,7 @@ func (s *Supervisor) unwall(sessionID string) {
 		}
 	}
 	s.dropSocketDir(sessionID)
+	s.pruneOwnAgyLoadouts(sessionID)
 	s.notifySandboxChanged(sessionID)
 	if s.paths.UnitDir == "" {
 		return
