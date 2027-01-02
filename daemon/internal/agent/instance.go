@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -86,10 +88,30 @@ func Bootstrap(dir string, d Definition) (created bool, err error) {
 		filepath.Join("memory", "MEMORY.md"): "# Memory index\n\nOne line per durable learning; details in topic files beside this one.\n",
 		"log.md":                             "# Task log\n\nOne line per task: date, what was done, where it went.\n",
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
 	for name, body := range starter {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+		if err := writeStarter(root, name, body); err != nil {
 			return false, err
 		}
 	}
 	return true, nil
+}
+
+// writeStarter makes one starter file, and leaves what is there alone: an
+// agent that removed its AGENTS.md keeps its log and memory index, and a
+// link it left in a starter's place is never written through.
+func writeStarter(root *os.Root, name, body string) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if errors.Is(err, fs.ErrExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(body)
+	return errors.Join(err, f.Close())
 }

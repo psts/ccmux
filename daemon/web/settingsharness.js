@@ -121,14 +121,15 @@
   // tidy-up SDK picker. Empty string ("") is valid ("Auto"); undefined or null
   // (e.g. failed read) returns [] so the picker stays disabled instead of
   // guessing. When host sdks are provided, only available SDKs (plus current)
-  // are offered alongside Auto.
+  // are offered alongside Auto. Codex is not: the daemon refuses it for the
+  // tidy-up (errCodexTidy in cmd/ccmuxd/memtidy.go).
   function memoryTidySdkChoices(current, sdks) {
     if (typeof current !== "string") return [];
     const avail = Array.isArray(sdks) && sdks.length
       ? new Set(sdks.filter((s) => s.available || s.id === current).map((s) => s.id))
       : null;
     const base = [{ value: "", label: "Auto (same as default main SDK)" }]
-      .concat(DEFAULT_SDKS.filter((s) => !avail || avail.has(s.value)));
+      .concat(DEFAULT_SDKS.filter((s) => (s.value !== "codex" || s.value === current) && (!avail || avail.has(s.value))));
     const list = !current || base.some((s) => s.value === current)
       ? base
       : base.concat({ value: current, label: current });

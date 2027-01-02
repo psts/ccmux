@@ -53,6 +53,10 @@ type Spec struct {
 	// LLMAccount names the pinned LLM account for a session ("" when following
 	// automatic routing / native auth).
 	LLMAccount string `json:"llmAccount,omitempty"`
+	// EnvExec goes before the runner's own command inside the sandbox: it
+	// loads a walled role agent's .env files there. Env is srtwrap's, which
+	// runs outside the walls, so nothing an agent wrote may be in it.
+	EnvExec []string `json:"envExec,omitempty"`
 	// Srt wraps a walled session through srtwrap; SrtSpec is written
 	// atomically to Srt.SpecFile. Nil for a session that runs open.
 	Srt     *SrtExec       `json:"srt,omitempty"`
@@ -890,6 +894,7 @@ func execCommand(sp Spec) (string, []string, error) {
 	if _, err := os.Stat(sp.Srt.SpecFile); err != nil {
 		return "", nil, fmt.Errorf("%w: sandbox spec file %s cannot be read: %v", walls.ErrNoWalls, sp.Srt.SpecFile, err)
 	}
-	argv := []string{sp.Srt.Node, sp.Srt.Script, "--spec", sp.Srt.SpecFile, "--", sp.Node, sp.Script, "serve"}
+	argv := []string{sp.Srt.Node, sp.Srt.Script, "--spec", sp.Srt.SpecFile, "--"}
+	argv = append(append(argv, sp.EnvExec...), sp.Node, sp.Script, "serve")
 	return sp.Srt.Node, append(argv, sp.Args...), nil
 }

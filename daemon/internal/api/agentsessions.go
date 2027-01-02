@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -397,11 +398,14 @@ func (s *Server) acpAgentStart(d agent.Definition, sdk string, sess store.Runner
 	if !s.sdkAvailable(sdk) {
 		return runner.AgentStart{}, sdkUnavailableErr(sdk)
 	}
+	if err := acpDenials(d, sdk); err != nil {
+		return runner.AgentStart{}, err
+	}
 	opts, route, err := s.acpAgentSessionOpts(d, sdk, sess)
 	if err != nil {
 		return runner.AgentStart{}, err
 	}
-	vars, err := loadAgentEnv(d.Name, opts.EnvFiles)
+	vars, envExec, err := acpAgentEnv(d, opts.EnvFiles)
 	if err != nil {
 		return runner.AgentStart{}, err
 	}
@@ -413,6 +417,7 @@ func (s *Server) acpAgentStart(d agent.Definition, sdk string, sess store.Runner
 	return runner.AgentStart{
 		SDK:        sdk,
 		Env:        vars,
+		EnvExec:    envExec,
 		Model:      d.Model,
 		Version:    d.Version,
 		Route:      route,
@@ -422,6 +427,41 @@ func (s *Server) acpAgentStart(d agent.Definition, sdk string, sess store.Runner
 		Walls:      d.Walls,
 		WriteRoots: opts.WriteRoots,
 	}, nil
+}
+
+// acpDenials refuses a base that forbids something when its SDK's sessions
+// cannot hold it to that: only Claude's do today. A "deny" that became a
+// card somebody can approve, or nothing at all, would be worse than no start.
+func acpDenials(d agent.Definition, sdk string) error {
+	p := d.Permissions
+	var denied []string
+	for _, g := range []struct{ name, v string }{{"read", p.Read}, {"edit", p.Edit}, {"bash", p.Bash}, {"webfetch", p.Webfetch}} {
+		if g.v == "deny" {
+			denied = append(denied, g.name)
+		}
+	}
+	denied = append(denied, d.ToolDeny...)
+	if len(denied) == 0 {
+		return nil
+	}
+	return fmt.Errorf("its base denies %s, which a session on %s cannot enforce yet: run it on claude, or change the base's permissions", strings.Join(denied, ", "), sdk)
+}
+
+// acpAgentEnv is how the agent's .env files reach its session: read here for
+// one that runs open, and named for env-exec to read inside the sandbox for a
+// walled one. The agent writes those files, so the daemon must not read them
+// for it (a link could name a file it is walled off from), and their
+// variables must not reach srtwrap, which runs outside the walls.
+func acpAgentEnv(d agent.Definition, files []string) (vars map[string]string, envExec []string, err error) {
+	if !d.Walls {
+		vars, err = loadAgentEnv(d.Name, files)
+		return vars, nil, err
+	}
+	envExec = []string{agent.EnvExecPath, harness.EnvExecVerb}
+	for _, f := range files {
+		envExec = append(envExec, "-f", f)
+	}
+	return nil, append(envExec, "--"), nil
 }
 
 func loadAgentEnv(name string, files []string) (map[string]string, error) {

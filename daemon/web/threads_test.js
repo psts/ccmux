@@ -224,7 +224,7 @@ test("the page boots: the sidebar from the daemon's lists, the firehose under th
 });
 
 test("a repo with no lead opens its Dashboard, and the Claude tab opens a draft whose first message makes the lead", async () => {
-  const p = await boot();
+  const p = await boot({ routes: [[/^GET \/v1\/settings$/, () => ({ defaultSessionSdk: "claude", llmAccounts: [] })]] });
   p.$("tree").querySelector(".row").click();
   await p.settle();
   assert.equal(p.book.pushed.pop(), "/?ws=ws1&tab=dashboard");
@@ -6063,4 +6063,38 @@ test("+ Co-worker modal and session header support keyed custom accounts for Ope
   await p2.settle();
   const clearPost = p2.posts().find((c) => c.url === "/v1/sessions/oc-pin/account");
   assert.deepEqual(clearPost.body, { account: "", model: "opencode/deepseek-v4.1-flash-free" });
+});
+
+test("a draft never pairs one SDK with another's model, and never guesses the SDK when the default could not be read", async () => {
+  const sdks = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "codex", name: "Codex", available: true, models: [{ value: "gpt-6-astra", name: "GPT-6-Astra", model: "gpt-6-astra" }] },
+  ];
+  const sendFrom = async (p) => {
+    p.$("input").value = "Hello";
+    p.$("composer").onsubmit({ preventDefault() {} });
+    await p.settle();
+    return p.posts().find((c) => c.url === "/v1/sessions").body;
+  };
+  const boots = (settings) => boot({
+    search: "?ws=ws1&new=lead",
+    routes: [[/^GET \/v1\/settings$/, settings], [/^GET \/v1\/sdks$/, () => ({ sdks })]],
+  });
+
+  // Codex picked on one draft, then the default applies again: the GPT model goes with Codex.
+  const p = await boots(() => ({ defaultSessionSdk: "claude", llmAccounts: [] }));
+  p.$("sdk").value = "codex";
+  p.$("sdk").onchange({ target: p.$("sdk") });
+  await p.settle();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "dashboard").click();
+  await p.settle();
+  p.$("repo-tabs").querySelectorAll(".rtab").find((t) => t.dataset.tab === "lead-draft").click();
+  await p.settle();
+  const body = await sendFrom(p);
+  assert.equal(body.sdk, "claude");
+  assert.equal(body.model, "", "the other SDK's model is not kept");
+
+  // Settings not read: the daemon is asked to use its own default, or refuse.
+  const blind = await boots(() => { throw new Error("503"); });
+  assert.equal("sdk" in (await sendFrom(blind)), false);
 });

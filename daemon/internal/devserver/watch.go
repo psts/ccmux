@@ -62,7 +62,11 @@ func (s *Service) shown(id string) bool {
 // that cannot be read stop nothing, and start nothing either.
 func (s *Service) holdToWalls(repo Repo) {
 	mode, _, err := s.host.Mode(repo)
-	if err != nil || mode == "" {
+	if err != nil {
+		s.logOnce(repo, "whether it must run behind walls could not be read, so it was not checked: "+err.Error())
+		return
+	}
+	if mode == "" {
 		return
 	}
 	l := s.lock(repo.ID)

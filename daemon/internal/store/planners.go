@@ -69,7 +69,9 @@ func (s *SQLite) LastPlannerModel(workspaceID string) (string, error) {
 }
 
 // LastPlannerRun is the model and SDK the newest planner of a workspace ran
-// on, ended ones included: ("", "") when it never had one. A planner started
+// on, ended ones included: ("", "") when it never had one. A row with no SDK
+// ran on Claude (SDKName), and says so here: "" means no planner, never
+// "follow the default". A planner started
 // again for a line that was left (its planner ended with items still in it)
 // runs on what the person chose before.
 func (s *SQLite) LastPlannerRun(workspaceID string) (model, sdk string, err error) {
@@ -78,5 +80,8 @@ func (s *SQLite) LastPlannerRun(workspaceID string) (model, sdk string, err erro
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", "", nil
 	}
-	return model, sdk, err
+	if err != nil {
+		return "", "", err
+	}
+	return model, NormalizeSDK(sdk), nil
 }

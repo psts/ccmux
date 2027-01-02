@@ -78,6 +78,11 @@ func anyTidyRunnerInstalled(lookPath func(string) (string, error)) bool {
 	return false
 }
 
+// errCodexTidy: `codex exec` runs each command in a sandbox of its own, which
+// cannot start inside srt's. It could read nothing, answer politely, and the
+// night would count as done.
+var errCodexTidy = errors.New("the memory tidy-up cannot run on Codex yet: its own sandbox does not start inside ccmux's; choose another runner in Settings -> Harnesses")
+
 // resolveTidyRunner resolves the runner SDK, executable path, and optional
 // model override for a single nightly pass. Settings read errors fail closed
 // rather than guessing a runner.
@@ -92,6 +97,9 @@ func resolveTidyRunner(rd tidySettingsReader, lookPath func(string) (string, err
 	cfgModel, err := rd.MemoryTidyModel()
 	if err != nil {
 		return "", "", "", fmt.Errorf("reading memory tidy model setting: %w", err)
+	}
+	if cfgSDK == store.SDKCodex {
+		return "", "", "", errCodexTidy
 	}
 	if cfgSDK != "" {
 		bin, err = lookPath(tidyBinary(cfgSDK))
@@ -108,8 +116,10 @@ func resolveAutoTidyRunner(rd tidySettingsReader, cfgModel string, lookPath func
 	if err != nil {
 		return "", "", "", fmt.Errorf("reading default session sdk for auto memory tidy: %w", err)
 	}
-	if bin, err = lookPath(tidyBinary(defSDK)); err == nil {
-		return defSDK, bin, cfgModel, nil
+	if defSDK != store.SDKCodex {
+		if bin, err = lookPath(tidyBinary(defSDK)); err == nil {
+			return defSDK, bin, cfgModel, nil
+		}
 	}
 	if defSDK != store.SDKClaude {
 		if bin, err = lookPath("claude"); err == nil {

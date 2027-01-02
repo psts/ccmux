@@ -26,9 +26,13 @@ SDK's bare prompt and was never told how to save memory.
   `memory_tidy_sdk` / `memory_tidy_model`, `manager/memtidysettings.go`)
   picks the runner: `""` (Auto: follows `defaultSessionSdk` if its binary is
   installed, else falls back to `claude`) or an explicit `claude`,
-  `antigravity`, `opencode`, or `codex`, plus an optional model override
+  `antigravity`, or `opencode`, plus an optional model override
   (empty uses `-memory-tidy-model` for Claude or the harness default for
   non-Claude runners). Settings read errors fail closed and never guess.
+  **Codex is refused** (`errCodexTidy` in `cmd/ccmuxd/memtidy.go`; Auto passes
+  it over for `claude`): `codex exec` starts a bubblewrap of its own, which
+  cannot start inside `srt`, so it could read nothing and still exit 0. Before
+  turning it on, run it once for real through `srtwrap`.
   The daemon then refuses a
   copy with no index, an index past Claude Code's load limit (200 lines,
   25,000 bytes, read in its code), half the notes removed, or a new
@@ -59,6 +63,9 @@ SDK's bare prompt and was never told how to save memory.
   chrome-pool). If host `srt` / bubblewrap is not ready, the run fails
   closed and records the error in `log.jsonl`; it never falls back to
   running unsandboxed.
+- **A night with no answer is a failed night**, whatever the exit status
+  (`parseWalledAnswer`): taken as done, its conversations would be skipped for
+  good.
 - **It runs in the daemon, not as a job**: a deploy cuts it, nothing is
   applied, and the next quarter hour runs it again. On a host that never
   ran one, the first pass waits for the next night.

@@ -6,6 +6,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"syscall"
 )
 
 // EnvExecPath is the program that loads env files ahead of an agent's
@@ -24,6 +25,8 @@ var envKey = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var deniedEnvKeys = map[string]bool{
 	"PATH": true, "SHELL": true, "IFS": true, "ENV": true, "BASH_ENV": true,
 	"NODE_OPTIONS": true, "PYTHONPATH": true, "PYTHONSTARTUP": true, "PYTHONHOME": true,
+	// Node and every OpenSSL program load a module this file names.
+	"OPENSSL_CONF": true, "OPENSSL_MODULES": true, "OPENSSL_ENGINES": true,
 	"PERL5OPT": true, "PERL5LIB": true, "RUBYOPT": true, "RUBYLIB": true,
 	// Where a harness reads its config from: a folder the agent can write
 	// would carry a hook or an MCP command into the next start.
@@ -53,8 +56,12 @@ func DeniedEnvKey(k string) bool {
 // DATA, which is what makes it safe for any agent to write: a .env can set
 // variables and nothing else. Lines that are not that are reported, not
 // applied. A missing file is empty, not an error.
+//
+// An agent can write the file, so a link is refused, not followed (it could
+// name a file the agent itself may not read), and so is anything that is not
+// a plain file (a pipe would hold the start for good).
 func ParseEnvFile(path string) (vars map[string]string, problems []string, err error) {
-	f, err := os.Open(path)
+	f, err := openPlain(path)
 	if os.IsNotExist(err) {
 		return nil, nil, nil
 	}
@@ -82,6 +89,23 @@ func ParseEnvFile(path string) (vars map[string]string, problems []string, err e
 		vars[key] = unquote(strings.TrimSpace(val))
 	}
 	return vars, problems, sc.Err()
+}
+
+// openPlain opens path for reading if it is a plain file, and no link to one.
+func openPlain(path string) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s: not a plain file", path)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 func unquote(v string) string {

@@ -157,3 +157,24 @@ func TestTodos_ThePlanningLineIsReadOldestFirst(t *testing.T) {
 		t.Fatalf("every line = %v, want by the time each entered", got)
 	}
 }
+
+// Planners made before the sdk column said "claude" have "" there. That one
+// ran on Claude: read as "none", its replacement would pair a Claude model
+// with whatever the host's default is now.
+func TestLastPlannerRun_AnEmptySDKIsClaude(t *testing.T) {
+	st := openTestStore(t)
+	if _, sdk, err := st.LastPlannerRun("app"); err != nil || sdk != "" {
+		t.Fatalf("no planner = %q, %v", sdk, err)
+	}
+	row := plannerRow("pl1", "app", 2)
+	row.Model = "opus"
+	if err := st.AddRunnerSession(row); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.Exec(`UPDATE sessions SET sdk='' WHERE id='pl1'`); err != nil {
+		t.Fatal(err)
+	}
+	if m, sdk, err := st.LastPlannerRun("app"); err != nil || m != "opus" || sdk != SDKClaude {
+		t.Fatalf("last run = (%q, %q), %v; want opus on claude", m, sdk, err)
+	}
+}

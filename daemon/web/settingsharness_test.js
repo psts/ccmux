@@ -100,8 +100,8 @@ test("memoryTidySdkChoices fails closed on missing current, keeps Auto, and filt
   // Empty string ("") is valid Auto and selects the Auto option.
   const allAuto = H.memoryTidySdkChoices("", null);
   assert.deepEqual(allAuto.map((c) => [c.value, c.selected]), [
-    ["", true], ["claude", false], ["antigravity", false], ["opencode", false], ["codex", false],
-  ]);
+    ["", true], ["claude", false], ["antigravity", false], ["opencode", false],
+  ], "Codex is not offered: the daemon refuses it");
 
   const host = [
     { id: "claude", available: true },

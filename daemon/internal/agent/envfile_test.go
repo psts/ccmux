@@ -3,6 +3,7 @@ package agent
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -44,5 +45,30 @@ func TestLoadEnvFilesLaterWins(t *testing.T) {
 	vars, problems, err := LoadEnvFiles([]string{a, b, filepath.Join(dir, "none")})
 	if err != nil || len(problems) != 0 || vars["X"] != "1" || vars["Y"] != "2" || vars["Z"] != "2" {
 		t.Fatalf("vars %v problems %v err %v", vars, problems, err)
+	}
+}
+
+// The agent writes its own .env: a link would have the daemon read a file
+// the agent is walled off from, and a pipe would hold its start for good.
+func TestParseEnvFileReadsOnlyAPlainFile(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "credentials")
+	if err := os.WriteFile(secret, []byte("aws_secret_access_key = hunter2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link, pipe := filepath.Join(dir, "link.env"), filepath.Join(dir, "pipe.env")
+	if err := os.Symlink(secret, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(pipe, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{link, pipe} {
+		if vars, _, err := ParseEnvFile(p); err == nil || len(vars) != 0 {
+			t.Errorf("%s: vars %v, err %v; want it refused", filepath.Base(p), vars, err)
+		}
+	}
+	if !DeniedEnvKey("OPENSSL_CONF") {
+		t.Error("OPENSSL_CONF loads code into node before its script runs")
 	}
 }

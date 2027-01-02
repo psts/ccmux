@@ -88,7 +88,12 @@ func (s *Service) liveStatus(repo Repo, unit UnitState, st *Status) {
 	}
 	st.Ports = s.ownPorts(repo.ID, st.Walls)
 	st.State = stateOf(unit, st.Ports, s.now())
-	if _, sig, modeErr := s.host.Mode(repo); err == nil && modeErr == nil && sig != spec.WallsSig {
+	_, sig, modeErr := s.host.Mode(repo)
+	switch {
+	case err != nil: // its spec was not read: Why says so already
+	case modeErr != nil:
+		st.Why = "The repo's sandbox setting could not be read, so whether this server must run behind walls is not known: " + modeErr.Error()
+	case sig != spec.WallsSig:
 		st.Stale = true
 	}
 }

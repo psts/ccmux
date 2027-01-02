@@ -105,7 +105,9 @@ fresh); its typed `/clear` is refused with that.
   automatic starts via `ensureLead` / bus `StartMain`. `GET/PUT /v1/settings`
   exposes `defaultSessionSdk`, refuses unknown (400) or unavailable (409)
   SDKs, and fails closed (503 / disabled picker) when the setting cannot be
-  read.
+  read. The page sends no `sdk` for a new main session while it does not know
+  the default (`leadSDK` in `threads.js`), so the daemon decides or refuses.
+  A draft's model and account go when its SDK changes (`setDraftSDK`).
 - **Vendor-agnostic `Main` tab and renameable leads:** unnamed main sessions
   and pre-start draft main tabs are labeled `Main` beside their harness tag
   (`claude`, `agy`, `opencode`, `codex`) instead of hardcoding `Claude`. The

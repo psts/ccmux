@@ -709,8 +709,11 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 	if start.SDK != store.SDKAntigravity || start.Model != "gemini-4-neon" || start.Route != "" || !start.Walls {
 		t.Fatalf("AgentStart(agy-bot) = %+v", start)
 	}
-	if start.Brief != "# Agy Role\n" || start.Env["API_TOKEN"] != "secret123" {
-		t.Fatalf("brief/env = %q / %+v", start.Brief, start.Env)
+	if start.Brief != "# Agy Role\n" || len(start.Env) != 0 {
+		t.Fatalf("brief/env = %q / %+v; a walled agent's .env must not be read outside its walls", start.Brief, start.Env)
+	}
+	if got := strings.Join(start.EnvExec, " "); !strings.Contains(got, " env-exec -f ") || !strings.HasSuffix(got, "-f "+filepath.Join(row.Cwd, agent.EnvFile)+" --") {
+		t.Fatalf("EnvExec = %v", start.EnvExec)
 	}
 	if !slices.Contains(start.AddDirs, "/tmp") || !slices.Contains(start.AddDirs, "/srv/extra") {
 		t.Fatalf("AddDirs missing window/base dirs: %v", start.AddDirs)
@@ -767,5 +770,38 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 	}
 	if r, _ := f.st.RunnerSession("sess-1"); r.SDK != store.SDKCodex {
 		t.Fatalf("sess-1 SDK after wake = %q, want codex", r.SDK)
+	}
+}
+
+// Only Claude's sessions hold a base to what it forbids, so another SDK
+// refuses such a base instead of starting it looser than it says.
+func TestAcpDenials_RefuseWhatTheSDKCannotHold(t *testing.T) {
+	allow := agent.Permissions{Read: "allow", Edit: "allow", Bash: "ask", Webfetch: "ask"}
+	if err := acpDenials(agent.Definition{Permissions: allow}, store.SDKOpenCode); err != nil {
+		t.Errorf("nothing denied: %v", err)
+	}
+	noWeb := allow
+	noWeb.Webfetch = "deny"
+	if err := acpDenials(agent.Definition{Permissions: noWeb}, store.SDKOpenCode); err == nil || !strings.Contains(err.Error(), "webfetch") {
+		t.Errorf("webfetch denied = %v", err)
+	}
+	if err := acpDenials(agent.Definition{Permissions: allow, ToolDeny: []string{"Bash(rm:*)"}}, store.SDKCodex); err == nil {
+		t.Error("toolDeny was dropped in silence")
+	}
+}
+
+// A base without walls has its .env read at the start, as a Claude one has.
+func TestAcpAgentEnv_OpenReadsItWalledNamesIt(t *testing.T) {
+	f := filepath.Join(t.TempDir(), agent.EnvFile)
+	if err := os.WriteFile(f, []byte("TOKEN=mine\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vars, exec, err := acpAgentEnv(agent.Definition{Name: "a"}, []string{f})
+	if err != nil || vars["TOKEN"] != "mine" || exec != nil {
+		t.Errorf("open = %v, %v, %v", vars, exec, err)
+	}
+	vars, exec, err = acpAgentEnv(agent.Definition{Name: "a", Walls: true}, []string{f})
+	if err != nil || vars != nil || !slices.Contains(exec, f) {
+		t.Errorf("walled = %v, %v, %v", vars, exec, err)
 	}
 }

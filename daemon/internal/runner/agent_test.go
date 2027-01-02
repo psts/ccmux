@@ -3,6 +3,7 @@ package runner
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -592,6 +593,7 @@ func TestAgentBuildSpecWalledNonClaudeUsesAgentSrtSpecAndFailsClosed(t *testing.
 		Loadout:    []byte(`{"pluginDirs":[],"enabledPlugins":{},"skills":[],"deniedServers":[],"connectors":false,"mcp":{}}`),
 		Walls:      true,
 		WriteRoots: []string{"/w/agents/radar", "/w/shared/radar"},
+		EnvExec:    []string{"/ccmuxd", "env-exec", "-f", "/w/agents/radar/.env", "--"},
 	}
 
 	// Without AgentSrtSpec wired: fail closed.
@@ -640,6 +642,9 @@ func TestAgentBuildSpecWalledNonClaudeUsesAgentSrtSpecAndFailsClosed(t *testing.
 	}
 	if env := envSliceToMap(sp.Env); env["CODEX_ACP_EXTERNAL_SANDBOX"] != "true" {
 		t.Errorf("SrtEnv not merged: %v", env)
+	}
+	if !slices.Equal(sp.EnvExec, a.start.EnvExec) {
+		t.Errorf("its .env files are not loaded inside the walls: %v", sp.EnvExec)
 	}
 }
 
@@ -690,5 +695,27 @@ func TestAgentSwitchSDKWhileAsleepRotatesConversation(t *testing.T) {
 	}
 	if len(synced) < 2 || synced[len(synced)-1] != "pane-radar=" {
 		t.Fatalf("switching to antigravity must clear old pane LLM route: %v", synced)
+	}
+}
+
+// srtwrap runs outside the walls with Spec.Env, so a walled agent's .env
+// files are loaded by a command inside them.
+func TestExecCommandLoadsAWalledAgentsEnvInsideTheSandbox(t *testing.T) {
+	specFile := filepath.Join(t.TempDir(), "sandbox.json")
+	if err := os.WriteFile(specFile, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sp := Spec{
+		Node: "/n", Script: "/s.mjs", Args: []string{"--x", "1"},
+		EnvExec: []string{"/ccmuxd", "env-exec", "-f", "/h/.env", "--"},
+		Srt:     &SrtExec{Node: "/wn", Script: "/wrap.mjs", SpecFile: specFile},
+	}
+	_, argv, err := execCommand(sp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "/wn /wrap.mjs --spec " + specFile + " -- /ccmuxd env-exec -f /h/.env -- /n /s.mjs serve --x 1"
+	if got := strings.Join(argv, " "); got != want {
+		t.Fatalf("argv = %s\nwant   %s", got, want)
 	}
 }

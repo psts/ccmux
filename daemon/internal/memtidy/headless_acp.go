@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -504,7 +505,14 @@ func parseWalledAnswer(sdk string, out []byte, errOut, lastMsg string, runErr er
 	case isErr:
 		return ans, fmt.Errorf("%s: %s", sdk, why)
 	case !parsed:
-		return Answer{Text: strings.TrimSpace(string(out))}, nil
+		ans = Answer{Text: strings.TrimSpace(string(out))}
+		log.Printf("memory tidy: %s's answer is not the JSON it should be, so its cost is not known", sdk)
+	}
+	// The prompt asks for an answer. None means no turn ran, whatever the
+	// exit status says: the night failed, and its conversations are read
+	// again the next one.
+	if strings.TrimSpace(ans.Text) == "" {
+		return ans, fmt.Errorf("%s: ended without an answer: %s", sdk, lastLine(errOut+"\n"+string(out)))
 	}
 	return ans, nil
 }

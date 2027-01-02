@@ -200,7 +200,7 @@
   // when clicking the sidebar count pill or the Dashboard's To-dos card;
   // its ← Dashboard button returns to that repo's Dashboard.
   const Todo = window.ccmuxThreadTodoView.create({
-    user: () => S.user, model: () => S.draftModel, sdk: () => (S.draftSDK === "antigravity" ? "antigravity" : ""), call, changed: () => schedule(), confirm: (q) => confirm(q),
+    user: () => S.user, model: () => S.draftModel, sdk: () => plannerSDK(), call, changed: () => schedule(), confirm: (q) => confirm(q),
     leave: () => makeRoom(Todo),
     openTodo: (r) => Todo.open(r),
     backToDash: (wsId) => select({ kind: "dash", ws: wsId }),
@@ -422,7 +422,7 @@
       onReview: async (target, docView) => {
         let targetId = target.id;
         if (target.draft) {
-          const made = await call("POST", "/v1/sessions", { cwd: ws.repoPath, workspaceId: ws.id, kind: "lead", model: S.draftModel });
+          const made = await call("POST", "/v1/sessions", { cwd: ws.repoPath, workspaceId: ws.id, kind: "lead", ...(leadSDK() ? { sdk: leadSDK() } : {}), model: S.draftModel });
           S.sessions = S.sessions.filter((s) => s.id !== made.id).concat(made);
           targetId = made.id;
         }
@@ -434,7 +434,7 @@
       onMakeTask: async (docView) => {
         const created = await call("POST", "/v1/todos", { repo: ws.repoPath, text: DashLogic.taskTodoText(docView, ws.repoPath), urgency: "medium", by: S.user });
         const body = { workspaceId: ws.id, sender: S.user, model: S.draftModel };
-        if (S.draftSDK === "antigravity") body.sdk = "antigravity";
+        if (plannerSDK()) body.sdk = plannerSDK();
         const id = created && created.todo && created.todo.id;
         if (!id) throw new Error("the to-do was not made, so nothing went to the planner");
         await call("POST", `/v1/todos/${id}/task`, body);
@@ -474,6 +474,30 @@
     pick(sel, push);
   }
 
+  // setDraftSDK moves the draft to an SDK. Its model and account are that
+  // SDK's own, so they go when the SDK changes: a GPT model never stays on a
+  // draft that went back to Claude.
+  function setDraftSDK(sdk) {
+    const changed = Model.normalizeSDK(sdk) !== Model.normalizeSDK(S.draftSDK);
+    S.draftSDK = sdk;
+    if (changed) S.draftModel = "";
+    if (changed || !Model.supportsLLMAccount(sdk)) S.draftAccount = "";
+  }
+
+  // plannerSDK is the SDK a planner is asked for: the draft's, when the
+  // person chose it or a model of it. "" has the daemon follow the repo's
+  // main session.
+  function plannerSDK() {
+    return S.draftSDKPicked || S.draftModel ? Model.normalizeSDK(S.draftSDK) : "";
+  }
+
+  // leadSDK is the SDK a new main session is asked for. "" while the host's
+  // default could not be read and nobody chose: the daemon then uses the
+  // default itself, or says it cannot read it. The page never guesses one.
+  function leadSDK() {
+    return S.draftSDKPicked || S.defaultSDK || S.draftModel || S.draftAccount ? Model.normalizeSDK(S.draftSDK || S.defaultSDK) : "";
+  }
+
   // pick puts sel on screen: select, minus closing the full views.
   function pick(sel, push = true) {
     Reader.left(); // its file was the last session's
@@ -484,8 +508,7 @@
     S.sel = sel;
     if (sel.kind === "draft" && changed) {
       S.draftSDKPicked = false;
-      S.draftSDK = S.defaultSDK || "claude";
-      if (!Model.supportsLLMAccount(S.draftSDK)) S.draftAccount = "";
+      setDraftSDK(S.defaultSDK || "claude");
     }
     rememberTab(sel);
     if (push) history.pushState(Phone.entry(sel.kind !== "none"), "", Side.keepAlone(R.threadHref(sel)));
@@ -1511,7 +1534,7 @@
   // so a thread there is a plain session, as it always was.
   async function makeSession(ws, lead) {
     const norm = Model.normalizeSDK(S.draftSDK || S.defaultSDK);
-    const sdk = lead ? norm : (norm !== "claude" ? norm : "");
+    const sdk = lead ? leadSDK() : (norm !== "claude" ? norm : "");
     const draftAcct = Model.supportsLLMAccount(norm) && S.draftAccount
       ? Model.accountsForSDK(norm, S.accounts).find((a) => a.name === S.draftAccount) || null
       : null;
@@ -1691,11 +1714,9 @@
     const nextModel = Model.defaultModelForSDK(value, S.sdks);
     const sess = session();
     if (!sess) {
-      const prevSDK = Model.normalizeSDK(S.draftSDK);
       S.draftSDKPicked = true;
-      S.draftSDK = value;
+      setDraftSDK(value);
       S.draftModel = nextModel;
-      if (Model.normalizeSDK(value) !== prevSDK || !Model.supportsLLMAccount(value)) S.draftAccount = "";
       drawAll();
       return;
     }
@@ -2102,10 +2123,7 @@
     if (r && Array.isArray(r.llmAccounts)) S.accounts = Model.claudeAccounts(r.llmAccounts);
     if (r && typeof r.defaultSessionSdk === "string") {
       S.defaultSDK = r.defaultSessionSdk;
-      if (!S.draftSDKPicked && S.defaultSDK) {
-        S.draftSDK = S.defaultSDK;
-        if (!Model.supportsLLMAccount(S.draftSDK)) S.draftAccount = "";
-      }
+      if (!S.draftSDKPicked && S.defaultSDK) setDraftSDK(S.defaultSDK);
     }
     drawAll();
   }
@@ -2114,10 +2132,7 @@
     const sdk = ev && ev.detail && typeof ev.detail.sdk === "string" ? ev.detail.sdk : "";
     if (!sdk) return;
     S.defaultSDK = sdk;
-    if (!S.draftSDKPicked) {
-      S.draftSDK = sdk;
-      if (!Model.supportsLLMAccount(sdk)) S.draftAccount = "";
-    }
+    if (!S.draftSDKPicked) setDraftSDK(sdk);
     drawAll();
   }
 

@@ -37,13 +37,23 @@ keeps an agent alive.
     loadout (`agent.Store.AgentLoadout` via `--loadout`) carrying the base's
     `skills/` folder, base `mcp.json` servers, and (when `Isolated: true`) its
     selected catalog capability plugins and MCP servers, `--add-dir` for the
-    window's repos, shared folder, and base `addDirs`, `.env` values merged in,
+    window's repos, shared folder, and base `addDirs`, `.env` values,
     and (for `opencode`/`codex`) pinned-account proxy env vars when the base
     pins a keyed LLM account. When `Walls: true`, `cmd/ccmuxd/sandbox.go`
     (`agentSrtSpec`) wraps the session in `srt` walls holding writes strictly
     to the agent's instance home, its own folder in `shared/<name>`, `/tmp`,
     walled caches, and its harness's own state folder, failing closed if `srt`
     or bubblewrap is unavailable.
+  - **A walled agent's `.env` files are read inside its walls**
+    (`api.acpAgentEnv`, `runner.Spec.EnvExec`): `ccmuxd env-exec` runs there,
+    ahead of the runner. The agent writes those files, and `srtwrap` runs
+    outside: a variable such as `OPENSSL_CONF` in its environment loads code
+    into it, and a linked `.env` would have the daemon read a hidden file for
+    the agent. Never put them in `Spec.Env`.
+  - **A base that denies something is refused on these three SDKs**
+    (`api.acpDenials`: a `deny` permission or any `toolDeny`), since only
+    Claude's sessions can enforce it. `ask`, `allow` and `bashAllow` are not
+    carried over either: edits and commands ask on a card, web reads do not.
   - Switching a base's harness between runner SDKs while an instance sleeps (or
     restarts) rotates the session onto a fresh conversation on the new SDK and
     keeps the previous SDK's conversation in `left_conversations`.

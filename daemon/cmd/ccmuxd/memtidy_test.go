@@ -195,9 +195,19 @@ func TestResolveTidyRunner(t *testing.T) {
 	}
 
 	// Explicit SDK succeeds when installed.
-	sdk, bin, model, err = resolveTidyRunner(fakeTidySettings{sdk: store.SDKCodex, model: "gpt-6-astra"}, have("codex"))
-	if err != nil || sdk != store.SDKCodex || bin != "/bin/codex" || model != "gpt-6-astra" {
-		t.Fatalf("explicit codex: (%q, %q, %q, %v)", sdk, bin, model, err)
+	sdk, bin, model, err = resolveTidyRunner(fakeTidySettings{sdk: store.SDKOpenCode, model: "opencode/x"}, have("opencode"))
+	if err != nil || sdk != store.SDKOpenCode || bin != "/bin/opencode" || model != "opencode/x" {
+		t.Fatalf("explicit opencode: (%q, %q, %q, %v)", sdk, bin, model, err)
+	}
+
+	// Codex's own sandbox does not start inside srt's: refused when chosen,
+	// passed over for claude when it is only the default SDK.
+	if _, _, _, err := resolveTidyRunner(fakeTidySettings{sdk: store.SDKCodex}, have("codex", "claude")); !errors.Is(err, errCodexTidy) {
+		t.Fatalf("explicit codex = %v, want errCodexTidy", err)
+	}
+	sdk, _, _, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKCodex}, have("codex", "claude"))
+	if err != nil || sdk != store.SDKClaude {
+		t.Fatalf("auto with codex default = %q, %v; want claude", sdk, err)
 	}
 
 	// DB read errors fail closed.

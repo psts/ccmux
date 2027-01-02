@@ -344,3 +344,32 @@ func TestHeadlessWalled_PreservesSecretScanningInSanitizeOutcome(t *testing.T) {
 		t.Fatalf("secret leaked into log Why: %q", logs[0].Why)
 	}
 }
+
+// A run that exits 0 and still says it failed, or says nothing, is a failed
+// night: taken as done, its conversations would never be read again.
+func TestParseWalledAnswer_ExitZeroIsNotEnough(t *testing.T) {
+	for name, tc := range map[string]struct {
+		out, lastMsg string
+		want         string // "" means it must fail
+	}{
+		"is_error":               {out: `{"is_error":true,"result":"rate limited"}`},
+		"turn.failed":            {out: `{"type":"turn.failed","error":{"message":"login expired"}}`},
+		"error event":            {out: `{"type":"error","message":"no credits"}`},
+		"failed with a last msg": {out: `{"type":"turn.failed","error":{"message":"x"}}`, lastMsg: "half done"},
+		"no output":              {out: ""},
+		"no text in any event":   {out: `{"type":"turn.started"}` + "\n" + `{"status":"bye"}`},
+		"only a cost":            {out: `{"total_cost_usd":0.2}`},
+		"plain text":             {out: "Tidied two notes.\n", want: "Tidied two notes."},
+		"json answer":            {out: `{"result":"Nothing to do."}`, want: "Nothing to do."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ans, err := parseWalledAnswer("agy", []byte(tc.out), "", tc.lastMsg, nil)
+			if (err == nil) != (tc.want != "") {
+				t.Fatalf("answer %+v, err %v", ans, err)
+			}
+			if tc.want != "" && ans.Text != tc.want {
+				t.Fatalf("answer = %q, want %q", ans.Text, tc.want)
+			}
+		})
+	}
+}

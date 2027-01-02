@@ -554,6 +554,9 @@ func TestOpenServerIsStoppedWhenItsRepoGetsWalls(t *testing.T) {
 	if n := r.units.count(r.units.stops, r.unit); n != 1 {
 		t.Errorf("unreadable walls stopped a server (%d stops)", n)
 	}
+	if st, _ := r.svc.Status(repoA); st.State == Stopped || !strings.Contains(st.Why, "sandbox setting could not be read") {
+		t.Errorf("it runs unchecked and the page is not told: %+v", st)
+	}
 }
 
 func TestRestartStopsThenStarts(t *testing.T) {

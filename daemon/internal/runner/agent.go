@@ -32,14 +32,19 @@ import (
 //   - agyserve runs the session with its base's AGENTS.md as Brief, its base
 //     skills/MCP (and optional isolated catalog capabilities) as Loadout, its
 //     window/base folders as --add-dir, and its .env variables merged in.
-//   - When Walls is set, srt enforces OS-level write walls to WriteRoots.
+//   - When Walls is set, srt enforces OS-level write walls to WriteRoots, and
+//     the .env files are read inside them (EnvExec): the agent writes those
+//     files, and srtwrap itself runs outside the walls.
 
 // AgentStart is what one start of a role agent's session gives the runner,
 // built fresh from its base at every start.
 type AgentStart struct {
-	SDK        string
-	Args       []string
-	Env        map[string]string
+	SDK  string
+	Args []string
+	Env  map[string]string
+	// EnvExec is the command that loads a walled agent's .env files and then
+	// becomes the runner. It runs inside the sandbox (Spec.EnvExec).
+	EnvExec    []string
 	Model      string
 	Version    string
 	Route      string
@@ -130,6 +135,7 @@ func (c Config) acpAgentSpec(sess store.RunnerSession, paths Paths, start AgentS
 	}
 	sp.Args = appendACPAgentArgs(args, start, paths, sess.ID)
 	if start.Walls {
+		sp.EnvExec = start.EnvExec
 		if err := c.applyAgentWalls(&sp, effective, paths, start.WriteRoots); err != nil {
 			return Spec{}, err
 		}

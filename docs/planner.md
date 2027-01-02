@@ -23,7 +23,9 @@ thread, not walled, titled "Planner" (`api/planner.go`,
   available supported SDK (`claude`, `antigravity`, `opencode`, `codex`) and
   falls back to the host's `defaultSessionSdk` when no main session exists
   yet or its SDK is unavailable. A recreated planner in `PlannerPass`
-  preserves the previous planner's SDK while it remains available.
+  preserves the previous planner's SDK while it remains available; an old row
+  with no SDK ran on Claude (`store.LastPlannerRun`). The page names an SDK only
+  when the person picked one or a model of it (`plannerSDK` in `threads.js`).
 - **`todo` on the tasks tool's file action is a number or a list** (the
   shim's schema is `anyOf`; the daemon reads both, `api.todoList`), so a
   planner that merges items into one task links them all.
