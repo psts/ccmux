@@ -335,8 +335,7 @@ func (m *Manager) ResolveDevCommand(wsID string) (command, source string, err er
 	if ws.DevCommand != "" {
 		return ws.DevCommand, "workspace setting", nil
 	}
-	command, source = portdetect.DetectCommand(ws.RepoPath)
-	return command, source, nil
+	return portdetect.DetectCommandStrict(ws.RepoPath)
 }
 
 // DetectedDevCommand returns what detection alone finds in the repo's config
@@ -347,8 +346,8 @@ func (m *Manager) DetectedDevCommand(wsID string) (string, error) {
 	if ws == nil {
 		return "", fmt.Errorf("%w %s", ErrUnknownWorkspace, wsID)
 	}
-	command, _ := portdetect.DetectCommand(ws.RepoPath)
-	return command, nil
+	command, _, err := portdetect.DetectCommandStrict(ws.RepoPath)
+	return command, err
 }
 
 // StampHostnameRuntime fills the runtime URL/Listening fields on every mapping

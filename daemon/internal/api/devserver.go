@@ -20,6 +20,8 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -139,53 +141,65 @@ func (s *Server) askLeadForDevCommand(w http.ResponseWriter, id string, who devs
 		writeDevError(w, origErr)
 		return
 	}
-	if s.recentlyAskedDevCommand(ws.ID) {
+	claimedAt, claimed := s.claimDevCommandAsk(ws.ID)
+	if !claimed {
 		leadID := ""
 		if lead := s.leadOf(ws.ID); lead != nil {
 			leadID = lead.ID
 		}
-		st, _ := s.dev.Status(id)
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"asking":    true,
-			"sessionId": leadID,
-			"message":   "Already asked " + ws.Name + "'s main session to set up and start the dev server.",
-			"devServer": st,
-		})
+		s.writeDevAsking(w, id, leadID, "Already asked "+ws.Name+"'s main session to set up and start the dev server.")
 		return
 	}
 	lead, err := s.ensureLead(ws, "")
 	if err != nil {
-		writeDevError(w, origErr)
+		s.unclaimDevCommandAsk(ws.ID, claimedAt)
+		log.Printf("dev server: %s (%s): could not start main session to detect dev command: %v", ws.ID, ws.Name, err)
+		writeError(w, runnerStatus(err), fmt.Sprintf("no dev command is set, and %s's main session could not be started: %v (set a command in Hostnames… or .ccmux/dev-command)", ws.Name, err))
 		return
 	}
 	if _, err := s.runners.Send(lead.ID, devCommandSetupPrompt, who.Name); err != nil {
-		writeDevError(w, origErr)
+		s.unclaimDevCommandAsk(ws.ID, claimedAt)
+		log.Printf("dev server: %s (%s): could not prompt main session %s to detect dev command: %v", ws.ID, ws.Name, lead.ID, err)
+		writeError(w, runnerStatus(err), fmt.Sprintf("no dev command is set, and %s's main session could not be prompted: %v (set a command in Hostnames… or .ccmux/dev-command)", ws.Name, err))
 		return
 	}
-	s.recordDevCommandAsk(ws.ID)
-	st, _ := s.dev.Status(id)
-	writeJSON(w, http.StatusAccepted, map[string]any{
+	s.writeDevAsking(w, id, lead.ID, "No dev command set yet. Asked "+ws.Name+"'s main session to find it and start the server.")
+}
+
+func (s *Server) writeDevAsking(w http.ResponseWriter, id, leadID, msg string) {
+	resp := map[string]any{
 		"asking":    true,
-		"sessionId": lead.ID,
-		"message":   "No dev command set yet. Asked " + ws.Name + "'s main session to find it and start the server.",
-		"devServer": st,
-	})
+		"sessionId": leadID,
+		"message":   msg,
+	}
+	if st, err := s.dev.Status(id); err != nil {
+		log.Printf("dev server: %s: status after auto-ask not read: %v", id, err)
+	} else {
+		resp["devServer"] = st
+	}
+	writeJSON(w, http.StatusAccepted, resp)
 }
 
-func (s *Server) recentlyAskedDevCommand(wsID string) bool {
+func (s *Server) claimDevCommandAsk(wsID string) (time.Time, bool) {
 	s.devAskMu.Lock()
 	defer s.devAskMu.Unlock()
-	t, ok := s.devAskAt[wsID]
-	return ok && time.Since(t) < devAskWindow
-}
-
-func (s *Server) recordDevCommandAsk(wsID string) {
-	s.devAskMu.Lock()
-	defer s.devAskMu.Unlock()
+	now := time.Now()
+	if t, ok := s.devAskAt[wsID]; ok && now.Sub(t) < devAskWindow {
+		return time.Time{}, false
+	}
 	if s.devAskAt == nil {
 		s.devAskAt = map[string]time.Time{}
 	}
-	s.devAskAt[wsID] = time.Now()
+	s.devAskAt[wsID] = now
+	return now, true
+}
+
+func (s *Server) unclaimDevCommandAsk(wsID string, claimedAt time.Time) {
+	s.devAskMu.Lock()
+	defer s.devAskMu.Unlock()
+	if s.devAskAt[wsID].Equal(claimedAt) {
+		delete(s.devAskAt, wsID)
+	}
 }
 
 func (s *Server) devServerGet(w http.ResponseWriter, r *http.Request) {

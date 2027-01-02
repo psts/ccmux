@@ -64,6 +64,7 @@
         const res = await d.call("POST", `${path(ws)}?user=${enc(d.user())}`, { action });
         if (res && res.asking) {
           Object.assign(e, { st: res.devServer || e.st, said: "", askMsg: res.message || "", askSessionId: res.sessionId || "" });
+          if (!d.shown(ws) && res.message) d.fail(res.message);
         } else {
           Object.assign(e, { st: res.devServer, said: "", askMsg: "", askSessionId: "" });
         }
@@ -99,7 +100,9 @@
           v.noCommand ? button("Set a command…", "dash-btn", () => d.openHostnames(ws), "The dev command is set in the repo's Hostnames dialog") : null,
           v.log ? button("Log", "dash-btn", () => openLog(ws), "The end of the dev server's output") : null));
       add(box, head);
-      const sub = [v.who, e.askMsg ? "" : v.note].filter(Boolean).join(" · ");
+      const isNoCmdNote = e.st && !e.st.error && !e.st.held && !e.st.command && e.st.state === "stopped"
+        && (!e.st.why || e.st.why.startsWith("No dev command"));
+      const sub = [v.who, e.askMsg && isNoCmdNote ? "" : v.note].filter(Boolean).join(" · ");
       if (sub) add(box, el("div", "dev-sub", sub));
       if (e.askMsg) {
         add(box, add(el("div", "dev-sub dev-ask"),

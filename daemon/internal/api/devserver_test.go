@@ -13,9 +13,10 @@ import (
 
 // fakeDev is the dev servers' service: it keeps what it was asked.
 type fakeDev struct {
-	calls  []string // "start ws-app by app (session)"
-	forgot []string
-	err    error
+	calls     []string // "start ws-app by app (session)"
+	forgot    []string
+	err       error
+	statusErr error
 }
 
 func (f *fakeDev) Do(id, action string, who devserver.Who) (string, devserver.Status, error) {
@@ -28,6 +29,9 @@ func (f *fakeDev) Do(id, action string, who devserver.Who) (string, devserver.St
 
 func (f *fakeDev) Status(id string) (devserver.Status, error) {
 	f.calls = append(f.calls, "status "+id)
+	if f.statusErr != nil {
+		return devserver.Status{}, f.statusErr
+	}
 	return devserver.Status{State: devserver.Running, Ports: []int{3000}, Command: "npm run dev"}, nil
 }
 
@@ -271,12 +275,16 @@ func TestRemovingARepoStopsItsDevServer(t *testing.T) {
 
 type devAskRunners struct {
 	*fakeRunners
-	st      *store.SQLite
-	sendErr error
-	sends   []struct{ id, text, sender string }
+	st        *store.SQLite
+	createErr error
+	sendErr   error
+	sends     []struct{ id, text, sender string }
 }
 
 func (r *devAskRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
+	if r.createErr != nil {
+		return store.RunnerSession{}, r.createErr
+	}
 	sess := store.RunnerSession{
 		ID: "lead-" + n.WorkspaceID, PaneID: "pane-" + n.WorkspaceID,
 		WorkspaceID: n.WorkspaceID, Kind: n.Kind, Cwd: n.Cwd, Wanted: store.SessionRunning,
@@ -361,5 +369,57 @@ func TestDevServerStartAutoAsksLeadOnNoCommand(t *testing.T) {
 	}
 	if len(sup.sends) != 2 || sup.sends[1].id != "lead-ws-blog" {
 		t.Fatalf("sends = %+v", sup.sends)
+	}
+}
+
+func TestDevServerStartAutoAskFailurePropagationAndNonNoCommandRefusals(t *testing.T) {
+	k, dev := devRig(t)
+	sup := &devAskRunners{fakeRunners: &fakeRunners{}, st: k.st}
+	k.SetRunners(sup, k.st)
+
+	// 1. Non-NoCommand refusals (PortHeld, Walled) on person Start must NOT wake/prompt lead.
+	for _, code := range []string{devserver.PortHeld, devserver.Walled, devserver.NotRead} {
+		dev.err = &devserver.Refusal{Code: code, Msg: "refused: " + code}
+		rec := k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+		if rec.Code != 409 || !strings.Contains(rec.Body.String(), code) {
+			t.Fatalf("non-NoCommand %s = %d %s, want 409", code, rec.Code, rec.Body)
+		}
+	}
+	if len(sup.sends) != 0 {
+		t.Fatalf("non-NoCommand refusals must not prompt lead: %+v", sup.sends)
+	}
+
+	// 2. runners.Send failure surfaces error and rolls back dedup so immediate retry succeeds.
+	dev.err = &devserver.Refusal{Code: devserver.NoCommand, Msg: "app has no dev command"}
+	sup.sendErr = errors.New("inbox locked")
+	rec := k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code == 202 || !strings.Contains(rec.Body.String(), "inbox locked") {
+		t.Fatalf("send failure = %d %s, want surfaced error", rec.Code, rec.Body)
+	}
+	sup.sendErr = nil
+	rec = k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code != 202 || len(sup.sends) != 1 {
+		t.Fatalf("retry after send failure = %d %s (sends=%d), want 202 and 1 send", rec.Code, rec.Body, len(sup.sends))
+	}
+
+	// 3. ensureLead failure surfaces error and rolls back dedup so immediate retry succeeds.
+	sup.createErr = errors.New("sdk missing")
+	rec = k.call("POST", "/v1/workspaces/ws-blog/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code == 202 || !strings.Contains(rec.Body.String(), "sdk missing") {
+		t.Fatalf("create failure = %d %s, want surfaced error", rec.Code, rec.Body)
+	}
+	sup.createErr = nil
+	// Also verify s.dev.Status error omits devServer from 202 JSON rather than sending zero Status{}.
+	dev.statusErr = errors.New("status unreadable")
+	rec = k.call("POST", "/v1/workspaces/ws-blog/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code != 202 {
+		t.Fatalf("retry after create failure = %d %s, want 202", rec.Code, rec.Body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, hasDevServer := out["devServer"]; hasDevServer {
+		t.Fatalf("202 response must omit devServer when Status fails: %v", out)
 	}
 }

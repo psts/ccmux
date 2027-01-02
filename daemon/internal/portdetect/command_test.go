@@ -3,6 +3,8 @@ package portdetect
 import (
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -107,14 +109,28 @@ func TestDetectCommand(t *testing.T) {
 				"web/pnpm-lock.yaml": "",
 				"docs/README.md":     "hello",
 			},
-			command: "cd web && pnpm dev", source: "web/package.json",
+			command: "cd -- web && pnpm dev", source: "web/package.json",
 		},
 		{
 			name: "single subfolder with spaces is quoted",
 			files: map[string]string{
 				"my app/package.json": `{"scripts": {"dev": "vite"}}`,
 			},
-			command: "cd 'my app' && npm run dev", source: "my app/package.json",
+			command: "cd -- 'my app' && npm run dev", source: "my app/package.json",
+		},
+		{
+			name: "single subfolder with single quotes and metacharacters is escaped",
+			files: map[string]string{
+				"bob's $(id);app/package.json": `{"scripts": {"dev": "vite"}}`,
+			},
+			command: "cd -- 'bob'\\''s $(id);app' && npm run dev", source: "bob's $(id);app/package.json",
+		},
+		{
+			name: "single subfolder starting with dash is quoted with cd --",
+			files: map[string]string{
+				"-L/package.json": `{"scripts": {"dev": "vite"}}`,
+			},
+			command: "cd -- '-L' && npm run dev", source: "-L/package.json",
 		},
 		{
 			name: "ambiguous two-subfolder monorepo falls through",
@@ -131,7 +147,7 @@ func TestDetectCommand(t *testing.T) {
 				"node_modules/package.json": `{"scripts": {"dev": "vite"}}`,
 				"app/package.json":          `{"scripts": {"dev": "vite"}}`,
 			},
-			command: "cd app && npm run dev", source: "app/package.json",
+			command: "cd -- app && npm run dev", source: "app/package.json",
 		},
 		{
 			name: "compose only",
@@ -190,8 +206,8 @@ func TestDetectCommandRejectsSymlinkedDevCommand(t *testing.T) {
 	if err := os.Symlink(secret, filepath.Join(dir1, ".ccmux", "dev-command")); err != nil {
 		t.Fatal(err)
 	}
-	if cmd, src := DetectCommand(dir1); cmd != "" || src != "" {
-		t.Fatalf("symlinked dev-command = (%q, %q), want empty", cmd, src)
+	if cmd, src, err := DetectCommandStrict(dir1); err == nil || cmd != "" || src != "" {
+		t.Fatalf("symlinked dev-command = (%q, %q, %v), want error", cmd, src, err)
 	}
 
 	// Case 2: .ccmux itself is a symlink to an outside dir containing dev-command.
@@ -202,7 +218,52 @@ func TestDetectCommandRejectsSymlinkedDevCommand(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(dir2, ".ccmux")); err != nil {
 		t.Fatal(err)
 	}
-	if cmd, src := DetectCommand(dir2); cmd != "" || src != "" {
-		t.Fatalf("symlinked .ccmux dir = (%q, %q), want empty", cmd, src)
+	if cmd, src, err := DetectCommandStrict(dir2); err == nil || cmd != "" || src != "" {
+		t.Fatalf("symlinked .ccmux dir = (%q, %q, %v), want error", cmd, src, err)
+	}
+}
+
+func TestDetectCommandStrictRejectsOversizedFIFOAndControlChars(t *testing.T) {
+	// Oversized .ccmux/dev-command must fail rather than execute truncated text.
+	over := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(over, ".ccmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("a", maxDevCommandBytes+10) + "\n"
+	if err := os.WriteFile(filepath.Join(over, ".ccmux", "dev-command"), []byte(big), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, _, err := DetectCommandStrict(over); err == nil || !strings.Contains(err.Error(), "exceeds") || cmd != "" {
+		t.Fatalf("oversized dev-command = (%q, %v), want exceeds error", cmd, err)
+	}
+
+	// Control char in .ccmux/dev-command must fail instead of falling through to package.json.
+	ctrl := write(t, map[string]string{
+		".ccmux/dev-command": "npm run dev\x07\n",
+		"package.json":       `{"scripts": {"dev": "vite"}}`,
+	})
+	if cmd, _, err := DetectCommandStrict(ctrl); err == nil || !strings.Contains(err.Error(), "control") || cmd != "" {
+		t.Fatalf("control-char dev-command = (%q, %v), want control error", cmd, err)
+	}
+
+	// Named pipe (FIFO) at .ccmux/dev-command must reject immediately without blocking.
+	fifoDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(fifoDir, ".ccmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(filepath.Join(fifoDir, ".ccmux", "dev-command"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, _, err := DetectCommandStrict(fifoDir); err == nil || !strings.Contains(err.Error(), "regular file") || cmd != "" {
+		t.Fatalf("FIFO dev-command = (%q, %v), want regular file error", cmd, err)
+	}
+
+	// Named pipe (FIFO) at Makefile must not block detection either.
+	makeFifo := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(makeFifo, "Makefile"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, src, err := DetectCommandStrict(makeFifo); err != nil || cmd != "" || src != "" {
+		t.Fatalf("FIFO Makefile = (%q, %q, %v), want empty non-blocking", cmd, src, err)
 	}
 }

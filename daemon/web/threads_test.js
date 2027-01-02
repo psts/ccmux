@@ -5761,12 +5761,14 @@ test("a refused start says why on the line, and a repo with no command links to 
   assert.equal(line().querySelector(".dev-state").textContent, "Stopped", "a refusal changes nothing");
 
   // The usual answer in these tests: no command saved or found.
+  let noneState = { state: "stopped", wanted: false, why: "No dev command: none is saved and none was found in the repo's files." };
   const none = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^GET \/v1\/workspaces\/ws1\/dev-server$/, () => noneState],
     [/^POST \/v1\/workspaces\/ws1\/dev-server\?user=/, () => ({
       asking: true,
       sessionId: "lead1",
       message: "No dev command set yet. Asked app's main session to find it and start the server.",
-      devServer: { state: "stopped", wanted: false, why: "No dev command: none is saved and none was found in the repo's files." },
+      devServer: noneState,
     })],
   ] });
   const bare = none.$("repo-dash").querySelector(".dash-dev");
@@ -5778,11 +5780,52 @@ test("a refused start says why on the line, and a repo with no command links to 
   assert.equal(bare.querySelector(".dash-err"), null, "auto-ask is not a red error");
   assert.match(bare.querySelector(".dev-ask").textContent, /Asked app's main session/);
   assert.ok(bare.querySelector(".dev-ask .dash-btn"), "offers link to open main session");
-  // Set a command… still opens the Hostnames dialog.
-  bare.querySelectorAll(".dev-acts .dash-btn")[1].click();
+  // A subsequent status read error must still show v.note rather than being masked by askMsg.
+  noneState = { fail: 500, error: "daemon busy" };
+  none.lists.workspaces = [{ ...devRepo, devCommand: " " }];
+  none.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "workspace-status", workspace: "ws1" }) });
+  none.book.timers.filter((t) => t.ms === 250).pop().fn();
   await none.settle();
-  assert.ok(!none.$("hosts-overlay").classList.contains("hidden"), "the command is set in the Hostnames dialog");
-  assert.equal(none.$("hosts-sheet").querySelector(".sheet-title").textContent, "app · hostnames");
+  assert.match(bare.querySelector(".dev-sub").textContent, /daemon busy/, "read error is not masked by askMsg");
+  assert.ok(bare.querySelector(".dev-ask"), "ask banner survives transient read error");
+  // Once the server starts running, .dev-ask clears automatically.
+  noneState = devRunning;
+  none.lists.workspaces = [{ ...devRepo, devCommand: "pnpm dev", devServer: { state: "running", ports: [3000], wanted: true } }];
+  none.book.sockets.find((s) => s.url.includes("/v1/events")).onmessage({ data: JSON.stringify({ t: "workspace-status", workspace: "ws1" }) });
+  none.book.timers.filter((t) => t.ms === 250).pop().fn();
+  await none.settle();
+  assert.equal(bare.querySelector(".dev-ask"), null, "ask banner clears once dev server is running");
+  // Re-test Set a command… and Open main session wiring on a fresh bare dashboard.
+  const none2 = await boot({ workspaces: [devRepo], sessions: [lead], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^POST \/v1\/workspaces\/ws1\/dev-server\?user=/, () => ({
+      asking: true,
+      sessionId: "lead1",
+      message: "No dev command set yet. Asked app's main session to find it and start the server.",
+    })],
+  ] });
+  const bare2 = none2.$("repo-dash").querySelector(".dash-dev");
+  bare2.querySelectorAll(".dev-acts .dash-btn")[1].click();
+  await none2.settle();
+  assert.ok(!none2.$("hosts-overlay").classList.contains("hidden"), "the command is set in the Hostnames dialog");
+  assert.equal(none2.$("hosts-sheet").querySelector(".sheet-title").textContent, "app · hostnames");
+  none2.$("hosts-overlay").classList.add("hidden");
+  bare2.querySelectorAll(".dev-acts .dash-btn")[0].click();
+  await none2.settle();
+  bare2.querySelector(".dev-ask .dash-btn").click();
+  await none2.settle();
+  assert.equal(none2.book.pushed.at(-1), "/?s=lead1", "Open main session navigates to lead1");
+
+  // Off-dashboard right-click Start dev server surfaces the 202 asking notice in the sidebar note.
+  const off = await boot({ workspaces: [devRepo], sessions: [lead], search: "?session=lead1", routes: [
+    [/^POST \/v1\/workspaces\/ws1\/dev-server\?user=/, () => ({
+      asking: true,
+      sessionId: "lead1",
+      message: "No dev command set yet. Asked app's main session to find it and start the server.",
+    })],
+  ] });
+  itemNamed(menuOf(off, "app"), "Start dev server").click();
+  await off.settle();
+  assert.match(sideNote(off), /Asked app's main session/, "off-dashboard auto-ask surfaces feedback");
 });
 
 test("a dev server state that cannot be read is not drawn as stopped, and is read again", async () => {
