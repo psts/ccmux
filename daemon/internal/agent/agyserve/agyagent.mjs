@@ -37,8 +37,9 @@ import { fetchUsageLimit } from "./acpusage.mjs";
 import { buildAcpMcpServers, materializeLoadoutDir, buildSystemPromptAppend, fetchBusContext } from "./loadoutbridge.mjs";
 import { fetchLogins, acpServers } from "../claudeserve/logins.mjs";
 import { PEERS_SERVER } from "../claudeserve/mcp.mjs";
-import { acpBrowser, dropProxy, saveProxy } from "../claudeserve/browsertools.mjs";
+import { BROWSER_SERVER, acpBrowser, dropProxy, saveProxy } from "../claudeserve/browsertools.mjs";
 import { FORCED, answeredHere, asksFirst, callOf, forcesAsk, isBrowserTool } from "./asking.mjs";
+import { denied, openCodePermission, parseRules, settle, unplaced } from "./gates.mjs";
 import { FenceServer, commandCwdVerdict, fenceCandidates, mapToolForFence, protectDirVerdict, writeFenceHook } from "./fence.mjs";
 
 export { mapToolForFence };
@@ -91,6 +92,7 @@ export class AgyAgent {
     this.systemBrief = o.systemPromptFile ? deps.readFile(o.systemPromptFile, "utf8") : "";
     this.loadout = o.loadout ? parseLoadout(deps.readFile(o.loadout, "utf8")) : null;
     if (this.loadout) this.log("⚙ " + describeLoadout(this.loadout));
+    this.rules = o.rules ? parseRules(o.rules) : null; // a role agent's base (gates.mjs)
     this.media = o.socket && o.media ? new MediaStore(o.media, deps.mediaFS, (w) => this.log("! " + w)) : null;
     this.transcript = new ACPTranscript(this.sid, undefined, this.media);
     this.now = deps.now || (() => Date.now());
@@ -139,7 +141,9 @@ export class AgyAgent {
       // questions too. hookAsks is in every session of such a host, whatever
       // its mode: agy reads its hooks at its start, and a person can switch to
       // an asking mode later.
-      this.hookAsks = this.settingsDefaultMode === "auto" && !!deps.bridgeFS;
+      // A role agent's rules are held by it on every host.
+      if (this.rules && !deps.bridgeFS) throw new Error("the base's rules need the hook folder, and there is none");
+      this.hookAsks = (this.settingsDefaultMode === "auto" || !!this.rules) && !!deps.bridgeFS;
       this.hasHook = !!deps.bridgeFS && (this.hasFence || this.hookAsks);
       this.choose(o.permissionMode || this.settingsDefaultMode || "");
     }
@@ -154,6 +158,7 @@ export class AgyAgent {
     this.readyPromise = null;
     this.stopping = false;
     this.loadoutDir = "";
+    this.serverNames = []; // the MCP servers the session opens with
     this.fenceServer = null;
     this.quietMs = deps.quietMs ?? QUIET_MS;
     this.inTurn = false; // a session/prompt is open
@@ -198,7 +203,7 @@ export class AgyAgent {
   // is asked (but for what asking.mjs answers).
   choose(mode) {
     this.chosenMode = mode;
-    this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence || this.isNonAgy);
+    this.autoApprove = mode === "auto" && (!!this.o.autoApprove || this.hasFence || this.isNonAgy || !!this.rules);
   }
 
   // canAsk is whether an asking mode really asks on this host.
@@ -419,7 +424,22 @@ export class AgyAgent {
     return dir;
   }
 
+  // openCodeSkillDirs are the loadout's skills and, for a role agent, its
+  // home's own: OpenCode reads no project settings there (openCodeEnv).
   openCodeSkillDirs() {
+    const own = this.rules ? [join(this.cwd, ".claude", "skills")] : [];
+    return [...this.loadoutSkillDirs(), ...own];
+  }
+
+  // openCodeEnv: a role agent writes its own home, and OpenCode settings or
+  // agents it leaves there would loosen its base's rules at the next start.
+  openCodeEnv(appendText) {
+    const env = { ...(this.sdk.env || {}), OPENCODE_CONFIG_CONTENT: this.buildOpenCodeConfig(appendText) };
+    if (this.rules) env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
+    return env;
+  }
+
+  loadoutSkillDirs() {
     if (!this.loadoutDir) return [];
     const skillsDir = join(this.loadoutDir, ".agents", "skills");
     if (this.sdk.bridgeFS && !this.sdk.bridgeFS.exists(skillsDir)) return [];
@@ -489,11 +509,18 @@ export class AgyAgent {
       }
     }
     const prevPerm = base.permission && typeof base.permission === "object" && !Array.isArray(base.permission) ? base.permission : {};
+    const servers = { servers: this.serverNames, free: [PEERS_SERVER, BROWSER_SERVER] };
     const cfg = {
       ...base,
       snapshot: false,
-      permission: { ...prevPerm, read: "allow", edit: "ask", bash: { "*": "ask" } },
+      permission: this.rules
+        ? openCodePermission(this.rules, servers)
+        : { ...prevPerm, read: "allow", edit: "ask", bash: { "*": "ask" } },
     };
+    // OpenCode puts its own Plan agent's rules before ours, so "allow" would
+    // open Plan too: that agent gets its own.
+    if (this.rules) cfg.agent = { ...base.agent, plan: { ...base.agent?.plan, permission: openCodePermission(this.rules, { ...servers, plan: true }) } };
+    if (this.rules?.plugins.length) cfg.plugin = [...(Array.isArray(base.plugin) ? base.plugin : []), ...this.rules.plugins];
     const proxy = this.openCodeProxySettings();
     if (proxy) {
       const prevProvider = base.provider && typeof base.provider === "object" && !Array.isArray(base.provider) ? base.provider : {};
@@ -611,8 +638,7 @@ export class AgyAgent {
       onExit: (code, signal) => this.onAcpExit(code, signal),
     };
     if (this.isOpenCode) {
-      const env = { ...(this.sdk.env || {}), OPENCODE_CONFIG_CONTENT: this.buildOpenCodeConfig(appendText) };
-      return factory({ ...common, bin: this.o.opencode || "opencode", args: ["acp"], env });
+      return factory({ ...common, bin: this.o.opencode || "opencode", args: ["acp"], env: this.openCodeEnv(appendText) });
     }
     if (this.isCodex) {
       return factory({ ...common, bin: this.o.codexAcp || "codex-acp", args: [], env: this.buildCodexEnv() });
@@ -699,6 +725,26 @@ export class AgyAgent {
     return loaded;
   }
 
+  // adoptConversation: a role agent that starts with "continue" names a
+  // conversation by the harness's own id, which this runner has no mapping
+  // for yet. Any other new id is not in the harness's list. A list that
+  // cannot be read fails the start: a new conversation opened instead would
+  // be saved as this session's, and the old one never tried again.
+  async adoptConversation() {
+    if (!this.rules || this.acpSessionId) return;
+    let res;
+    try {
+      res = await this.acp.listSessions({ cwd: this.cwd });
+    } catch (err) {
+      if (this.isCodexAuthError(err)) throw this.wrapCodexAuthError(err);
+      throw new Error(`could not look for a conversation to continue: ${err && err.message ? err.message : err}`, { cause: err });
+    }
+    if (!(res?.sessions || []).some((s) => s.sessionId === this.sid)) return;
+    this.acpSessionId = this.sid;
+    this.state.setAcpSession(this.sid, this.sid, this.cwd);
+    this.persist();
+  }
+
   async openSession(baseParams, caps = { canResume: false, canFork: false }) {
     if (this.acpSessionId) {
       try {
@@ -762,10 +808,8 @@ export class AgyAgent {
       cwd: this.cwd,
       home: this.sdk.env.HOME || "",
       fs: this.sdk.bridgeFS || { readFile: this.sdk.readFile },
+      ownAgentsMd: this.isOpenCode && !!this.rules,
     });
-    if (!this.acp) this.acp = this.buildClient(appendText);
-    const init = await this.acp.initialize();
-    this.agyVersion = String(init?.agentInfo?.version || "");
     const pluginDirs = this.loadout ? this.loadout.pluginDirs : [];
     const mcpServers = buildAcpMcpServers({
       loadout: this.loadout,
@@ -783,11 +827,16 @@ export class AgyAgent {
     const at = { daemon: this.daemon, pane: this.pane, token: this.paneToken };
     const held = this.o.socket ? await fetchLogins({ ...at, fetch: this.fetch, log: (w) => this.log(w) }) : [];
     mcpServers.push(...acpServers(held || [], at), ...acpBrowser(this.o.browser));
+    this.serverNames = mcpServers.map((m) => m.name);
+    if (!this.acp) this.acp = this.buildClient(appendText);
+    const init = await this.acp.initialize();
+    this.agyVersion = String(init?.agentInfo?.version || "");
     // Codex starts its MCP servers with a bare environment, so the browser's
     // launcher would not know the sandbox's proxy.
     if (this.isCodex) saveProxy(this.o.browser, this.sdk.env);
     const baseParams = this.buildSessionParams(mcpServers, appendText);
     this.canFork = supportsSessionCap(init, "fork");
+    await this.adoptConversation();
     const sessionRes = await this.openSession(baseParams, {
       canResume: supportsSessionCap(init, "resume"),
       canFork: this.canFork,
@@ -928,13 +977,36 @@ export class AgyAgent {
     throw new Error("unsupported ACP client request: " + method);
   }
 
-  // judgeCall is the PreToolUse hook's answer to one tool call. The fence
-  // comes first, and its no is never made a question. The mode is read after
-  // it, so it is the one in force now. With no fence nothing is refused.
+  // decide is the one answer to a tool call, for agy's hook (no tc) and for
+  // a permission request alike: "deny" with its reason, "allow", "ask", or ""
+  // where the mode alone decides. The fence and what the base denies come
+  // first and are never made a question; then Plan, then what the base
+  // allows (gates.mjs settle). The mode is read after the fence, so it is the
+  // one in force now.
+  async decide(name, input, tc = null) {
+    const call = callOf(name, input, tc || {});
+    if (this.hasFence || this.rules) {
+      const fenced = await this.checkFence(name, input, tc || {});
+      if (fenced.decision === "deny") return fenced;
+    }
+    if (!this.rules) return { decision: "", call };
+    const kind = tc?.kind || "";
+    const reason = denied(call, this.rules, kind) || (tc ? "" : unplaced(call, this.rules));
+    if (reason) {
+      this.log(`base: ${name} refused: ${reason}`);
+      this.emit(this.transcript.note(reason, "warning"));
+      return { decision: "deny", reason };
+    }
+    return { decision: settle(call, this.rules, kind, this.asking()), call };
+  }
+
+  // judgeCall is the PreToolUse hook's answer to one tool call. With no
+  // fence and no rules nothing is refused.
   async judgeCall(name, input) {
-    const verdict = this.hasFence ? await this.checkFence(name, input) : { decision: "allow" };
-    if (verdict.decision !== "allow" || !this.hookAsks) return verdict;
-    return forcesAsk(callOf(name, input), this.asking()) ? FORCED : verdict;
+    const said = await this.decide(name, input);
+    if (said.decision === "deny") return said;
+    const ask = said.decision === "ask" || (!said.decision && forcesAsk(said.call, this.asking()));
+    return ask && this.hookAsks ? FORCED : { decision: "allow" };
   }
 
   // asking is the session as asking.mjs reads it.
@@ -1012,33 +1084,28 @@ export class AgyAgent {
     return { response: card.resolveReply(reply), effective };
   }
 
-  async nonAgyAutoPermission(tool, tc, card) {
-    if (this.hasFence) {
-      const fenced = await this.checkFence(tool, tc.rawInput, tc);
-      if (fenced.decision === "deny") return card.resolveReply("reject");
-    }
-    const browser = !!this.o.browser && isBrowserTool(callOf(tool, tc.rawInput, tc));
-    if (browser || this.chosenMode === "auto" || this.o.autoApprove) return this.resolvePermissionReply(tool, card, "once").response;
-    if (this.chosenMode === "acceptEdits" && tc.kind === "edit") return this.resolvePermissionReply(tool, card, "once").response;
-    return null;
+  // modeAllows is whether the mode alone says yes to a permission request.
+  modeAllows(call, tc) {
+    if (!this.isNonAgy) return this.autoApprove || answeredHere(call, this.asking());
+    if (this.chosenMode === "auto" || this.o.autoApprove) return true;
+    return (!!this.o.browser && isBrowserTool(call)) || (this.chosenMode === "acceptEdits" && tc.kind === "edit");
+  }
+
+  // answerWithoutCard is the answer to a permission request that needs no
+  // person, or null.
+  async answerWithoutCard(tool, tc, card) {
+    const said = await this.decide(tool, tc.rawInput, tc);
+    if (said.decision === "deny") return card.resolveReply("reject");
+    const yes = said.decision === "allow" || (!said.decision && this.modeAllows(said.call, tc));
+    return yes ? this.resolvePermissionReply(tool, card, "once").response : null;
   }
 
   async handlePermissionRequest(params) {
     const tc = params?.toolCall || {};
     const tool = toolNameOf(tc);
     const card = permissionFromACP(askID(), this.sid, params, { noAlways: this.isNonAgy && this.hasFence });
-    if (this.isNonAgy) {
-      const auto = await this.nonAgyAutoPermission(tool, tc, card);
-      if (auto) return auto;
-    } else {
-      if (this.hasFence) {
-        const fenced = await this.checkFence(tool, tc.rawInput, tc);
-        if (fenced.decision === "deny") return card.resolveReply("reject");
-      }
-      if (this.autoApprove || answeredHere(callOf(tool, tc.rawInput, tc), this.asking())) {
-        return this.resolvePermissionReply(tool, card, "once").response;
-      }
-    }
+    const answer = await this.answerWithoutCard(tool, tc, card);
+    if (answer) return answer;
 
     const id = card.request.id;
     this.log(`? ${card.request.permission}: ${card.request.patterns[0]}`);

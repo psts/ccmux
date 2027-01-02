@@ -81,7 +81,7 @@ export function answeredHere(call, s) {
 }
 
 // onlyReads is a file read, or a command every line of which plainly reads.
-function onlyReads(call) {
+export function onlyReads(call) {
   if (call.name === "Read") return true;
   return runsShell(call.tool) && every(call, (i) => typeof i.command === "string" && plainRead(i.command));
 }
@@ -96,7 +96,7 @@ const insideAgy = {
   manage_subagents: ["list"], manage_task: ["list", "kill"], swarm: ["status"],
 };
 
-function staysInside(call) {
+export function staysInside(call) {
   if (call.name === "Agent" || !Object.hasOwn(insideAgy, call.tool)) return false;
   const actions = insideAgy[call.tool];
   return !actions || actions.includes(String(call.raw.Action || call.raw.action || "").toLowerCase());

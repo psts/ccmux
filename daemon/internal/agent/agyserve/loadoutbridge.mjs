@@ -305,7 +305,7 @@ export async function fetchBusContext({ daemon, pane, fetch, log = () => {}, tim
 // the repo's shared MEMORY.md so Antigravity follows the same repo rules and
 // Claude-curated memory as Claude sessions, and ends with ccmux's standing
 // rules (STANDING_RULES: long commands, progress lines, proactive fixes).
-export function buildSystemPromptAppend({ brief = "", cwd, home, fs, busContext = "" }) {
+export function buildSystemPromptAppend({ brief = "", cwd, home, fs, busContext = "", ownAgentsMd = false }) {
   const parts = [];
   const agentsMd = cwd ? readIfPresent(fs, join(cwd, "AGENTS.md")).trim() : "";
 
@@ -323,6 +323,8 @@ export function buildSystemPromptAppend({ brief = "", cwd, home, fs, busContext 
     if (repoClaude && repoClaude !== agentsMd) addSection("Project Instructions (CLAUDE.md)", repoClaude);
     const localClaude = readIfPresent(fs, join(cwd, ".claude", "CLAUDE.local.md")).trim();
     if (localClaude) addSection("Local Project Instructions (.claude/CLAUDE.local.md)", localClaude);
+    // The harness reads AGENTS.md itself, unless its project settings are off.
+    if (ownAgentsMd && agentsMd) addSection("Project Instructions (AGENTS.md)", agentsMd);
   }
   if (home && cwd) {
     const memDir = memoryDirFor(home, cwd, fs);

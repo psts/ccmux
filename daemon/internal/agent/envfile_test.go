@@ -74,11 +74,11 @@ func TestParseEnvFileReadsOnlyAPlainFile(t *testing.T) {
 		"CODEX_CONFIG":             "carries the settings Codex runs under",
 		"OPENCODE_CONFIG_CONTENT":  "carries the rules an OpenCode agent is held to",
 	} {
-		if !DeniedEnvKey(key) {
+		if !deniedInEnvFile(key) {
 			t.Errorf("%s is let through; it %s", key, why)
 		}
 	}
-	if DeniedEnvKey("KB_API_KEY_FILE") {
+	if deniedInEnvFile("KB_API_KEY_FILE") {
 		t.Error("an agent's own variable is refused")
 	}
 }

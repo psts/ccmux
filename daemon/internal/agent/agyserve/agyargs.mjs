@@ -37,6 +37,7 @@ const flags = {
   "--effort": (o, v) => { o.effort = v; },
   "--permission-mode": (o, v) => { o.permissionMode = v; },
   "--loadout": (o, v) => { o.loadout = v; },
+  "--rules": (o, v) => { o.rules = v; },
   "--browser": (o, v) => { o.browser = parseBrowser(v); },
   "--sandbox": (o, v) => { o.sandbox = v === "1"; },
   "--auto-approve": (o, v) => { o.autoApprove = v === "1"; },

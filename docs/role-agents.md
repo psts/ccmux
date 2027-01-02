@@ -50,10 +50,43 @@ keeps an agent alive.
     outside: a variable such as `OPENSSL_CONF` in its environment loads code
     into it, and a linked `.env` would have the daemon read a hidden file for
     the agent. Never put them in `Spec.Env`.
-  - **A base that denies something is refused on these three SDKs**
-    (`api.acpDenials`: a `deny` permission or any `toolDeny`), since only
-    Claude's sessions can enforce it. `ask`, `allow` and `bashAllow` are not
-    carried over either: edits and commands ask on a card, web reads do not.
+  - **A base's permissions go along as rules** (`agent.RulesFor`, the
+    sidecar's `--rules`, `agyserve/gates.mjs`): the four gates, `bashAllow`,
+    `toolAllow`, `toolDeny` and, for OpenCode, `plugins`. A deny holds in every
+    mode, Auto too.
+    - **One function decides every call** (`AgyAgent.decide`), for the hook
+      and for a permission request alike, in this order: the session's fence
+      and the base's denies (with the reason in the chat and the log), then
+      Plan, then what the base allows or asks. Do not add a second order.
+    - **In Plan only reading passes**, and the bus. Anything else is a card,
+      whatever the base allows. OpenCode puts its own Plan rules before
+      ccmux's settings, so an "allow" opened Plan too: its Plan agent gets
+      rules of its own (`openCodePermission` with `plan`). OpenCode is not told
+      why a call was refused; ACP has no field for it.
+    - **Antigravity:** the PreToolUse hook judges every call, a sub-agent's
+      too. Where the base denies anything, a tool ccmux cannot place is
+      refused. A base that denies `Skill` does not start: agy opens a skill by
+      reading its file, which no rule can tell apart.
+    - **OpenCode:** they become its own permission settings, and it then reads
+      no project settings (`OPENCODE_DISABLE_PROJECT_CONFIG`): the agent
+      writes its home, and an `opencode.jsonc` or `.opencode/agent/` there
+      comes after ccmux's settings and would loosen them (seen live). The
+      sidecar hands it the home's `AGENTS.md` and `.claude/skills` instead.
+      Every server but the bus and the session's browser asks unless allowed.
+    - **Codex** runs commands and edits in its own sandbox without asking, so
+      `ask` does not hold there, and a base that denies anything is refused.
+    - **A `bashAllow` pattern must match every command on the line**, and a
+      variable, a substitution or a redirect into a file matches none, so it
+      asks. Where a command pattern is denied, such a line is refused.
+    - **A deny rule with no meaning outside Claude refuses the start**
+      (`api.acpRules`): a path or domain pattern, an unknown tool, a plugin's
+      server. An allow rule like that is dropped, so its tool asks.
+  - **`start: continue` in a new session** opens the harness's newest
+    conversation of that home (`AgyAgent.adoptConversation`). When the list of
+    conversations cannot be read the start fails, so the next one can still
+    find it. A walled
+    OpenCode or Codex session keeps its conversations in its own folder, so a
+    new one starts new, and the log says so; waking the same session resumes.
   - Switching a base's harness between runner SDKs while an instance sleeps (or
     restarts) rotates the session onto a fresh conversation on the new SDK and
     keeps the previous SDK's conversation in `left_conversations`.

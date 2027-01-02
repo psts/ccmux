@@ -2426,3 +2426,153 @@ test("prepareLoadoutDir prunes stale sibling .agy-loadout dirs inside *.own with
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+const baseRules = (o = {}) => JSON.stringify({
+  ...o,
+  tools: { read: "allow", glob: "allow", grep: "allow", edit: "allow", bash: "ask", webfetch: "deny", websearch: "deny", task: "allow", skill: "allow", ...o.tools },
+});
+const hookFS = {
+  readFile: (p, enc) => readFileSync(p, enc), writeFile: (p, b) => writeFileSync(p, b), mkdir: (d) => mkdirSync(d, { recursive: true }),
+  exists: existsSync, readdir: () => [], stat: statSync, rm: (p) => rmSync(p, { recursive: true, force: true }),
+};
+
+// ruledAgent is a role agent on runtime under rules. listed are the
+// conversations the harness says it has, or the error it answers with.
+async function ruledAgent(tmp, runtime, rules, listed = []) {
+  const stub = makeStubACP();
+  let spawned = null;
+  stub.acp.loadSession = async (params) => { stub.acp.calls.push(["loadSession", params]); return {}; };
+  stub.acp.listSessions = async () => {
+    if (listed instanceof Error) throw listed;
+    return { sessions: listed.map((sessionId) => ({ sessionId })) };
+  };
+  const o = parseAgyArgs(["--runtime", runtime, "--socket", join(tmp, "s.sock"), "--state", join(tmp, "s.json"),
+    "--session-auto", "conv-1", "--permission-mode", "default", "--peers-command", "/bin/peers", "--rules", rules]);
+  const agent = new AgyAgent(o, {
+    cwd: tmp, env: { HOME: tmp, CCMUX_PANE_ID: "p1" }, bridgeFS: hookFS,
+    readFile: (p, enc) => readFileSync(p, enc), writeFile: writeFileSync, rename: renameSync, exit: () => {},
+    fetch: async () => ({ ok: true, json: async () => ({}), text: async () => "" }),
+    out: () => {}, err: () => {}, createACPClient: (opts) => { spawned = opts; return stub.factory(opts); },
+  });
+  await agent.preload();
+  return { agent, spawned, calls: stub.acp.calls };
+}
+
+const inTmp = (work) => async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "ccmux-rules-"));
+  try {
+    await work(tmp);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+};
+
+test("a role agent on Antigravity is held to its base by the hook, whatever agy's settings say", inTmp(async (tmp) => {
+  const { agent } = await ruledAgent(tmp, "antigravity", baseRules({ bashAllow: ["post *"], mcpAllow: ["hq"] }));
+  const judged = async (tool, input) => (await agent.judgeCall(tool, input)).decision;
+  const cmd = (CommandLine) => ["run_command", { CommandLine }];
+  const table = [
+    [cmd("post a"), "allow"], [cmd("post a && rm b"), "force_ask"], [["write_file", { Path: join(tmp, "a"), Content: "" }], "allow"],
+    [["search_web", { query: "x" }], "deny"], [["call_mcp_tool", { ServerName: "hq", ToolName: "send" }], "allow"],
+    [["call_mcp_tool", { ServerName: "other", ToolName: "send" }], "force_ask"],
+    [["call_mcp_tool", { ServerName: "claude-peers", ToolName: "send_message" }], "allow"],
+    [["write_file", { Path: join(agent.loadoutDir, ".agents", "hooks.json"), Content: "{}" }], "deny"],
+  ];
+  for (const [[tool, input], want] of table) assert.equal(await judged(tool, input), want, tool + JSON.stringify(input));
+  // Auto asks nobody, and a deny is still a deny.
+  agent.choose("auto");
+  assert.equal(await judged(...cmd("rm b")), "allow");
+  assert.equal(await judged("search_web", { query: "x" }), "deny");
+  const options = [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }];
+  agent.choose("default");
+  const reply = await agent.handlePermissionRequest({ toolCall: { toolCallId: "1", name: "run_command", kind: "execute", rawInput: { CommandLine: "post a" } }, options });
+  assert.equal(reply.outcome.optionId, "yes", "agy's own question about an allowed call is answered");
+  await agent.shutdown();
+}));
+
+test("a role agent on OpenCode gets its base as OpenCode's settings, and none from its own home", inTmp(async (tmp) => {
+  writeFileSync(join(tmp, "AGENTS.md"), "The home's own instructions.");
+  const { agent, spawned } = await ruledAgent(tmp, "opencode", baseRules({ bashAllow: ["post *"], plugins: ["a-plugin"] }));
+  const cfg = JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT);
+  assert.equal(spawned.env.OPENCODE_DISABLE_PROJECT_CONFIG, "1");
+  assert.equal(cfg.permission.webfetch, "deny");
+  assert.equal(cfg.permission.edit, "allow");
+  assert.equal(cfg.permission["claude-peers_*"], "allow");
+  assert.deepEqual(cfg.plugin, ["a-plugin"]);
+  assert.ok(cfg.skills.paths.includes(join(tmp, ".claude", "skills")));
+  assert.match(readFileSync(cfg.instructions[0], "utf8"), /The home's own instructions\./);
+  const ask = (command) => agent.handlePermissionRequest({
+    toolCall: { toolCallId: command, name: "shell", kind: "execute", rawInput: { command } },
+    options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+  });
+  assert.equal((await ask("post a")).outcome.optionId, "yes");
+  const carded = ask("post a > b");
+  await new Promise((r) => setTimeout(r, 5));
+  assert.equal(agent.pendingPermissions().length, 1, "a redirect is a card");
+  agent.replyPermission(agent.pendingPermissions()[0].id, "reject");
+  assert.equal((await carded).outcome.optionId, "no");
+  await agent.shutdown();
+}));
+
+test("in Plan a role agent's edit is a card and a read is not, though its base allows both", inTmp(async (tmp) => {
+  for (const runtime of ["antigravity", "opencode", "codex"]) {
+    const { agent, spawned } = await ruledAgent(tmp, runtime, baseRules({ tools: { bash: "allow" } }));
+    const ask = (name, kind, rawInput) => agent.handlePermissionRequest({
+      toolCall: { toolCallId: name, name, kind, rawInput },
+      options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+    });
+    const edit = () => ask("edit_file", "edit", { path: join(tmp, "a") });
+    agent.choose("default");
+    assert.equal((await edit()).outcome.optionId, "yes", `${runtime}: the base allows edits`);
+    agent.choose("plan");
+    assert.equal((await ask("read_file", "read", { path: join(tmp, "a") })).outcome.optionId, "yes", runtime);
+    const carded = [edit(), ask("shell", "execute", { command: "touch b" })];
+    await new Promise((r) => setTimeout(r, 5));
+    assert.equal(agent.pendingPermissions().length, 2, `${runtime}: Plan asks`);
+    for (const p of agent.pendingPermissions()) agent.replyPermission(p.id, "reject");
+    for (const c of carded) assert.equal((await c).outcome.optionId, "no");
+    if (runtime === "antigravity") assert.equal((await agent.judgeCall("write_file", { Path: join(tmp, "a"), Content: "" })).decision, "force_ask");
+    if (runtime === "opencode") assert.equal(JSON.parse(spawned.env.OPENCODE_CONFIG_CONTENT).agent.plan.permission.edit, "ask");
+    await agent.shutdown();
+    rmSync(join(tmp, "s.json"), { force: true });
+  }
+}));
+
+test("a call the base refuses says why, in the chat and in the log", inTmp(async (tmp) => {
+  const { agent } = await ruledAgent(tmp, "opencode", baseRules({ bashDeny: ["git push *"], bashAllow: ["post *"] }));
+  const said = [];
+  agent.log = (line) => said.push(line);
+  const run = (command) => agent.handlePermissionRequest({
+    toolCall: { toolCallId: command, name: "shell", kind: "execute", rawInput: { command } },
+    options: [{ optionId: "yes", kind: "allow_once" }, { optionId: "no", kind: "reject_once" }],
+  });
+  assert.equal((await run("post a")).outcome.optionId, "yes");
+  assert.ok(!said.some((l) => l.startsWith("base:")), "nothing was refused");
+  assert.equal((await run("echo $HOME")).outcome.optionId, "no");
+  assert.equal(said.filter((l) => /^base: shell refused: .*Write it plainer/.test(l)).length, 1);
+  assert.match(JSON.stringify(agent.transcript.messages()), /Write it plainer/);
+  await agent.shutdown();
+}));
+
+test("a role agent told to continue opens the harness's own conversation; a new one opens new", inTmp(async (tmp) => {
+  const old = await ruledAgent(tmp, "opencode", baseRules(), ["other", "conv-1"]);
+  assert.equal(old.calls.find((c) => c[0] === "loadSession")[1].sessionId, "conv-1");
+  assert.ok(!old.calls.some((c) => c[0] === "newSession"), "it must not open a new one");
+  assert.equal(JSON.parse(readFileSync(join(tmp, "s.json"), "utf8")).acpSessions["conv-1"], "conv-1");
+  await old.agent.shutdown();
+  rmSync(join(tmp, "s.json"));
+  const fresh = await ruledAgent(tmp, "opencode", baseRules(), ["other"]);
+  assert.ok(fresh.calls.some((c) => c[0] === "newSession"));
+  await fresh.agent.shutdown();
+}));
+
+test("a list of conversations that cannot be read stops the start, and the next start still continues", inTmp(async (tmp) => {
+  await assert.rejects(ruledAgent(tmp, "opencode", baseRules(), new Error("session/list timed out")), /conversation to continue: session\/list timed out/);
+  const next = await ruledAgent(tmp, "opencode", baseRules(), ["conv-1"]);
+  assert.equal(next.calls.find((c) => c[0] === "loadSession")[1].sessionId, "conv-1");
+  await next.agent.shutdown();
+  // A session that has its conversation does not ask for the list.
+  const known = await ruledAgent(tmp, "opencode", baseRules(), new Error("session/list timed out"));
+  assert.ok(known.calls.some((c) => c[0] === "loadSession"));
+  await known.agent.shutdown();
+}));

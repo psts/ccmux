@@ -44,12 +44,15 @@ type AgentStart struct {
 	Env  map[string]string
 	// EnvExec is the command that loads a walled agent's .env files and then
 	// becomes the runner. It runs inside the sandbox (Spec.EnvExec).
-	EnvExec    []string
-	Model      string
-	Version    string
-	Route      string
-	Brief      string
-	Loadout    []byte
+	EnvExec []string
+	Model   string
+	Version string
+	Route   string
+	Brief   string
+	Loadout []byte
+	// Rules is the base's permissions for the sidecar (agent.SessionRules
+	// as JSON); a Claude session gets its own in Args.
+	Rules      []byte
 	AddDirs    []string
 	Walls      bool
 	WriteRoots []string
@@ -173,6 +176,9 @@ func appendACPAgentArgs(args []string, start AgentStart, paths Paths, sessionID 
 	}
 	if start.Loadout != nil {
 		args = append(args, "--loadout", paths.LoadoutFile(sessionID))
+	}
+	if start.Rules != nil {
+		args = append(args, "--rules", string(start.Rules))
 	}
 	return args
 }

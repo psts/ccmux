@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -35,22 +36,30 @@ var deniedEnvKeys = map[string]bool{
 
 // Whole families: loaders, git's own knobs, config locations, and every
 // variable ccmux and the peers shim use for a pane's identity and bus.
-// Each harness's own switches are here whole: CLAUDE_CODE_SHELL_PREFIX names
-// a program Claude Code runs every command and MCP server through, and
-// CODEX_CONFIG and OPENCODE_CONFIG_CONTENT carry the rules an agent is held to.
-var deniedEnvPrefixes = []string{"LD_", "DYLD_", "GIT_", "XDG_", "CLAUDE_CODE_", "CODEX_", "OPENCODE_", "CCMUX_", "CLAUDE_PEERS_"}
+var deniedEnvPrefixes = []string{"LD_", "DYLD_", "GIT_", "XDG_", "OPENCODE_CONFIG", "CCMUX_", "CLAUDE_PEERS_"}
 
-// DeniedEnvKey says whether a .env line with this key is refused.
+// harnessEnvPrefixes are each harness's own switches, which a .env may not
+// set: CLAUDE_CODE_SHELL_PREFIX names a program Claude Code runs every
+// command and MCP server through, and CODEX_CONFIG carries the rules an agent
+// is held to. Not in DeniedEnvKey: a person may store OPENCODE_API_KEY.
+var harnessEnvPrefixes = []string{"CLAUDE_CODE_", "CODEX_", "OPENCODE_"}
+
+// deniedInEnvFile says whether a .env line with this key is refused.
+func deniedInEnvFile(k string) bool {
+	return DeniedEnvKey(k) || hasAnyPrefix(k, harnessEnvPrefixes)
+}
+
+// DeniedEnvKey says whether a variable of this name changes what runs. The
+// key store refuses these names too (keys.CheckName).
 func DeniedEnvKey(k string) bool {
 	if deniedEnvKeys[k] {
 		return true
 	}
-	for _, p := range deniedEnvPrefixes {
-		if strings.HasPrefix(k, p) {
-			return true
-		}
-	}
-	return false
+	return hasAnyPrefix(k, deniedEnvPrefixes)
+}
+
+func hasAnyPrefix(k string, prefixes []string) bool {
+	return slices.ContainsFunc(prefixes, func(p string) bool { return strings.HasPrefix(k, p) })
 }
 
 // ParseEnvFile reads KEY=VALUE lines from path: blank lines and # comments
@@ -85,7 +94,7 @@ func ParseEnvFile(path string) (vars map[string]string, problems []string, err e
 			problems = append(problems, fmt.Sprintf("%s:%d: not a KEY=VALUE line, skipped", path, n))
 			continue
 		}
-		if DeniedEnvKey(key) {
+		if deniedInEnvFile(key) {
 			problems = append(problems, fmt.Sprintf("%s:%d: %s is not a variable a .env may set, skipped", path, n, key))
 			continue
 		}

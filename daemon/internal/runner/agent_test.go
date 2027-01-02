@@ -532,6 +532,7 @@ func TestAgentBuildSpecAllFourSDKs(t *testing.T) {
 				Route:   tc.route,
 				Brief:   "# Role\nDo the work.\n",
 				Loadout: loadoutJSON,
+				Rules:   []byte(`{"tools":{"webfetch":"deny"}}`),
 				AddDirs: []string{"/repo/app", "/w/shared"},
 			}
 			// Row SDK deliberately left empty (claude) to prove Config.Agent is the source of truth.
@@ -552,6 +553,7 @@ func TestAgentBuildSpecAllFourSDKs(t *testing.T) {
 				"--add-dir /w/shared",
 				"--system-prompt-file " + a.paths.BriefFile(sess.ID),
 				"--loadout " + a.paths.LoadoutFile(sess.ID),
+				`--rules {"tools":{"webfetch":"deny"}}`,
 			} {
 				if !strings.Contains(args, want) {
 					t.Errorf("missing %q in args: %s", want, args)
@@ -591,6 +593,7 @@ func TestAgentBuildSpecWalledNonClaudeUsesAgentSrtSpecAndFailsClosed(t *testing.
 		Version:    "1.5.0",
 		Brief:      "# Role\n",
 		Loadout:    []byte(`{"pluginDirs":[],"enabledPlugins":{},"skills":[],"deniedServers":[],"connectors":false,"mcp":{}}`),
+		Rules:      []byte(`{"tools":{"bash":"ask"}}`),
 		Walls:      true,
 		WriteRoots: []string{"/w/agents/radar", "/w/shared/radar"},
 		EnvExec:    []string{"/ccmuxd", "env-exec", "-f", "/w/agents/radar/.env", "--"},
@@ -636,6 +639,9 @@ func TestAgentBuildSpecWalledNonClaudeUsesAgentSrtSpecAndFailsClosed(t *testing.
 	args := strings.Join(sp.Args, " ")
 	if !strings.Contains(args, "--state "+a.paths.WalledStateFile(sess.ID)) || !strings.Contains(args, "--socket "+a.paths.WalledSocket(sess.ID)) {
 		t.Errorf("walled paths not applied: %s", args)
+	}
+	if !strings.Contains(args, `--rules {"tools":{"bash":"ask"}}`) {
+		t.Errorf("a walled agent starts without its base's rules: %s", args)
 	}
 	if strings.Contains(args, "--permission-mode") {
 		t.Errorf("walled Codex must omit --permission-mode default so external sandbox works: %s", args)

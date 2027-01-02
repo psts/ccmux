@@ -676,9 +676,13 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 
 	// A base that denies what its SDK cannot enforce: whoever started it hears
 	// so, and nothing is made.
-	f.put(t, "/v1/agents/no-web", `{"description":"No web.","harness":"opencode","model":"openai/gpt-5","permissions":{"read":"allow","edit":"allow","bash":"ask","webfetch":"deny"},"instructions":"# No web\n"}`, 200)
+	f.put(t, "/v1/agents/no-secret", `{"description":"No secret.","harness":"opencode","model":"openai/gpt-5","toolDeny":["Read(./secret)"],"instructions":"# No secret\n"}`, 200)
+	if code, _ := f.post(t, "no-secret", `{"prompt":"go"}`); code < 400 || f.sup.made != 0 {
+		t.Fatalf("a base with a rule opencode cannot hold = %d, made=%d; want it refused and nothing made", code, f.sup.made)
+	}
+	f.put(t, "/v1/agents/no-web", `{"description":"No web.","harness":"codex","model":"gpt-5.3-codex","permissions":{"read":"allow","edit":"allow","bash":"ask","webfetch":"deny"},"instructions":"# No web\n"}`, 200)
 	if code, _ := f.post(t, "no-web", `{"prompt":"go"}`); code < 400 || f.sup.made != 0 {
-		t.Fatalf("a base with a deny on opencode = %d, made=%d; want it refused and nothing made", code, f.sup.made)
+		t.Fatalf("a base with a deny on codex = %d, made=%d; want it refused and nothing made", code, f.sup.made)
 	}
 	var askedSDKs []string
 	f.srv.SetRunnerDoors(RunnerDoors{
@@ -728,6 +732,9 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 	if len(start.WriteRoots) != 2 || start.WriteRoots[0] != row.Cwd || !strings.HasSuffix(start.WriteRoots[1], "/shared/agy-bot") {
 		t.Fatalf("WriteRoots = %v", start.WriteRoots)
 	}
+	if !strings.Contains(string(start.Rules), `"bash":"ask"`) {
+		t.Fatalf("Rules = %s", start.Rules)
+	}
 	var lo agent.Loadout
 	if err := json.Unmarshal(start.Loadout, &lo); err != nil || lo.MCP["docs"].URL != "http://127.0.0.1:8888/mcp" {
 		t.Fatalf("Loadout = %s (%v)", start.Loadout, err)
@@ -740,6 +747,11 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 		{"oc-bot", store.SDKOpenCode, "openai/gpt-5"},
 		{"cx-bot", store.SDKCodex, "gpt-5.3-codex"},
 	} {
+		// Without walls it continues the conversation the host's store has.
+		open := agent.Definition{Name: tc.name, Harness: tc.sdk, Start: "continue"}
+		if conv, err := f.srv.conversationToContinue(open, t.TempDir(), nil); err != nil || conv != "conv-"+tc.sdk {
+			t.Fatalf("open %s continues %q, %v", tc.name, conv, err)
+		}
 		body := fmt.Sprintf(`{"description":"%s agent.","harness":"%s","account":"openrouter","model":"%s","walls":true,"start":"continue","instructions":"# %s\n"}`, tc.sdk, tc.sdk, tc.model, tc.sdk)
 		f.put(t, "/v1/agents/"+tc.name, body, 200)
 		code, p := f.post(t, tc.name, `{"createdBy":"tester"}`)
@@ -747,7 +759,9 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 			t.Fatalf("add %s = %d %+v", tc.name, code, p)
 		}
 		r, _ := f.st.RunnerSession(p.SessionID)
-		if r.SDK != tc.sdk || r.Conversation != "conv-"+tc.sdk {
+		// A walled one keeps its conversations inside its session, so there
+		// is none to continue in a new session.
+		if r.SDK != tc.sdk || r.Conversation != "" {
 			t.Fatalf("%s row = %+v", tc.name, r)
 		}
 		st, err := f.srv.AgentStart(*r)
@@ -780,20 +794,44 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 	}
 }
 
-// Only Claude's sessions hold a base to what it forbids, so another SDK
-// refuses such a base instead of starting it looser than it says.
-func TestAcpDenials_RefuseWhatTheSDKCannotHold(t *testing.T) {
-	allow := agent.Permissions{Read: "allow", Edit: "allow", Bash: "ask", Webfetch: "ask"}
-	if err := acpDenials(agent.Definition{Permissions: allow}, store.SDKOpenCode); err != nil {
-		t.Errorf("nothing denied: %v", err)
+// A base's permissions reach its session, and one that forbids what the SDK
+// cannot be held to is refused instead of started looser than it says.
+func TestAcpRules_CarriesOrRefuses(t *testing.T) {
+	d := agent.Definition{
+		Permissions: agent.Permissions{Read: "allow", Edit: "allow", Bash: "ask", Webfetch: "deny", BashAllow: []string{"ls:*"}},
+		ToolDeny:    []string{"Bash(rm:*)"},
 	}
-	noWeb := allow
-	noWeb.Webfetch = "deny"
-	if err := acpDenials(agent.Definition{Permissions: noWeb}, store.SDKOpenCode); err == nil || !strings.Contains(err.Error(), "webfetch") {
-		t.Errorf("webfetch denied = %v", err)
+	for _, sdk := range []string{store.SDKOpenCode, store.SDKAntigravity} {
+		raw, err := acpRules(d, sdk)
+		var r agent.SessionRules
+		if err != nil || json.Unmarshal(raw, &r) != nil {
+			t.Fatalf("%s: %s, %v", sdk, raw, err)
+		}
+		if r.Tools["webfetch"] != "deny" || !slices.Contains(r.BashAllow, "ls *") || !slices.Contains(r.BashDeny, "rm *") {
+			t.Errorf("%s rules = %s", sdk, raw)
+		}
 	}
-	if err := acpDenials(agent.Definition{Permissions: allow, ToolDeny: []string{"Bash(rm:*)"}}, store.SDKCodex); err == nil {
-		t.Error("toolDeny was dropped in silence")
+	if _, err := acpRules(d, store.SDKCodex); err == nil || !strings.Contains(err.Error(), "webfetch, Bash(rm:*)") {
+		t.Errorf("codex took a base with denies: %v", err)
+	}
+	d.ToolDeny = []string{"Read(./secret)"}
+	if _, err := acpRules(d, store.SDKOpenCode); err == nil || !strings.Contains(err.Error(), "Read(./secret)") {
+		t.Errorf("a deny nobody can hold was dropped in silence: %v", err)
+	}
+}
+
+func TestAcpRules_ASkillDenyHoldsOnOpenCodeOnly(t *testing.T) {
+	d := agent.Definition{ToolDeny: []string{"Skill"}}
+	if _, err := acpRules(d, store.SDKAntigravity); err == nil || !strings.Contains(err.Error(), "denies Skill,") {
+		t.Errorf("antigravity took a deny it cannot hold: %v", err)
+	}
+	raw, err := acpRules(d, store.SDKOpenCode)
+	if err != nil || !strings.Contains(string(raw), `"skill":"deny"`) {
+		t.Errorf("opencode = %s, %v", raw, err)
+	}
+	d.ToolDeny = []string{"Task"}
+	if _, err := acpRules(d, store.SDKAntigravity); err != nil {
+		t.Errorf("a deny antigravity holds is refused: %v", err)
 	}
 }
 

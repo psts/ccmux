@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -294,10 +295,18 @@ func (s *Server) conversationToContinue(d agent.Definition, dir string, resume *
 		}
 		return s.resumeSession(d, harness.Harness{Name: harness.Builtin}, dir, resume)
 	}
-	return s.acpConversationToContinue(sdk, dir)
+	return s.acpConversationToContinue(d, sdk, dir)
 }
 
-func (s *Server) acpConversationToContinue(sdk, dir string) (string, error) {
+// acpConversationToContinue is the newest conversation an SDK other than
+// Claude has for this home. Walled, OpenCode and Codex keep theirs in a
+// folder of the session, so a new session's is empty and what the host's own
+// store lists cannot be opened in it.
+func (s *Server) acpConversationToContinue(d agent.Definition, sdk, dir string) (string, error) {
+	if d.Walls && sdk != store.SDKAntigravity {
+		log.Printf("agent %s: starts a new conversation: a walled session on %s cannot open one from outside its walls", d.Name, sdk)
+		return "", nil
+	}
 	if _, _, err := s.ensureAgySidecar(); err != nil {
 		return "", err
 	}
@@ -398,7 +407,8 @@ func (s *Server) acpAgentStart(d agent.Definition, sdk string, sess store.Runner
 	if !s.sdkAvailable(sdk) {
 		return runner.AgentStart{}, sdkUnavailableErr(sdk)
 	}
-	if err := acpDenials(d, sdk); err != nil {
+	rules, err := acpRules(d, sdk)
+	if err != nil {
 		return runner.AgentStart{}, err
 	}
 	opts, route, err := s.acpAgentSessionOpts(d, sdk, sess)
@@ -423,16 +433,35 @@ func (s *Server) acpAgentStart(d agent.Definition, sdk string, sess store.Runner
 		Route:      route,
 		Brief:      d.Instructions,
 		Loadout:    lo,
+		Rules:      rules,
 		AddDirs:    addDirs,
 		Walls:      d.Walls,
 		WriteRoots: opts.WriteRoots,
 	}, nil
 }
 
-// acpDenials refuses a base that forbids something when its SDK's sessions
-// cannot hold it to that: only Claude's do today. A "deny" that became a
-// card somebody can approve, or nothing at all, would be worse than no start.
-func acpDenials(d agent.Definition, sdk string) error {
+// acpRules is d's permissions as its session's sidecar takes them. A base
+// that forbids something the session cannot be held to is refused: a "deny"
+// that became a card somebody can approve, or nothing at all, would be worse
+// than no start.
+func acpRules(d agent.Definition, sdk string) ([]byte, error) {
+	rules, denied := agent.RulesFor(d)
+	switch {
+	case sdk == store.SDKCodex:
+		denied = allDenials(d)
+	case sdk == store.SDKAntigravity && rules.Tools["skill"] == "deny":
+		// agy opens a skill by reading its file, which no rule tells apart.
+		denied = append(denied, "Skill")
+	}
+	if len(denied) > 0 {
+		return nil, fmt.Errorf("its base denies %s, which a session on %s cannot enforce: run it on claude, or change the base's permissions", strings.Join(denied, ", "), sdk)
+	}
+	return json.Marshal(rules)
+}
+
+// allDenials is everything d forbids. Codex can be held to none of it: it
+// runs commands and edits inside its own sandbox without asking anybody.
+func allDenials(d agent.Definition) []string {
 	p := d.Permissions
 	var denied []string
 	for _, g := range []struct{ name, v string }{{"read", p.Read}, {"edit", p.Edit}, {"bash", p.Bash}, {"webfetch", p.Webfetch}} {
@@ -440,11 +469,7 @@ func acpDenials(d agent.Definition, sdk string) error {
 			denied = append(denied, g.name)
 		}
 	}
-	denied = append(denied, d.ToolDeny...)
-	if len(denied) == 0 {
-		return nil
-	}
-	return fmt.Errorf("its base denies %s, which a session on %s cannot enforce yet: run it on claude, or change the base's permissions", strings.Join(denied, ", "), sdk)
+	return append(denied, d.ToolDeny...)
 }
 
 // acpAgentEnv is how the agent's .env files reach its session: read here for
@@ -628,7 +653,7 @@ func (s *Server) claudeAgentPreflight(d agent.Definition, dir string) error {
 }
 
 func (s *Server) acpAgentPreflight(d agent.Definition, sdk, dir string) error {
-	if err := acpDenials(d, sdk); err != nil {
+	if _, err := acpRules(d, sdk); err != nil {
 		return err
 	}
 	if _, _, err := s.ensureAgySidecar(); err != nil {

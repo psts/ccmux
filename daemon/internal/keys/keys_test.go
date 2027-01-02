@@ -127,6 +127,21 @@ func TestWhatAKeyMayBe(t *testing.T) {
 	}
 }
 
+// A harness's own key is a key like any other; its switches are not.
+func TestAHarnesssOwnKeyCanBeStoredAndUsed(t *testing.T) {
+	b, _ := newBook(t)
+	names := []string{"CLAUDE_CODE_OAUTH_TOKEN", "CODEX_API_KEY", "OPENCODE_API_KEY"}
+	for _, name := range names {
+		mustAdd(t, b, repoA[0], name, "a-value-1")
+	}
+	if list, err := b.Usable(repoA); err != nil || len(list) != len(names) {
+		t.Errorf("usable = %+v, %v", list, err)
+	}
+	if CheckName("OPENCODE_CONFIG_CONTENT") == nil {
+		t.Error("OpenCode's settings can be stored as a key")
+	}
+}
+
 func TestChangeAndDeleteKeepTheRecord(t *testing.T) {
 	b, st := newBook(t)
 	clock := time.UnixMilli(1_800_000_000_000)
