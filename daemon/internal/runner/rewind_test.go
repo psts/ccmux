@@ -3,6 +3,8 @@ package runner
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -207,5 +209,77 @@ func TestRewindOutlastsTheUsualClientBoundButALookDoesNot(t *testing.T) {
 	}
 	if row, _ := r.st.RunnerSession(sess.ID); row.ConversationID() != "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d" {
 		t.Fatalf("on the fork: %s", row.ConversationID())
+	}
+}
+
+func TestConversationRotationRemovesStaleAgyLoadoutDir(t *testing.T) {
+	r := newRig(t)
+	r.sup.cfg.Agy = "/usr/local/bin/agy"
+	r.sup.cfg.AgySidecar = func() (string, string, error) { return "/bin/agy-serve.mjs", "/usr/bin/node", nil }
+	sess, err := r.sup.Create(NewSession{Cwd: "/r/app", SDK: store.SDKAntigravity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.reconcile()
+
+	// Seed a stale loadout dir for the current conversation and an unrelated sibling dir.
+	prevConv := sess.ConversationID()
+	staleDir := filepath.Join(r.paths.State, prevConv+".agy-loadout")
+	otherDir := filepath.Join(r.paths.State, "other-session.agy-loadout")
+	if err := os.MkdirAll(filepath.Join(staleDir, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(otherDir, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Dry rewind leaves the loadout dir untouched.
+	fr := r.run[sess.ID]
+	forkConv := "8a7b6c5d-4e3f-4a2b-9c1d-0e1f2a3b4c5d"
+	fr.rewindTo = Rewind{Dropped: 1, Conversation: forkConv}
+	if _, err := r.sup.Rewind(context.Background(), sess.ID, "p1", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleDir); err != nil {
+		t.Fatalf("dry rewind should keep loadout dir: %v", err)
+	}
+
+	// Real rewind removes the previous conversation's loadout dir and keeps unrelated ones.
+	if _, err := r.sup.Rewind(context.Background(), sess.ID, "p1", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("rewind should remove stale loadout dir %s (err=%v)", staleDir, err)
+	}
+	if _, err := os.Stat(otherDir); err != nil {
+		t.Fatalf("unrelated loadout dir must stay untouched: %v", err)
+	}
+
+	// StartOver (clean start) also removes the outgoing conversation's loadout dir.
+	forkLoadout := filepath.Join(r.paths.State, forkConv+".agy-loadout")
+	if err := os.MkdirAll(filepath.Join(forkLoadout, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sup.StartOver(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(forkLoadout); !os.IsNotExist(err) {
+		t.Fatalf("StartOver should remove stale loadout dir %s (err=%v)", forkLoadout, err)
+	}
+
+	// Switching SDK away from Antigravity also removes the outgoing conversation's loadout dir.
+	row, _ := r.st.RunnerSession(sess.ID)
+	sdkLoadout := filepath.Join(r.paths.State, row.ConversationID()+".agy-loadout")
+	if err := os.MkdirAll(filepath.Join(sdkLoadout, ".agents"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sup.SetSDK(sess.ID, store.SDKClaude, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.sup.Restart(sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(sdkLoadout); !os.IsNotExist(err) {
+		t.Fatalf("SDK switch should remove stale loadout dir %s (err=%v)", sdkLoadout, err)
 	}
 }

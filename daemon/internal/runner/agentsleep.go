@@ -80,10 +80,12 @@ func (s *Supervisor) freshen(sess store.RunnerSession) (store.RunnerSession, err
 	if !sess.FreshNext {
 		return sess, nil
 	}
+	prevConv := sess.ConversationID()
 	conv := uuid.NewString()
 	if err := s.st.RotateRunnerConversation(sess.ID, conv, s.millis()); err != nil {
 		return sess, err
 	}
+	s.removeStaleAgyLoadout(sess.ID, prevConv, conv)
 	log.Printf("runner: session %s: starts a new conversation (%s)", short(sess.ID), short(conv))
 	sess.Conversation, sess.FreshNext = conv, false
 	return sess, nil

@@ -62,6 +62,20 @@ export function seedForkState(agent, forkId) {
   saveState(agent.o.state, agent.state, fs);
 }
 
+// cleanupLoadoutDir removes the outgoing conversation's .agy-loadout folder so
+// a forked Antigravity session (which inherits prior --add-dir URIs) does not
+// execute a stale ccmux-fence-hook pointing at the dead FenceServer port.
+function cleanupLoadoutDir(agent) {
+  if (!agent.loadoutDir || !agent.sdk?.bridgeFS || typeof agent.sdk.bridgeFS.rm !== "function") return;
+  try {
+    agent.sdk.bridgeFS.rm(agent.loadoutDir);
+  } catch (err) {
+    if (typeof agent.log === "function") {
+      agent.log(`! could not remove stale loadout dir ${agent.loadoutDir}: ${err && err.message ? err.message : err}`);
+    }
+  }
+}
+
 // agyRewind previews (dry) or executes a conversation-only rewind on agent.
 export async function agyRewind(agent, to, dry) {
   if (!agent.turns) throw refusal("only a session runner goes back");
@@ -79,6 +93,7 @@ export async function agyRewind(agent, to, dry) {
   agent.rewinding = true;
   try {
     if (target.fresh) {
+      cleanupLoadoutDir(agent);
       return { dropped: target.dropped, files, conversation: randomUUID() };
     }
     await agent.ensureReady();
@@ -91,6 +106,7 @@ export async function agyRewind(agent, to, dry) {
     const forkId = String(forked?.sessionId || "");
     if (!forkId) throw new Error("Antigravity session/fork returned no sessionId");
     seedForkState(agent, forkId);
+    cleanupLoadoutDir(agent);
     return { dropped: target.dropped, files, conversation: forkId };
   } catch (err) {
     agent.rewound = false;

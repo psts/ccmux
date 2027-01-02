@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -865,6 +866,7 @@ func (s *Supervisor) writeSpecForSDK(sess store.RunnerSession) error {
 	if err := s.st.SwitchConversationSDK(sess.ID, left, cand.Conversation, sess.SDKName(), sess.Model, now); err != nil {
 		return err
 	}
+	s.removeStaleAgyLoadout(sess.ID, left.ID, cand.Conversation)
 	cand.Left = append(append([]store.LeftConversation(nil), sess.Left...), left)
 	if err := s.writeSpec(cand); err != nil {
 		return err
@@ -915,6 +917,7 @@ func (s *Supervisor) rotateAgentSDK(sess store.RunnerSession, prevSDK, targetSDK
 	if err := s.st.SwitchConversationSDK(sess.ID, left, cand.Conversation, targetSDK, sess.Model, now); err != nil {
 		return err
 	}
+	s.removeStaleAgyLoadout(sess.ID, left.ID, cand.Conversation)
 	cand.Left = append(append([]store.LeftConversation(nil), sess.Left...), left)
 	if err := s.commitSpec(cand, candSp); err != nil {
 		return err
@@ -944,6 +947,21 @@ func (s *Supervisor) runningSDK(sess store.RunnerSession) string {
 		return store.NormalizeSDK(prev.SDK)
 	}
 	return sess.SDKName()
+}
+
+// removeStaleAgyLoadout removes a left-behind <prevConv>.agy-loadout directory
+// after a session rotates off prevConv onto a new conversation, so a forked
+// Antigravity session cannot run a stale fence hook pointing at a dead port.
+func (s *Supervisor) removeStaleAgyLoadout(sessionID, prevConv, newConv string) {
+	if s.paths.State == "" || prevConv == "" || prevConv == newConv || filepath.Base(prevConv) != prevConv {
+		return
+	}
+	for _, base := range []string{s.paths.State, s.paths.OwnDir(sessionID)} {
+		dir := filepath.Join(base, prevConv+".agy-loadout")
+		if err := os.RemoveAll(dir); err != nil {
+			log.Printf("runner: session %s: remove stale agy-loadout %s: %v", short(sessionID), dir, err)
+		}
+	}
 }
 
 // tend is a running session's upkeep: check its protocol, settle its

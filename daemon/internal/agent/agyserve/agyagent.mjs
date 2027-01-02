@@ -3,7 +3,7 @@
 // supervisor, event relay, peer bus, and Threads UI work identically to Claude.
 import { randomUUID, randomInt } from "node:crypto";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { RUNNER_PROTOCOL, EventLog, loadState, saveState } from "../claudeserve/runnerstate.mjs";
 import { RunnerTurns } from "../claudeserve/runnerturns.mjs";
 import { MediaStore, mimeFor } from "../claudeserve/media.mjs";
@@ -371,11 +371,36 @@ export class AgyAgent {
     this.fenceServer = srv;
   }
 
+  pruneStaleLoadoutDirs(baseStateDir) {
+    if (!baseStateDir || !basename(baseStateDir).endsWith(".own")) return;
+    if (typeof this.sdk.bridgeFS?.readdir !== "function" || typeof this.sdk.bridgeFS?.rm !== "function") return;
+    let entries;
+    try {
+      entries = this.sdk.bridgeFS.readdir(baseStateDir);
+    } catch (err) {
+      if (!err || err.code !== "ENOENT") {
+        this.log(`! could not scan ${baseStateDir} for stale loadout dirs: ${err && err.message ? err.message : err}`);
+      }
+      return;
+    }
+    const keep = `${this.sid}.agy-loadout`;
+    for (const entry of entries || []) {
+      const name = typeof entry === "string" ? entry : entry?.name;
+      if (!name || name === keep || !name.endsWith(".agy-loadout")) continue;
+      try {
+        this.sdk.bridgeFS.rm(join(baseStateDir, name));
+      } catch (err) {
+        this.log(`! could not remove stale loadout dir ${name}: ${err && err.message ? err.message : err}`);
+      }
+    }
+  }
+
   prepareLoadoutDir() {
     if (!this.sdk.bridgeFS) return "";
+    const baseStateDir = this.o.state ? dirname(this.o.state) : "";
+    this.pruneStaleLoadoutDirs(baseStateDir);
     const pluginDirs = this.loadout ? this.loadout.pluginDirs : [];
     if (!pluginDirs.length && !this.hasHook) return "";
-    const baseStateDir = this.o.state ? dirname(this.o.state) : "";
     const targetDir = baseStateDir
       ? join(baseStateDir, `${this.sid}.agy-loadout`)
       : join(tmpdir(), `ccmux-agy-fence-${this.sid}`);

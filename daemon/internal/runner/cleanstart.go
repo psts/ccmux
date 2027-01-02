@@ -48,6 +48,7 @@ func (s *Supervisor) cleanStart(sess *store.RunnerSession, key string) error {
 	if err := s.st.StartCleanConversation(sess.ID, left, conv, now); err != nil {
 		return err
 	}
+	s.removeStaleAgyLoadout(sess.ID, left.ID, conv)
 	sess.Conversation, sess.FreshNext, sess.Left = conv, false, append(sess.Left, left)
 	log.Printf("runner: session %s: a clean start, from %s to %s", short(sess.ID), short(left.ID), short(conv))
 	if s.CleanStarted != nil {

@@ -2357,3 +2357,72 @@ test("AgyAgent with Codex pinned LLM account sets MODEL_PROVIDER, CODEX_API_KEY,
     rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("prepareLoadoutDir prunes stale sibling .agy-loadout dirs inside *.own without touching state files or shared dirs", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "agy-prune-test-"));
+  const ownDir = join(dir, "sess-1.own");
+  const sharedDir = join(dir, "shared-sessions");
+  mkdirSync(ownDir, { recursive: true });
+  mkdirSync(sharedDir, { recursive: true });
+
+  const staleOwn = join(ownDir, "old-conv.agy-loadout");
+  const currentOwn = join(ownDir, "new-conv.agy-loadout");
+  mkdirSync(join(staleOwn, ".agents"), { recursive: true });
+  writeFileSync(join(staleOwn, ".agents", "hooks.json"), "{}");
+  mkdirSync(join(currentOwn, ".agents"), { recursive: true });
+  writeFileSync(join(ownDir, "state.json"), "{}");
+  writeFileSync(join(ownDir, "state.json.transcript.json"), "{}");
+
+  const otherShared = join(sharedDir, "other-session.agy-loadout");
+  mkdirSync(join(otherShared, ".agents"), { recursive: true });
+
+  try {
+    const stub = makeStubACP();
+    const walled = new AgyAgent(parseAgyArgs([
+      "--socket", join(dir, "s.sock"), "--state", join(ownDir, "state.json"),
+      "--session-auto", "new-conv", "--agy", "/usr/bin/agy", "--read-only", "1",
+    ]), {
+      cwd: dir,
+      env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p1", CCMUX_PANE_TOKEN: "tok" },
+      readFile: (p, enc) => readFileSync(p, enc),
+      writeFile: (p, t) => writeFileSync(p, t, { mode: 0o600 }),
+      rename: renameSync,
+      exit: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      bridgeFS: realBridgeFS,
+      out: () => {},
+      err: () => {},
+      createACPClient: stub.factory,
+    });
+    await walled.preload();
+    assert.equal(existsSync(staleOwn), false, "stale sibling .agy-loadout in *.own must be pruned");
+    assert.equal(existsSync(currentOwn), true, "current conversation .agy-loadout must be kept");
+    assert.equal(existsSync(join(ownDir, "state.json")), true, "state.json must be kept");
+    assert.equal(existsSync(join(ownDir, "state.json.transcript.json")), true, "transcript cache must be kept");
+    await walled.shutdown();
+
+    // In a shared (non-.own) state dir, sibling .agy-loadout dirs belong to other sessions and must NOT be pruned.
+    const stub2 = makeStubACP();
+    const open = new AgyAgent(parseAgyArgs([
+      "--socket", join(dir, "s2.sock"), "--state", join(sharedDir, "cur-conv.state.json"),
+      "--session-auto", "cur-conv", "--agy", "/usr/bin/agy", "--read-only", "1",
+    ]), {
+      cwd: dir,
+      env: { CCMUX_DAEMON_URL: "http://127.0.0.1:7900", CCMUX_PANE_ID: "p2", CCMUX_PANE_TOKEN: "tok" },
+      readFile: (p, enc) => readFileSync(p, enc),
+      writeFile: (p, t) => writeFileSync(p, t, { mode: 0o600 }),
+      rename: renameSync,
+      exit: () => {},
+      fetch: async () => ({ ok: true, json: async () => ({}) }),
+      bridgeFS: realBridgeFS,
+      out: () => {},
+      err: () => {},
+      createACPClient: stub2.factory,
+    });
+    await open.preload();
+    assert.equal(existsSync(otherShared), true, "sibling .agy-loadout in shared state dir must stay untouched");
+    await open.shutdown();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

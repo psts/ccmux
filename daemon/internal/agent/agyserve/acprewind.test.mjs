@@ -122,3 +122,64 @@ test("agyRewind reuses walled state file and returns fresh UUID for first prompt
   assert.notEqual(fresh.conversation, "33333333-3333-3333-3333-333333333333");
   assert.equal(agent.state.acpSessionFor(fresh.conversation), "");
 });
+
+test("agyRewind removes outgoing loadoutDir on real fork and fresh rewind, never on dry run or failure", async () => {
+  const makeAgent = (overrides = {}) => {
+    const written = new Map();
+    const removed = [];
+    const logs = [];
+    const agent = {
+      sid: "11111111-1111-1111-1111-111111111111",
+      cwd: "/repo",
+      turns: {},
+      busy: false,
+      rewound: false,
+      rewinding: false,
+      canFork: true,
+      acpSessionId: "acp-orig",
+      loadoutDir: "/st/11111111-1111-1111-1111-111111111111.agy-loadout",
+      o: { state: "/st/11111111-1111-1111-1111-111111111111.state.json" },
+      state: new RunnerState(),
+      transcript: { turns },
+      log: (m) => logs.push(m),
+      sdk: {
+        writeFile: (p, t) => written.set(p, t),
+        rename: (a, b) => { written.set(b, written.get(a)); written.delete(a); },
+        bridgeFS: { rm: (p) => removed.push(p) },
+      },
+      ensureReady: async () => {},
+      acp: { forkSession: async () => ({ sessionId: "22222222-2222-2222-2222-222222222222" }) },
+      ...overrides,
+    };
+    return { agent, removed, logs };
+  };
+
+  // Dry run leaves loadoutDir untouched.
+  const dryCase = makeAgent();
+  await agyRewind(dryCase.agent, "u2", true);
+  assert.deepEqual(dryCase.removed, []);
+
+  // Real fork removes loadoutDir after seedForkState succeeds.
+  const forkCase = makeAgent();
+  const forkRes = await agyRewind(forkCase.agent, "u2", false);
+  assert.equal(forkRes.conversation, "22222222-2222-2222-2222-222222222222");
+  assert.deepEqual(forkCase.removed, [forkCase.agent.loadoutDir]);
+
+  // Real fresh rewind removes loadoutDir before returning.
+  const freshCase = makeAgent();
+  const freshRes = await agyRewind(freshCase.agent, "u1", false);
+  assert.match(freshRes.conversation, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(freshCase.removed, [freshCase.agent.loadoutDir]);
+
+  // Failed fork leaves loadoutDir untouched.
+  const failFork = makeAgent({ acp: { forkSession: async () => { throw new Error("fork failed"); } } });
+  await assert.rejects(agyRewind(failFork.agent, "u2", false), /fork failed/);
+  assert.deepEqual(failFork.removed, []);
+
+  // An rm error is logged cleanly without aborting the committed fork.
+  const rmErr = makeAgent();
+  rmErr.agent.sdk.bridgeFS.rm = () => { throw new Error("EACCES"); };
+  const okAfterRmErr = await agyRewind(rmErr.agent, "u2", false);
+  assert.equal(okAfterRmErr.conversation, "22222222-2222-2222-2222-222222222222");
+  assert.ok(rmErr.logs.some((l) => /EACCES/.test(l)));
+});

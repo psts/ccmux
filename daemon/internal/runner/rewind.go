@@ -148,9 +148,11 @@ func (s *Supervisor) land(sess *store.RunnerSession, conv string) error {
 	if _, err := uuid.Parse(conv); err != nil {
 		return fmt.Errorf("its new conversation %q is not an id", conv)
 	}
+	prevConv := sess.ConversationID()
 	if err := s.st.RotateRunnerConversation(sess.ID, conv, s.millis()); err != nil {
 		return fmt.Errorf("its new conversation was not saved: %w", err)
 	}
+	s.removeStaleAgyLoadout(sess.ID, prevConv, conv)
 	sess.Conversation, sess.FreshNext = conv, false
 	log.Printf("runner: session %s: went back to an earlier prompt; starts again on %s", short(sess.ID), short(conv))
 	if err := s.restart(*sess); err != nil {
