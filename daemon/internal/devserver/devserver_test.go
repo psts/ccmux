@@ -119,11 +119,12 @@ type fakePorts struct {
 
 // fakeHost is the daemon around the service.
 type fakeHost struct {
-	mu       sync.Mutex
-	repos    map[string]Repo
-	command  string
-	ports    fakePorts
-	portsErr error
+	mu         sync.Mutex
+	repos      map[string]Repo
+	command    string
+	commandErr error
+	ports      fakePorts
+	portsErr   error
 	// ownAsked and heldAsked count the reads of the ports.
 	ownAsked, heldAsked int
 	mode                string
@@ -143,6 +144,9 @@ func (h *fakeHost) Repos() []Repo {
 	return out
 }
 func (h *fakeHost) Command(string) (string, string, error) {
+	if h.commandErr != nil {
+		return "", "", h.commandErr
+	}
 	return h.command, "package.json", nil
 }
 func (h *fakeHost) Own(_ string, walled bool) []int {
@@ -972,5 +976,30 @@ func TestAnOpenServerWithNoReadableSpecKeepsItsPort(t *testing.T) {
 	st, _ := r.svc.Status(repoA)
 	if st.State != Running || len(st.Ports) != 1 || st.Ports[0] != 3000 || st.Walls != WallsUnknown {
 		t.Errorf("with its spec unreadable = %+v", st)
+	}
+}
+
+// When Host.Command fails (e.g. an invalid .ccmux/dev-command), Start refuses
+// with NotRead instead of NoCommand, starts no unit, and Status reports the
+// read error rather than "No dev command".
+func TestCommandReadErrorRefusesWithNotReadAndSurfacesInStatus(t *testing.T) {
+	r := newRig(t)
+	r.host.command = ""
+	r.host.commandErr = errors.New(".ccmux/dev-command contains control characters")
+
+	_, _, err := r.svc.Do(repoA, "start", pat)
+	var ref *Refusal
+	if !errors.As(err, &ref) || ref.Code != NotRead {
+		t.Fatalf("start on command read error = %v, want Refusal{Code: NotRead}", err)
+	}
+	if len(r.units.starts) != 0 {
+		t.Fatalf("start on command read error started a unit: %+v", r.units.starts)
+	}
+	st, err := r.svc.Status(repoA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.State != Stopped || !strings.Contains(st.Why, "its dev command could not be read") || strings.HasPrefix(st.Why, "No dev command") {
+		t.Fatalf("status on command read error = %+v", st)
 	}
 }

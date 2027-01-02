@@ -63,4 +63,9 @@ test("the dev command is sent only when it was changed here", () => {
   const none = H.commandField({}, { detectedCommand: "" });
   assert.match(none.hint, /None was found/);
   assert.equal(H.commandField({}, { detectedCommand: "npm run dev" }).placeholder, "npm run dev");
+  const bad = H.commandField({}, { detectedCommand: "", devCommandError: ".ccmux/dev-command is a symlink" });
+  assert.match(bad.hint, /Could not read the repo's dev command: \.ccmux\/dev-command is a symlink/);
+  assert.doesNotMatch(bad.hint, /None was found/);
+  const savedWithErr = H.commandField(ws, { detectedCommand: "", devCommandError: ".ccmux/dev-command is a symlink" });
+  assert.match(savedWithErr.hint, /Repo detection failed: \.ccmux\/dev-command is a symlink/);
 });

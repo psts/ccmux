@@ -1268,18 +1268,27 @@ func (s *Server) portSuggestions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, err.Error())
 		return
 	}
-	command, source, _ := s.mgr.ResolveDevCommand(id)
+	command, source, resolveErr := s.mgr.ResolveDevCommand(id)
 	// detectedCommand is detection alone, override ignored — the sheet flags a
 	// stored command whose repo-detected counterpart has since changed.
-	detected, _ := s.mgr.DetectedDevCommand(id)
+	detected, detectErr := s.mgr.DetectedDevCommand(id)
 	listening, _ := s.mgr.Listeners(id)
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"suggestions":      suggestions,
 		"devCommand":       command,
 		"devCommandSource": source,
 		"detectedCommand":  detected,
 		"listening":        listening,
-	})
+	}
+	cmdErr := detectErr
+	if cmdErr == nil {
+		cmdErr = resolveErr
+	}
+	if cmdErr != nil {
+		log.Printf("port-suggestions: %s: dev command detection failed: %v", id, cmdErr)
+		resp["devCommandError"] = cmdErr.Error()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // listeners is the cheap live half of portSuggestions: what the workspace's

@@ -373,6 +373,34 @@ func TestDevCommand(t *testing.T) {
 	if cmd, _, _ := m.ResolveDevCommand("w1"); cmd != "npm run dev" {
 		t.Fatalf("after clear = %q", cmd)
 	}
+	if detected, err := m.DetectedDevCommand("w1"); err != nil || detected != "npm run dev" {
+		t.Fatalf("DetectedDevCommand valid = %q, err=%v", detected, err)
+	}
+
+	// An invalid .ccmux/dev-command surfaces a strict error from both ResolveDevCommand
+	// and DetectedDevCommand rather than falling back to package.json; a saved workspace
+	// override lets ResolveDevCommand succeed while DetectedDevCommand still reports the error.
+	if err := os.MkdirAll(filepath.Join(repo, ".ccmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, ".ccmux", "dev-command"), []byte("bad\x00cmd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, src, err := m.ResolveDevCommand("w1"); err == nil || cmd != "" || src != "" {
+		t.Fatalf("ResolveDevCommand on invalid .ccmux/dev-command = %q/%q, err=%v; want error", cmd, src, err)
+	}
+	if detected, err := m.DetectedDevCommand("w1"); err == nil || detected != "" {
+		t.Fatalf("DetectedDevCommand on invalid .ccmux/dev-command = %q, err=%v; want error", detected, err)
+	}
+	if err := m.SetDevCommand("w1", "make dev"); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, src, err := m.ResolveDevCommand("w1"); err != nil || cmd != "make dev" || src != "workspace setting" {
+		t.Fatalf("ResolveDevCommand with override = %q/%q, err=%v", cmd, src, err)
+	}
+	if detected, err := m.DetectedDevCommand("w1"); err == nil || detected != "" {
+		t.Fatalf("DetectedDevCommand with override still surfaces strict error: %q, err=%v", detected, err)
+	}
 }
 
 func TestStampHostnameRuntime(t *testing.T) {

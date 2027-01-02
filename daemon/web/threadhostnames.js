@@ -84,8 +84,15 @@
   function commandField(ws, suggested) {
     const saved = String((ws && ws.devCommand) || "");
     const detected = String((suggested && suggested.detectedCommand) || "");
-    let hint = "ccmux runs this as the repo's dev server. Empty uses the one found in the repo's files.";
-    if (!saved && suggested) hint = detected ? `Empty uses the one found in the repo's files: ${detected}` : "None was found in the repo's files: type the command that starts the dev server.";
+    const err = String((suggested && suggested.devCommandError) || "");
+    let hint = err
+      ? `ccmux runs this as the repo's dev server. Repo detection failed: ${err}`
+      : "ccmux runs this as the repo's dev server. Empty uses the one found in the repo's files.";
+    if (!saved && suggested) {
+      hint = err
+        ? `Could not read the repo's dev command: ${err}`
+        : (detected ? `Empty uses the one found in the repo's files: ${detected}` : "None was found in the repo's files: type the command that starts the dev server.");
+    }
     return { saved, value: saved, placeholder: detected || "npm run dev", hint };
   }
 

@@ -3,8 +3,13 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/devserver"
 	"ccmux.dev/ccmuxd/internal/runner"
@@ -13,6 +18,7 @@ import (
 
 // fakeDev is the dev servers' service: it keeps what it was asked.
 type fakeDev struct {
+	mu        sync.Mutex
 	calls     []string // "start ws-app by app (session)"
 	forgot    []string
 	err       error
@@ -20,6 +26,8 @@ type fakeDev struct {
 }
 
 func (f *fakeDev) Do(id, action string, who devserver.Who) (string, devserver.Status, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, action+" "+id+" by "+who.Name+" ("+who.Kind+")")
 	if f.err != nil {
 		return "", devserver.Status{}, f.err
@@ -28,6 +36,8 @@ func (f *fakeDev) Do(id, action string, who devserver.Who) (string, devserver.St
 }
 
 func (f *fakeDev) Status(id string) (devserver.Status, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "status "+id)
 	if f.statusErr != nil {
 		return devserver.Status{}, f.statusErr
@@ -36,11 +46,18 @@ func (f *fakeDev) Status(id string) (devserver.Status, error) {
 }
 
 func (f *fakeDev) Log(id string, lines int) ([]string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.calls = append(f.calls, "log "+id)
 	return []string{"ready on 3000"}, nil
 }
 
-func (f *fakeDev) Forget(id string) error { f.forgot = append(f.forgot, id); return nil }
+func (f *fakeDev) Forget(id string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgot = append(f.forgot, id)
+	return nil
+}
 
 // devRig is the keys' rig with session rows the dev server door can read:
 // app's main session, a co-worker, a builder and a planner; blog's helper
@@ -275,15 +292,21 @@ func TestRemovingARepoStopsItsDevServer(t *testing.T) {
 
 type devAskRunners struct {
 	*fakeRunners
-	st        *store.SQLite
-	createErr error
-	sendErr   error
-	sends     []struct{ id, text, sender string }
+	mu          sync.Mutex
+	st          *store.SQLite
+	createErr   error
+	sendErr     error
+	sendStarted chan struct{}
+	sendRelease chan struct{}
+	sends       []struct{ id, text, sender string }
 }
 
 func (r *devAskRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
-	if r.createErr != nil {
-		return store.RunnerSession{}, r.createErr
+	r.mu.Lock()
+	err := r.createErr
+	r.mu.Unlock()
+	if err != nil {
+		return store.RunnerSession{}, err
 	}
 	sess := store.RunnerSession{
 		ID: "lead-" + n.WorkspaceID, PaneID: "pane-" + n.WorkspaceID,
@@ -296,10 +319,24 @@ func (r *devAskRunners) Create(n runner.NewSession) (store.RunnerSession, error)
 }
 
 func (r *devAskRunners) Send(id, text, sender string) (string, error) {
-	if r.sendErr != nil {
-		return "", r.sendErr
+	r.mu.Lock()
+	started, release, sendErr := r.sendStarted, r.sendRelease, r.sendErr
+	r.mu.Unlock()
+	if started != nil {
+		select {
+		case started <- struct{}{}:
+		default:
+		}
 	}
+	if release != nil {
+		<-release
+	}
+	if sendErr != nil {
+		return "", sendErr
+	}
+	r.mu.Lock()
 	r.sends = append(r.sends, struct{ id, text, sender string }{id, text, sender})
+	r.mu.Unlock()
 	return "p-ask", nil
 }
 
@@ -421,5 +458,88 @@ func TestDevServerStartAutoAskFailurePropagationAndNonNoCommandRefusals(t *testi
 	}
 	if _, hasDevServer := out["devServer"]; hasDevServer {
 		t.Fatalf("202 response must omit devServer when Status fails: %v", out)
+	}
+}
+
+func TestDevServerStartAutoAskConcurrentDedupAndOwnershipRollback(t *testing.T) {
+	k, dev := devRig(t)
+	dev.err = &devserver.Refusal{Code: devserver.NoCommand, Msg: "app has no dev command"}
+	sup := &devAskRunners{
+		fakeRunners: &fakeRunners{},
+		st:          k.st,
+		sendStarted: make(chan struct{}, 1),
+		sendRelease: make(chan struct{}),
+	}
+	k.SetRunners(sup, k.st)
+
+	firstDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		firstDone <- k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	}()
+
+	// Wait until the first request has claimed the dedup slot and entered Send.
+	select {
+	case <-sup.sendStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("first request never reached Send")
+	}
+
+	// Second concurrent request must immediately return 202 "Already asked" without entering Send.
+	second := k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if second.Code != 202 || !strings.Contains(second.Body.String(), "Already asked") {
+		t.Fatalf("concurrent second start = %d %s, want 202 Already asked", second.Code, second.Body)
+	}
+
+	close(sup.sendRelease)
+	first := <-firstDone
+	if first.Code != 202 {
+		t.Fatalf("concurrent first start = %d %s, want 202", first.Code, first.Body)
+	}
+	sup.mu.Lock()
+	gotSends := len(sup.sends)
+	sup.mu.Unlock()
+	if gotSends != 1 {
+		t.Fatalf("concurrent starts sent %d prompts, want 1", gotSends)
+	}
+
+	// Ownership guard: unclaimDevCommandAsk must not remove a newer claim.
+	srv := k.Server
+	stale := time.Now().Add(-2 * time.Minute)
+	fresh, ok := srv.claimDevCommandAsk("ws-blog")
+	if !ok {
+		t.Fatal("expected fresh claim for ws-blog")
+	}
+	srv.unclaimDevCommandAsk("ws-blog", stale)
+	if _, ok := srv.claimDevCommandAsk("ws-blog"); ok {
+		t.Fatal("stale unclaim removed fresh claim")
+	}
+	srv.unclaimDevCommandAsk("ws-blog", fresh)
+	if _, ok := srv.claimDevCommandAsk("ws-blog"); !ok {
+		t.Fatal("matching unclaim should allow re-claim")
+	}
+}
+
+func TestPortSuggestionsSurfacesDevCommandError(t *testing.T) {
+	k, _ := devRig(t)
+	if err := os.MkdirAll(filepath.Join(k.app, ".ccmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(k.app, ".ccmux", "dev-command"), []byte("bad\x00cmd\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := k.call("GET", "/v1/workspaces/ws-app/port-suggestions", fromHere, gateToken, "")
+	if rec.Code != 200 {
+		t.Fatalf("port-suggestions = %d %s, want 200", rec.Code, rec.Body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	errMsg, _ := out["devCommandError"].(string)
+	if !strings.Contains(errMsg, "control") {
+		t.Fatalf("devCommandError = %q, want control-character error (body=%v)", errMsg, out)
+	}
+	if detected, _ := out["detectedCommand"].(string); detected != "" {
+		t.Fatalf("detectedCommand = %q, want empty on invalid .ccmux/dev-command", detected)
 	}
 }
