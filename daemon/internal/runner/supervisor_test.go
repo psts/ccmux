@@ -26,6 +26,7 @@ type fakeUnits struct {
 	active     map[string]bool
 	result     map[string]string // systemd's Result, by unit
 	onActive   func(unit string) // runs at each Active call, before it answers
+	onStop     func(unit string) // runs at each Stop call
 	stopErr    error
 	calls      []string
 	onStart    func(unit string)
@@ -55,6 +56,9 @@ func (f *fakeUnits) Start(u string) error {
 }
 func (f *fakeUnits) Stop(u string) error {
 	f.log("stop", u)
+	if f.onStop != nil {
+		f.onStop(u)
+	}
 	if f.stopErr != nil {
 		return f.stopErr
 	}

@@ -759,12 +759,34 @@ func TestAgyWallCrossingMovesTranscriptAndPrunesOppositeLoadout(t *testing.T) {
 		t.Fatalf("unrelated own file must be preserved: (%q, %v)", b, err)
 	}
 
-	// Unwalled -> Walled (also prunes left conversation loadout in State, preserves other sessions).
+	// Unwalled -> Walled with a rotated active conversation ID (activeConv != sess.ID)
+	// plus a Left conversation: both open-side loadouts are pruned, other sessions kept.
+	activeConv := "rotated-conv-active"
 	leftConv := "left-conv-1"
-	if err := w.st.SwitchConversationSDK(sess.ID, store.LeftConversation{ID: leftConv, At: 1, Key: "k1"}, conv, store.SDKAntigravity, "", 1); err != nil {
+	if err := w.st.SwitchConversationSDK(sess.ID, store.LeftConversation{ID: leftConv, At: 1, Key: "k1"}, activeConv, store.SDKAntigravity, "", 1); err != nil {
 		t.Fatal(err)
 	}
-	stateLoadout := filepath.Join(w.paths.State, conv+".agy-loadout")
+	rotatedOpenState := w.paths.StateFile(activeConv)
+	if err := os.Rename(openState, rotatedOpenState); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(openState+".transcript.json", rotatedOpenState+".transcript.json"); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure the prior spec records the rotated open state file so moveState sees the crossing.
+	prevSpec, err := ReadSpec(w.paths.SpecFile(sess.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < len(prevSpec.Args)-1; i++ {
+		if prevSpec.Args[i] == "--state" {
+			prevSpec.Args[i+1] = rotatedOpenState
+		}
+	}
+	if err := WriteSpec(w.paths.SpecFile(sess.ID), prevSpec); err != nil {
+		t.Fatal(err)
+	}
+	stateLoadout := filepath.Join(w.paths.State, activeConv+".agy-loadout")
 	leftLoadout := filepath.Join(w.paths.State, leftConv+".agy-loadout")
 	otherLoadout := filepath.Join(w.paths.State, "other-session.agy-loadout")
 	mustMkdirFile(t, filepath.Join(stateLoadout, ".agents", "ccmux-fence-hook.mjs"), "open-hook")
@@ -781,7 +803,7 @@ func TestAgyWallCrossingMovesTranscriptAndPrunesOppositeLoadout(t *testing.T) {
 	if b, err := os.ReadFile(walledState + ".transcript.json"); err != nil || string(b) != `{"entries":[{"id":"e1"}]}` {
 		t.Fatalf("walled transcript cache = (%q, %v)", b, err)
 	}
-	for _, gone := range []string{openState, openState + ".transcript.json", stateLoadout, leftLoadout} {
+	for _, gone := range []string{rotatedOpenState, rotatedOpenState + ".transcript.json", stateLoadout, leftLoadout} {
 		if _, err := os.Stat(gone); !os.IsNotExist(err) {
 			t.Fatalf("expected %s to be removed, stat err=%v", gone, err)
 		}
@@ -898,5 +920,120 @@ func TestNonAgyWallCrossingMovesTranscriptAndLeavesUnrelatedDirs(t *testing.T) {
 				t.Fatalf("non-agy session must not touch %s: %v", ownDir, err)
 			}
 		})
+	}
+}
+
+func TestAgyWallCrossingRestartStopsBeforePruningLiveLoadout(t *testing.T) {
+	walled := false
+	w := newAgyWalledRig(t, &walled)
+	sess, err := w.sup.Create(NewSession{Cwd: "/r/app", SDK: store.SDKAntigravity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateLoadout := filepath.Join(w.paths.State, sess.ConversationID()+".agy-loadout")
+	mustMkdirFile(t, filepath.Join(stateLoadout, ".agents", "ccmux-fence-hook.mjs"), "live-open-hook")
+
+	// 1. Failing commitSpec (missing UnitDir) must NOT delete the live fence hook or stop the unit.
+	walled = true
+	savedUnitDir := w.sup.paths.UnitDir
+	w.sup.paths.UnitDir = ""
+	w.units.calls = nil
+	if err := w.sup.Restart(sess.ID); err == nil {
+		t.Fatal("expected Restart to fail when UnitDir is empty")
+	}
+	if _, err := os.Stat(stateLoadout); err != nil {
+		t.Fatalf("failed commitSpec must keep live %s intact: %v", stateLoadout, err)
+	}
+	if w.units.count("stop "+w.paths.Unit(sess.ID)) != 0 {
+		t.Fatalf("failed commitSpec must not stop running unit: %v", w.units.calls)
+	}
+	w.sup.paths.UnitDir = savedUnitDir
+
+	// 2. Failing Stop must NOT delete the live fence hook.
+	w.units.stopErr = errors.New("stop failed")
+	if err := w.sup.Restart(sess.ID); err == nil || !strings.Contains(err.Error(), "stop failed") {
+		t.Fatalf("expected stop error, got %v", err)
+	}
+	if _, err := os.Stat(stateLoadout); err != nil {
+		t.Fatalf("failed Stop must keep live %s intact: %v", stateLoadout, err)
+	}
+	w.units.stopErr = nil
+
+	// 3. Successful Unwalled -> Walled Restart must Stop while live hook still exists, then prune, then Start.
+	var sawHookAtStop, hookGoneAtStart bool
+	w.units.onStop = func(string) {
+		_, err := os.Stat(stateLoadout)
+		sawHookAtStop = err == nil
+	}
+	w.units.onStart = func(string) {
+		_, err := os.Stat(stateLoadout)
+		hookGoneAtStart = os.IsNotExist(err)
+	}
+	if err := w.sup.Restart(sess.ID); err != nil {
+		t.Fatalf("Unwalled -> Walled Restart failed: %v", err)
+	}
+	if !sawHookAtStop {
+		t.Fatal("live open .agy-loadout was deleted before Stop ran")
+	}
+	if !hookGoneAtStart {
+		t.Fatal("stale open .agy-loadout still existed when walled Start ran")
+	}
+
+	// 4. Successful Walled -> Unwalled Restart follows the same Stop -> prune -> Start order.
+	ownLoadout := filepath.Join(w.paths.OwnDir(sess.ID), sess.ConversationID()+".agy-loadout")
+	mustMkdirFile(t, filepath.Join(ownLoadout, ".agents", "ccmux-fence-hook.mjs"), "live-walled-hook")
+	walled = false
+	sawHookAtStop, hookGoneAtStart = false, false
+	w.units.onStop = func(string) {
+		_, err := os.Stat(ownLoadout)
+		sawHookAtStop = err == nil
+	}
+	w.units.onStart = func(string) {
+		_, err := os.Stat(ownLoadout)
+		hookGoneAtStart = os.IsNotExist(err)
+	}
+	if err := w.sup.Restart(sess.ID); err != nil {
+		t.Fatalf("Walled -> Unwalled Restart failed: %v", err)
+	}
+	if !sawHookAtStop {
+		t.Fatal("live walled .agy-loadout was deleted before Stop ran")
+	}
+	if !hookGoneAtStart {
+		t.Fatal("stale walled .agy-loadout still existed when unwalled Start ran")
+	}
+}
+
+func TestAgyLoadoutPruneErrorFailsStartAndNotesUnwall(t *testing.T) {
+	walled := false
+	w := newAgyWalledRig(t, &walled)
+	sess, err := w.sup.Create(NewSession{Cwd: "/r/app", SDK: store.SDKAntigravity})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt OwnDir into a regular file so os.ReadDir fails with ENOTDIR.
+	ownDir := w.paths.OwnDir(sess.ID)
+	if err := os.RemoveAll(ownDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ownDir, []byte("not-a-dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	w.units.calls = nil
+	if err := w.sup.Restart(sess.ID); err == nil || !strings.Contains(err.Error(), "stale agy-loadout was not removed") {
+		t.Fatalf("expected prune error on Restart, got %v", err)
+	}
+	if w.units.count("start "+w.paths.Unit(sess.ID)) != 0 || w.units.count("restart "+w.paths.Unit(sess.ID)) != 0 {
+		t.Fatalf("must not start/restart unit after prune error: %v", w.units.calls)
+	}
+
+	// unwall records the prune failure on the session note rather than silently logging.
+	w.sup.unwall(sess.ID)
+	row, err := w.st.RunnerSession(sess.ID)
+	if err != nil || row == nil {
+		t.Fatalf("RunnerSession = (%v, %v)", row, err)
+	}
+	if !strings.Contains(row.Note, "stale agy-loadout was not removed") {
+		t.Fatalf("unwall note = %q, want prune failure mention", row.Note)
 	}
 }

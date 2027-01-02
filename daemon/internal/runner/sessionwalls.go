@@ -213,7 +213,6 @@ func (s *Supervisor) wall(sess store.RunnerSession, sp *Spec) error {
 	if err := s.moveState(sess, *sp); err != nil {
 		return err
 	}
-	s.pruneOppositeAgyLoadout(sess, *sp)
 	// It starts open: its socket is beside the others' again.
 	s.dropSocketDir(sess.ID)
 	return s.setDropIn(sess.ID, "", false)
@@ -237,7 +236,6 @@ func (s *Supervisor) wallSrt(sess store.RunnerSession, sp *Spec) error {
 	if err := s.moveState(sess, *sp); err != nil {
 		return err
 	}
-	s.pruneOppositeAgyLoadout(sess, *sp)
 	// Isolate /tmp via a minimal PrivateTmp=yes drop-in while leaving all
 	// other filesystem and network walls to srtwrap (caps stay in the unit
 	// template). When sshOptIn="agent" forwards a host SSH_AUTH_SOCK under
@@ -375,71 +373,103 @@ func (s *Supervisor) moveTranscriptCache(sessionID, from, to string) {
 	}
 }
 
-// pruneOppositeAgyLoadout removes any stale .agy-loadout directory on the
-// opposite side of the sandbox walls before an Antigravity session starts.
-// Antigravity remembers prior --add-dir workspaces per conversation, so a
-// leftover fence hook from the other side of the walls would run against a
-// dead FenceServer port and fail-closed deny every tool call.
-func (s *Supervisor) pruneOppositeAgyLoadout(sess store.RunnerSession, sp Spec) {
-	if s.paths.State == "" {
-		return
+// oppositeAgyLoadouts lists stale .agy-loadout directories on the opposite
+// side of the sandbox walls for an Antigravity session. Antigravity remembers
+// prior --add-dir workspaces per conversation, so a leftover fence hook from
+// the other side of the walls would run against a dead FenceServer port and
+// fail-closed deny every tool call. Callers prune them only after the old
+// unit is stopped so a running process never loses its live PreToolUse hook.
+func (s *Supervisor) oppositeAgyLoadouts(sess store.RunnerSession, sp Spec) ([]string, error) {
+	if s.paths.State == "" || stateArg(sp) == "" {
+		return nil, nil
 	}
 	if store.NormalizeSDK(sp.SDK) != store.SDKAntigravity && sess.SDKName() != store.SDKAntigravity {
-		return
+		return nil, nil
 	}
-	to := stateArg(sp)
-	if to == "" {
-		return
+	if stateArg(sp) == s.paths.WalledStateFile(sess.ID) {
+		return s.stateAgyLoadouts(sess)
 	}
-	if to == s.paths.WalledStateFile(sess.ID) {
-		s.pruneStateAgyLoadouts(sess)
-		return
-	}
-	s.pruneOwnAgyLoadouts(sess.ID)
+	return s.ownAgyLoadouts(sess.ID)
 }
 
-func (s *Supervisor) pruneOwnAgyLoadouts(sessionID string) {
+func (s *Supervisor) ownAgyLoadouts(sessionID string) ([]string, error) {
 	if s.paths.State == "" {
-		return
+		return nil, nil
 	}
 	ownDir := s.paths.OwnDir(sessionID)
 	entries, err := os.ReadDir(ownDir)
 	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Printf("runner: session %s: read own dir %s for agy-loadout cleanup: %v", short(sessionID), ownDir, err)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
 		}
-		return
+		return nil, fmt.Errorf("read own dir %s for agy-loadout cleanup: %w", ownDir, err)
 	}
+	var dirs []string
 	for _, entry := range entries {
-		if !strings.HasSuffix(entry.Name(), ".agy-loadout") {
-			continue
-		}
-		dir := filepath.Join(ownDir, entry.Name())
-		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("runner: session %s: remove stale agy-loadout %s: %v", short(sessionID), dir, err)
+		if strings.HasSuffix(entry.Name(), ".agy-loadout") {
+			dirs = append(dirs, filepath.Join(ownDir, entry.Name()))
 		}
 	}
+	return dirs, nil
 }
 
-func (s *Supervisor) pruneStateAgyLoadouts(sess store.RunnerSession) {
-	ids := make([]string, 0, 1+len(sess.Left))
-	if conv := sess.ConversationID(); conv != "" {
-		ids = append(ids, conv)
-	}
-	for _, left := range sess.Left {
-		if left.ID != "" {
-			ids = append(ids, left.ID)
-		}
-	}
+func (s *Supervisor) stateAgyLoadouts(sess store.RunnerSession) ([]string, error) {
+	ids := sessionConvIDs(sess)
+	var dirs []string
 	for _, id := range ids {
-		if filepath.Base(id) != id || id == "." || id == ".." {
-			continue
-		}
 		dir := filepath.Join(s.paths.State, id+".agy-loadout")
-		if err := os.RemoveAll(dir); err != nil {
-			log.Printf("runner: session %s: remove stale agy-loadout %s: %v", short(sess.ID), dir, err)
+		if _, err := os.Lstat(dir); err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("stat stale agy-loadout %s: %w", dir, err)
+		}
+		dirs = append(dirs, dir)
+	}
+	return dirs, nil
+}
+
+func sessionConvIDs(sess store.RunnerSession) []string {
+	ids := make([]string, 0, 1+len(sess.Left))
+	add := func(id string) {
+		if id != "" && filepath.Base(id) == id && id != "." && id != ".." {
+			ids = append(ids, id)
 		}
 	}
+	add(sess.ConversationID())
+	for _, left := range sess.Left {
+		add(left.ID)
+	}
+	return ids
+}
+
+func removeAgyLoadoutDirs(dirs []string) error {
+	var errs []error
+	for _, dir := range dirs {
+		if err := os.RemoveAll(dir); err != nil {
+			errs = append(errs, fmt.Errorf("remove stale agy-loadout %s: %w", dir, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func (s *Supervisor) pruneOwnAgyLoadouts(sessionID string) error {
+	dirs, err := s.ownAgyLoadouts(sessionID)
+	if err != nil {
+		return err
+	}
+	return removeAgyLoadoutDirs(dirs)
+}
+
+func (s *Supervisor) pruneOppositeAgyLoadout(sess store.RunnerSession, sp Spec) error {
+	dirs, err := s.oppositeAgyLoadouts(sess, sp)
+	if err != nil {
+		return fmt.Errorf("session runner: stale agy-loadout was not removed: %w", err)
+	}
+	if err := removeAgyLoadoutDirs(dirs); err != nil {
+		return fmt.Errorf("session runner: stale agy-loadout was not removed: %w", err)
+	}
+	return nil
 }
 
 // dropSocketDir removes a session's own socket folder, so that its socket
@@ -462,7 +492,9 @@ func (s *Supervisor) unwall(sessionID string) {
 		}
 	}
 	s.dropSocketDir(sessionID)
-	s.pruneOwnAgyLoadouts(sessionID)
+	if err := s.pruneOwnAgyLoadouts(sessionID); err != nil {
+		s.note(sessionID, "its stale agy-loadout was not removed: "+err.Error())
+	}
 	s.notifySandboxChanged(sessionID)
 	if s.paths.UnitDir == "" {
 		return

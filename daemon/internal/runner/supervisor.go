@@ -761,12 +761,12 @@ func (s *Supervisor) syncPaneRoute(sess store.RunnerSession, sdk, route string) 
 // may have changed), and records the loadout it names on the row. The pane's
 // LLM route is synced last so any build/wall/write failure leaves an already
 // running process's route untouched.
-func (s *Supervisor) writeSpec(sess store.RunnerSession) error {
+func (s *Supervisor) writeSpec(sess store.RunnerSession) (Spec, error) {
 	sp, err := s.cfg.BuildSpec(sess, s.paths)
 	if err != nil {
-		return err
+		return Spec{}, err
 	}
-	return s.commitSpec(sess, sp)
+	return sp, s.commitSpec(sess, sp)
 }
 
 func (s *Supervisor) commitSpec(sess store.RunnerSession, sp Spec) error {
@@ -806,7 +806,11 @@ func (s *Supervisor) start(sess store.RunnerSession) error {
 	if err != nil {
 		return err
 	}
-	if err := s.writeSpecForSDK(sess); err != nil {
+	sess, sp, err := s.writeSpecForSDK(sess)
+	if err != nil {
+		return err
+	}
+	if err := s.pruneOppositeAgyLoadout(sess, sp); err != nil {
 		return err
 	}
 	if err := s.units.Start(s.paths.Unit(sess.ID)); err != nil {
@@ -820,23 +824,43 @@ func (s *Supervisor) start(sess store.RunnerSession) error {
 // the new process must read the new spec, and a spec that cannot be built
 // leaves the running one and its DB row alone.
 func (s *Supervisor) restart(sess store.RunnerSession) error {
-	if err := s.writeSpecForSDK(sess); err != nil {
+	sess, sp, err := s.writeSpecForSDK(sess)
+	if err != nil {
 		return err
 	}
-	if err := s.units.Restart(s.paths.Unit(sess.ID)); err != nil {
-		return err
-	}
-	s.notifySandboxChanged(sess.ID)
-	return nil
+	return s.restartUnit(sess, sp)
 }
 
 // restartPrepared writes the spec without SDK rotation (used by cleanStart,
 // which already rotated the conversation and recorded LeftConversation).
 func (s *Supervisor) restartPrepared(sess store.RunnerSession) error {
-	if err := s.writeSpec(sess); err != nil {
+	sp, err := s.writeSpec(sess)
+	if err != nil {
 		return err
 	}
-	if err := s.units.Restart(s.paths.Unit(sess.ID)); err != nil {
+	return s.restartUnit(sess, sp)
+}
+
+// restartUnit restarts the session's unit. When opposite-side .agy-loadout
+// directories must be pruned, the running unit is stopped BEFORE they are
+// removed so a live Antigravity process never loses its PreToolUse fence hook.
+func (s *Supervisor) restartUnit(sess store.RunnerSession, sp Spec) error {
+	dirs, err := s.oppositeAgyLoadouts(sess, sp)
+	if err != nil {
+		return fmt.Errorf("session runner: stale agy-loadout was not removed: %w", err)
+	}
+	unit := s.paths.Unit(sess.ID)
+	if len(dirs) > 0 {
+		if err := s.units.Stop(unit); err != nil {
+			return err
+		}
+		if err := removeAgyLoadoutDirs(dirs); err != nil {
+			return fmt.Errorf("session runner: stale agy-loadout was not removed: %w", err)
+		}
+		if err := s.units.Start(unit); err != nil {
+			return err
+		}
+	} else if err := s.units.Restart(unit); err != nil {
 		return err
 	}
 	s.notifySandboxChanged(sess.ID)
@@ -847,45 +871,47 @@ func (s *Supervisor) restartPrepared(sess store.RunnerSession) error {
 // conversation if its target SDK changed since the last spec on disk.
 // Building the spec first ensures a failing start never mutates SQLite or
 // appends bogus entries to left_conversations.
-func (s *Supervisor) writeSpecForSDK(sess store.RunnerSession) error {
+func (s *Supervisor) writeSpecForSDK(sess store.RunnerSession) (store.RunnerSession, Spec, error) {
 	if sess.Kind == store.SessionAgent {
 		return s.writeAgentSpecForSDK(sess)
 	}
 	prevSDK, changed := s.sdkChanged(sess)
 	if !changed {
-		return s.writeSpec(sess)
+		sp, err := s.writeSpec(sess)
+		return sess, sp, err
 	}
 	cand := sess
 	cand.Conversation = uuid.NewString()
 	cand.FreshNext = false
 	if _, err := s.cfg.BuildSpec(cand, s.paths); err != nil {
-		return err
+		return sess, Spec{}, err
 	}
 	now := s.millis()
 	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: "sdk-" + uuid.NewString(), SDK: prevSDK}
 	if err := s.st.SwitchConversationSDK(sess.ID, left, cand.Conversation, sess.SDKName(), sess.Model, now); err != nil {
-		return err
+		return sess, Spec{}, err
 	}
 	s.removeStaleAgyLoadout(sess.ID, left.ID, cand.Conversation)
 	cand.Left = append(append([]store.LeftConversation(nil), sess.Left...), left)
-	if err := s.writeSpec(cand); err != nil {
-		return err
+	sp, err := s.writeSpec(cand)
+	if err != nil {
+		return sess, Spec{}, err
 	}
 	log.Printf("runner: session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, sess.SDKName(), short(cand.Conversation))
 	if s.CleanStarted != nil {
 		go s.CleanStarted(cand)
 	}
 	s.announce(sess.ID)
-	return nil
+	return cand, sp, nil
 }
 
 // writeAgentSpecForSDK builds the base's current spec for a role agent,
 // rotating the conversation and syncing sessions.sdk when the base switched
 // runner SDKs since the last start (even when woken directly by the bus).
-func (s *Supervisor) writeAgentSpecForSDK(sess store.RunnerSession) error {
+func (s *Supervisor) writeAgentSpecForSDK(sess store.RunnerSession) (store.RunnerSession, Spec, error) {
 	sp, err := s.cfg.BuildSpec(sess, s.paths)
 	if err != nil {
-		return err
+		return sess, Spec{}, err
 	}
 	targetSDK := store.NormalizeSDK(sp.SDK)
 	if prev, err := ReadSpec(s.paths.SpecFile(sess.ID)); err == nil {
@@ -895,39 +921,39 @@ func (s *Supervisor) writeAgentSpecForSDK(sess store.RunnerSession) error {
 	}
 	if targetSDK != sess.SDKName() {
 		if err := s.st.SetRunnerSessionSDK(sess.ID, targetSDK, sess.Model, s.millis()); err != nil {
-			return err
+			return sess, Spec{}, err
 		}
 		sess.SDK = targetSDK
 		s.announce(sess.ID)
 	}
-	return s.commitSpec(sess, sp)
+	return sess, sp, s.commitSpec(sess, sp)
 }
 
-func (s *Supervisor) rotateAgentSDK(sess store.RunnerSession, prevSDK, targetSDK string) error {
+func (s *Supervisor) rotateAgentSDK(sess store.RunnerSession, prevSDK, targetSDK string) (store.RunnerSession, Spec, error) {
 	cand := sess
 	cand.Conversation = uuid.NewString()
 	cand.FreshNext = false
 	cand.SDK = targetSDK
 	candSp, err := s.cfg.BuildSpec(cand, s.paths)
 	if err != nil {
-		return err
+		return sess, Spec{}, err
 	}
 	now := s.millis()
 	left := store.LeftConversation{ID: sess.ConversationID(), At: now, Key: "sdk-" + uuid.NewString(), SDK: prevSDK}
 	if err := s.st.SwitchConversationSDK(sess.ID, left, cand.Conversation, targetSDK, sess.Model, now); err != nil {
-		return err
+		return sess, Spec{}, err
 	}
 	s.removeStaleAgyLoadout(sess.ID, left.ID, cand.Conversation)
 	cand.Left = append(append([]store.LeftConversation(nil), sess.Left...), left)
 	if err := s.commitSpec(cand, candSp); err != nil {
-		return err
+		return sess, Spec{}, err
 	}
 	log.Printf("runner: agent session %s: switched SDK %s -> %s, new conversation %s", short(sess.ID), prevSDK, targetSDK, short(cand.Conversation))
 	if s.CleanStarted != nil {
 		go s.CleanStarted(cand)
 	}
 	s.announce(sess.ID)
-	return nil
+	return cand, candSp, nil
 }
 
 // sdkChanged reports whether the last spec written on disk ran a different SDK
