@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ccmux.dev/ccmuxd/internal/devserver"
+	"ccmux.dev/ccmuxd/internal/runner"
 	"ccmux.dev/ccmuxd/internal/store"
 )
 
@@ -265,5 +266,100 @@ func TestRemovingARepoStopsItsDevServer(t *testing.T) {
 	}
 	if r.mgr.Workspace("ws-blog") == nil {
 		t.Error("the repo was removed though its dev server did not stop")
+	}
+}
+
+type devAskRunners struct {
+	*fakeRunners
+	st      *store.SQLite
+	sendErr error
+	sends   []struct{ id, text, sender string }
+}
+
+func (r *devAskRunners) Create(n runner.NewSession) (store.RunnerSession, error) {
+	sess := store.RunnerSession{
+		ID: "lead-" + n.WorkspaceID, PaneID: "pane-" + n.WorkspaceID,
+		WorkspaceID: n.WorkspaceID, Kind: n.Kind, Cwd: n.Cwd, Wanted: store.SessionRunning,
+	}
+	if err := r.st.AddRunnerSession(sess); err != nil {
+		return store.RunnerSession{}, err
+	}
+	return sess, nil
+}
+
+func (r *devAskRunners) Send(id, text, sender string) (string, error) {
+	if r.sendErr != nil {
+		return "", r.sendErr
+	}
+	r.sends = append(r.sends, struct{ id, text, sender string }{id, text, sender})
+	return "p-ask", nil
+}
+
+func TestDevServerStartAutoAsksLeadOnNoCommand(t *testing.T) {
+	k, dev := devRig(t)
+	dev.err = &devserver.Refusal{Code: devserver.NoCommand, Msg: "app has no dev command"}
+
+	// Without runners wired, person Start returns normal 409 no-command.
+	rec := k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"code":"no-command"`) {
+		t.Fatalf("no runners: got %d %s, want 409 no-command", rec.Code, rec.Body)
+	}
+
+	// Wire runners.
+	sup := &devAskRunners{fakeRunners: &fakeRunners{}, st: k.st}
+	k.SetRunners(sup, k.st)
+
+	// Person Start with NoCommand asks the lead and returns 202 asking:true.
+	rec = k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code != 202 {
+		t.Fatalf("start with NoCommand = %d %s, want 202", rec.Code, rec.Body)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out["asking"] != true || out["sessionId"] != "d-main" {
+		t.Fatalf("unexpected 202 body: %v", out)
+	}
+	if len(sup.sends) != 1 || sup.sends[0].id != "d-main" || !strings.Contains(sup.sends[0].text, ".ccmux/dev-command") {
+		t.Fatalf("sends = %+v, want 1 prompt to d-main mentioning .ccmux/dev-command", sup.sends)
+	}
+
+	// Second click within 60s returns 202 asking:true without sending a second prompt.
+	rec = k.call("POST", "/v1/workspaces/ws-app/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code != 202 || !strings.Contains(rec.Body.String(), `"asking":true`) || !strings.Contains(rec.Body.String(), "Already asked") {
+		t.Fatalf("dedup click = %d %s, want 202 Already asked", rec.Code, rec.Body)
+	}
+	if len(sup.sends) != 1 {
+		t.Fatalf("dedup sent another prompt: %+v", sup.sends)
+	}
+
+	// Person stop/restart with NoCommand does NOT ask the lead.
+	for _, action := range []string{"stop", "restart"} {
+		rec = k.call("POST", "/v1/workspaces/ws-blog/dev-server", fromHere, gateToken, `{"action":"`+action+`"}`)
+		if rec.Code != 409 {
+			t.Errorf("%s with NoCommand = %d %s, want 409", action, rec.Code, rec.Body)
+		}
+	}
+	if len(sup.sends) != 1 {
+		t.Fatalf("stop/restart asked lead: %+v", sup.sends)
+	}
+
+	// Session door Start with NoCommand NEVER asks the lead (returns 409 no-command).
+	code, paneOut := k.paneDev("dp-help", `{"action":"start"}`)
+	if code != 409 || paneOut["code"] != devserver.NoCommand {
+		t.Fatalf("session door start = %d %v, want 409 no-command", code, paneOut)
+	}
+	if len(sup.sends) != 1 {
+		t.Fatalf("session door asked lead: %+v", sup.sends)
+	}
+
+	// If ws-blog has no lead yet, person Start creates one and asks it.
+	rec = k.call("POST", "/v1/workspaces/ws-blog/dev-server", fromHere, gateToken, `{"action":"start"}`)
+	if rec.Code != 202 || !strings.Contains(rec.Body.String(), `"sessionId":"lead-ws-blog"`) {
+		t.Fatalf("start creating lead = %d %s", rec.Code, rec.Body)
+	}
+	if len(sup.sends) != 2 || sup.sends[1].id != "lead-ws-blog" {
+		t.Fatalf("sends = %+v", sup.sends)
 	}
 }

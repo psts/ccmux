@@ -12,8 +12,28 @@ it: the person's page and the repo's sessions call the same actions.
   session. `KillMode=control-group` stops everything the command started.
 - **What runs:** the repo's saved command (`ws.devCommand`, set in the repo's
   Hostnames… dialog), else the one found in the repo's files
-  (`portdetect.DetectCommand`). In a login shell (`bash -lc`), in the repo's
-  main folder. No request can name a command, a folder or an environment.
+  (`portdetect.DetectCommand`), in priority order:
+  1. `.ccmux/dev-command` (repo-owned one-line command file; read safely
+     inside the repo root with no symlink following, capped at 4 KiB, ignoring
+     blank lines and `#` comments, rejecting control characters);
+  2. root `package.json` `dev` script (or CRA `start` script);
+  3. root `Makefile` / `makefile` / `GNUmakefile` `dev:` target (`make dev`),
+     or root `justfile` / `Justfile` `dev:` recipe (`just dev`);
+  4. single-app subfolder `package.json` (`cd <subf> && <cmd>`), skipped when
+     two or more non-hidden, non-`node_modules` subdirectories match;
+  5. root `docker-compose*.yml` / `compose.yml` (`docker compose up`);
+  6. root `Procfile` `web:` entry.
+  Runs in a login shell (`bash -lc`), in the repo's main folder. No request
+  can name a command, a folder or an environment.
+- **Person-only Start fallback when no command exists:** when a person clicks
+  Start (`POST /v1/workspaces/{id}/dev-server` with `{action: "start"}`) and
+  no command is saved or detected (`devserver.NoCommand`), the daemon wakes
+  or creates the repo's main session (deduplicated per repo with a 60s window)
+  and prompts it to inspect the repo, write `.ccmux/dev-command`, and start
+  the server via `dev_server`, returning HTTP `202` with
+  `{asking: true, sessionId, message, devServer}`. The session door
+  (`POST /v1/panes/{id}/dev-server`) never triggers this fallback and still
+  returns `409 no-command`.
 - **Its environment** is short on purpose (`devserver.keptEnv`): `HOME`,
   `USER`, `SHELL`, the locale, `XDG_RUNTIME_DIR`, a login `PATH`, and
   `CCMUX_PANE_ID=dev-<repo id>`. The unit is started by systemd, so nothing of
@@ -180,9 +200,12 @@ behind the same ones (`cmd/ccmuxd/devsandbox.go`):
   of the output, read again every two seconds while it is open).
 - The repo's right-click menu has "Start dev server", or "Stop dev server"
   while one is on.
-- No command: the line says so and "Set a command…" opens the Hostnames…
-  dialog, where the command is edited. A save sends the command only when it
-  was changed there: left out means unchanged.
+- No command: the line says so, offers Start (which asks the repo's main
+  session to detect the command, write `.ccmux/dev-command`, and start the
+  server, showing a non-error status line with a link to the main session),
+  and "Set a command…" opens the Hostnames… dialog, where the command is
+  edited. A save sends the command only when it was changed there: left out
+  means unchanged.
 - **Live updates come over the events feed.** The daemon's watch
   (`devserver.Watch`, every 3 seconds) asks systemd only about the repos that
   have something to show (on, starting, failed, unknown) and every repo once a

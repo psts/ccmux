@@ -33,16 +33,25 @@
     const log = { ws: null, lines: null, error: "", gen: 0 };
 
     const entry = (ws) => {
-      if (!seen.has(ws.id)) seen.set(ws.id, { st: null, stamp: "", busy: false, said: "", retry: null });
+      if (!seen.has(ws.id)) seen.set(ws.id, { st: null, stamp: "", busy: false, said: "", askMsg: "", askSessionId: "", retry: null });
       return seen.get(ws.id);
     };
     const path = (ws) => `/v1/workspaces/${enc(ws.id)}/dev-server`;
+
+    function clearAskIfReady(e) {
+      const st = e.st;
+      if (!st || st.error) return;
+      if (st.command || ["starting", "running", "external"].includes(st.state)) {
+        e.askMsg = "";
+        e.askSessionId = "";
+      }
+    }
 
     // read asks the daemon for the repo's state. A failed read is kept as
     // one: it is never drawn as "stopped".
     async function read(ws) {
       const e = entry(ws);
-      try { e.st = await d.call("GET", path(ws)); } catch (err) { e.st = { error: err.message }; }
+      try { e.st = await d.call("GET", path(ws)); clearAskIfReady(e); } catch (err) { e.st = { error: err.message }; }
       d.changed();
     }
 
@@ -53,7 +62,12 @@
       d.changed();
       try {
         const res = await d.call("POST", `${path(ws)}?user=${enc(d.user())}`, { action });
-        Object.assign(e, { st: res.devServer, said: "" });
+        if (res && res.asking) {
+          Object.assign(e, { st: res.devServer || e.st, said: "", askMsg: res.message || "", askSessionId: res.sessionId || "" });
+        } else {
+          Object.assign(e, { st: res.devServer, said: "", askMsg: "", askSessionId: "" });
+        }
+        clearAskIfReady(e);
       } catch (err) {
         e.said = err.message;
         if (!d.shown(ws)) d.fail(err.message);
@@ -85,8 +99,13 @@
           v.noCommand ? button("Set a command…", "dash-btn", () => d.openHostnames(ws), "The dev command is set in the repo's Hostnames dialog") : null,
           v.log ? button("Log", "dash-btn", () => openLog(ws), "The end of the dev server's output") : null));
       add(box, head);
-      const sub = [v.who, v.note].filter(Boolean).join(" · ");
+      const sub = [v.who, e.askMsg ? "" : v.note].filter(Boolean).join(" · ");
       if (sub) add(box, el("div", "dev-sub", sub));
+      if (e.askMsg) {
+        add(box, add(el("div", "dev-sub dev-ask"),
+          el("span", "", e.askMsg + " "),
+          e.askSessionId && d.openSession ? button("Open main session", "dash-btn", () => d.openSession(e.askSessionId)) : null));
+      }
       if (e.said) add(box, el("div", "dash-err", e.said));
       if (v.tail.length) add(box, el("pre", "dev-tail", v.tail.join("\n")));
     }

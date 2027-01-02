@@ -1,6 +1,10 @@
 package portdetect
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestDetectCommand(t *testing.T) {
 	cases := []struct {
@@ -9,6 +13,29 @@ func TestDetectCommand(t *testing.T) {
 		command string
 		source  string
 	}{
+		{
+			name: ".ccmux/dev-command beats package.json and skips comments and blanks",
+			files: map[string]string{
+				".ccmux/dev-command": "\n# Repo dev server\n   \n  uv run uvicorn app:app --reload  \nignored second line\n",
+				"package.json":       `{"scripts": {"dev": "turbo dev"}}`,
+			},
+			command: "uv run uvicorn app:app --reload", source: ".ccmux/dev-command",
+		},
+		{
+			name: ".ccmux/dev-command empty or comment-only falls through",
+			files: map[string]string{
+				".ccmux/dev-command": "# only a comment\n\n  \n",
+				"package.json":       `{"scripts": {"dev": "vite"}}`,
+			},
+			command: "npm run dev", source: "package.json",
+		},
+		{
+			name: ".ccmux/dev-command with control char is rejected",
+			files: map[string]string{
+				".ccmux/dev-command": "npm run dev\x07\n",
+			},
+			command: "", source: "",
+		},
 		{
 			// admin-style: pnpm lockfile + a dev script → the developer
 			// entrypoint beats the compose file that also exists.
@@ -44,6 +71,67 @@ func TestDetectCommand(t *testing.T) {
 				"package.json": `{"scripts": {"start": "react-scripts start"}}`,
 			},
 			command: "npm start", source: "package.json",
+		},
+		{
+			name: "Makefile dev target",
+			files: map[string]string{
+				"Makefile": ".PHONY: dev\ndev:\n\tgo run ./cmd/server\n",
+			},
+			command: "make dev", source: "Makefile",
+		},
+		{
+			name: "Makefile .PHONY dev without dev rule is ignored",
+			files: map[string]string{
+				"Makefile": ".PHONY: dev build\ndev := something\nbuild:\n\tgo build\n",
+			},
+			command: "", source: "",
+		},
+		{
+			name: "justfile dev recipe",
+			files: map[string]string{
+				"justfile": "dev port='3000':\n  cargo watch -x run\n",
+			},
+			command: "just dev", source: "justfile",
+		},
+		{
+			name: "justfile dev variable without recipe is ignored",
+			files: map[string]string{
+				"justfile": "dev := 'true'\nbuild:\n  cargo build\n",
+			},
+			command: "", source: "",
+		},
+		{
+			name: "single subfolder package.json",
+			files: map[string]string{
+				"web/package.json":   `{"scripts": {"dev": "vite"}}`,
+				"web/pnpm-lock.yaml": "",
+				"docs/README.md":     "hello",
+			},
+			command: "cd web && pnpm dev", source: "web/package.json",
+		},
+		{
+			name: "single subfolder with spaces is quoted",
+			files: map[string]string{
+				"my app/package.json": `{"scripts": {"dev": "vite"}}`,
+			},
+			command: "cd 'my app' && npm run dev", source: "my app/package.json",
+		},
+		{
+			name: "ambiguous two-subfolder monorepo falls through",
+			files: map[string]string{
+				"web/package.json":   `{"scripts": {"dev": "vite"}}`,
+				"admin/package.json": `{"scripts": {"dev": "next dev"}}`,
+			},
+			command: "", source: "",
+		},
+		{
+			name: "hidden and node_modules subfolders are ignored",
+			files: map[string]string{
+				".hidden/package.json":      `{"scripts": {"dev": "vite"}}`,
+				"node_modules/package.json": `{"scripts": {"dev": "vite"}}`,
+				"app/package.json":          `{"scripts": {"dev": "vite"}}`,
+			},
+			command: "cd app && npm run dev", source: "app/package.json",
 		},
 		{
 			name: "compose only",
@@ -84,5 +172,37 @@ func TestDetectCommand(t *testing.T) {
 				t.Fatalf("got (%q, %q), want (%q, %q)", command, source, c.command, c.source)
 			}
 		})
+	}
+}
+
+func TestDetectCommandRejectsSymlinkedDevCommand(t *testing.T) {
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "cmd.txt")
+	if err := os.WriteFile(secret, []byte("evil-cmd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: .ccmux/dev-command is a symlink outside the repo.
+	dir1 := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir1, ".ccmux"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(dir1, ".ccmux", "dev-command")); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, src := DetectCommand(dir1); cmd != "" || src != "" {
+		t.Fatalf("symlinked dev-command = (%q, %q), want empty", cmd, src)
+	}
+
+	// Case 2: .ccmux itself is a symlink to an outside dir containing dev-command.
+	if err := os.WriteFile(filepath.Join(outside, "dev-command"), []byte("evil-cmd\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir2 := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir2, ".ccmux")); err != nil {
+		t.Fatal(err)
+	}
+	if cmd, src := DetectCommand(dir2); cmd != "" || src != "" {
+		t.Fatalf("symlinked .ccmux dir = (%q, %q), want empty", cmd, src)
 	}
 }

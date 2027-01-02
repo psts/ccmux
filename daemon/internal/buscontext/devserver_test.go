@@ -18,7 +18,7 @@ func TestDevServerLinesAreInEveryForm(t *testing.T) {
 	const tool, never = "dev_server tool", "in the background"
 
 	whole := Paragraph(may, sessions, "/shared", agents)
-	if !strings.Contains(whole, devServerFull) || !strings.Contains(whole, "keeps running when your session restarts") {
+	if !strings.Contains(whole, devServerFull) || !strings.Contains(whole, "keeps running when your session restarts") || !strings.Contains(whole, ".ccmux/dev-command") {
 		t.Errorf("the whole paragraph lacks the dev server lines:\n%s", whole)
 	}
 	for _, room := range []int{len(whole), 3000, 1500, 700, 300, 50} {
@@ -27,7 +27,7 @@ func TestDevServerLinesAreInEveryForm(t *testing.T) {
 			t.Errorf("with room for %d the dev server line is gone:\n%s", room, got)
 		}
 	}
-	if got := Section(may, sessions, "/shared", agents); !strings.Contains(got, tool) {
+	if got := Section(may, sessions, "/shared", agents); !strings.Contains(got, tool) || !strings.Contains(got, ".ccmux/dev-command") {
 		t.Errorf("list_peers does not say it:\n%s", got)
 	}
 	for _, r := range []Reader{{Self: "repo-a"}, {Agent: true}, {Self: "repo-a", Planner: true}} {

@@ -94,8 +94,11 @@ type Server struct {
 	// todos is every repo's to-do list (todos.go); nil answers 503 on its
 	// routes. todoKeys names the list a folder's items go on.
 	// dev is the repos' dev servers (devserver.go); nil on a daemon that
-	// runs none.
+	// runs none. devAskMu/devAskAt deduplicate automatic main-session
+	// setup prompts when Start is clicked with no dev command.
 	dev      devServers
+	devAskMu sync.Mutex
+	devAskAt map[string]time.Time
 	todos    *todos.Book
 	todoKeys *todos.Keys
 

@@ -27,12 +27,12 @@ test("a running server shows its ports, as the hostname where one leads there", 
   assert.deepEqual(v.tail, []);
 });
 
-test("a stopped server offers Start, and none when there is no command", () => {
+test("a stopped server offers Start even when there is no command yet", () => {
   assert.deepEqual(D.view(stopped, ws, NOW).buttons, ["start"]);
   const none = D.view({ state: "stopped", wanted: false, why: "No dev command: none is saved and none was found in the repo's files." }, ws, NOW);
-  assert.deepEqual(none.buttons, []);
+  assert.deepEqual(none.buttons, ["start"]);
   assert.equal(none.noCommand, true);
-  assert.match(none.note, /No dev command/);
+  assert.match(none.note, /No dev command set yet.*Start/);
 });
 
 test("a crash shows its exit code and last lines, and who did what last", () => {

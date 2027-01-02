@@ -52,6 +52,9 @@
   function note(st) {
     if (st.state === "external" && st.held) return `Started by hand there (port ${st.held.port}). Stop it there, and ccmux can run it.`;
     if (st.held) return `Port ${st.held.port} is held by ${st.held.name}.`;
+    if (!st.command && st.state === "stopped" && (!st.why || st.why.startsWith("No dev command"))) {
+      return "No dev command set yet. Click Start to ask the main session to detect and start it, or set one manually.";
+    }
     if (st.why) return st.why;
     if (st.stale) return "The repo's sandbox changed since it started. Restart to apply.";
     if (st.state === "stopped" && st.wanted) return "It ended by itself.";
@@ -62,8 +65,7 @@
   function buttons(st) {
     switch (st.state) {
       case "running": case "starting": return ["restart", "stop"];
-      case "stopped": return st.command ? ["start"] : [];
-      case "failed": return ["start"];
+      case "stopped": case "failed": return ["start"];
       default: return []; // stopping, unknown, and a server a session runs
     }
   }

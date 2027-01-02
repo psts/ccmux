@@ -344,7 +344,7 @@ func (s *Service) gate(repo Repo, action string) (next, error) {
 		return next{}, refuse(NotRead, "%s's dev command could not be read: %v", repo.Name, err)
 	}
 	if command == "" {
-		return next{}, refuse(NoCommand, "%s has no dev command: none is saved and none was found in the repo's files. A person sets one in the repo's Hostnames… dialog.", repo.Name)
+		return next{}, refuse(NoCommand, "%s has no dev command: none is saved and none was found in the repo's files. Write the start command to .ccmux/dev-command, or set one in the repo's Hostnames… dialog.", repo.Name)
 	}
 	walls, err := s.host.Walls(repo)
 	if err != nil {

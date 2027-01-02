@@ -5761,11 +5761,25 @@ test("a refused start says why on the line, and a repo with no command links to 
   assert.equal(line().querySelector(".dev-state").textContent, "Stopped", "a refusal changes nothing");
 
   // The usual answer in these tests: no command saved or found.
-  const none = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard" });
+  const none = await boot({ workspaces: [devRepo], search: "?ws=ws1&tab=dashboard", routes: [
+    [/^POST \/v1\/workspaces\/ws1\/dev-server\?user=/, () => ({
+      asking: true,
+      sessionId: "lead1",
+      message: "No dev command set yet. Asked app's main session to find it and start the server.",
+      devServer: { state: "stopped", wanted: false, why: "No dev command: none is saved and none was found in the repo's files." },
+    })],
+  ] });
   const bare = none.$("repo-dash").querySelector(".dash-dev");
-  assert.deepEqual(bare.querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent), ["Set a command…", "Log"]);
+  assert.deepEqual(bare.querySelectorAll(".dev-acts .dash-btn").map((b) => b.textContent), ["Start", "Set a command…", "Log"]);
   assert.match(bare.querySelector(".dev-sub").textContent, /No dev command/);
+  // Clicking Start when no command exists shows the non-error asking line.
   bare.querySelectorAll(".dev-acts .dash-btn")[0].click();
+  await none.settle();
+  assert.equal(bare.querySelector(".dash-err"), null, "auto-ask is not a red error");
+  assert.match(bare.querySelector(".dev-ask").textContent, /Asked app's main session/);
+  assert.ok(bare.querySelector(".dev-ask .dash-btn"), "offers link to open main session");
+  // Set a command… still opens the Hostnames dialog.
+  bare.querySelectorAll(".dev-acts .dash-btn")[1].click();
   await none.settle();
   assert.ok(!none.$("hosts-overlay").classList.contains("hidden"), "the command is set in the Hostnames dialog");
   assert.equal(none.$("hosts-sheet").querySelector(".sheet-title").textContent, "app · hostnames");

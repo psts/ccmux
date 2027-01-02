@@ -74,6 +74,7 @@
   const DevServer = window.ccmuxThreadDevServerCtl.create({
     call, user: () => S.user, changed: () => { if (S.listed) schedule(); }, now: () => Date.now(), later: (fn, ms) => setTimeout(fn, ms),
     openHostnames: (ws) => Hosts.open({ id: ws.id, name: ws.name }),
+    openSession: (id) => select({ kind: "session", id }),
     shown: (ws) => S.sel.kind === "dash" && S.sel.ws === ws.id,
     fail: (text) => { S.note = text; drawAll(); },
     overlay: () => $("devlog-overlay"), sheet: () => $("devlog-sheet"),

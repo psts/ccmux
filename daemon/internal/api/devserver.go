@@ -23,9 +23,18 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"ccmux.dev/ccmuxd/internal/devserver"
 	"ccmux.dev/ccmuxd/internal/store"
+)
+
+const (
+	devAskWindow          = 60 * time.Second
+	devCommandSetupPrompt = "The person clicked Start on this repo's dev server, but no dev command is saved or detected. " +
+		"Find how this repo's dev server starts, write the single start command to .ccmux/dev-command (one line), " +
+		"then start it with the dev_server tool (action=\"start\") and check status (and log if it fails) so it is running. " +
+		"If this repo has no dev server, say so."
 )
 
 // devServers is the service both doors call.
@@ -98,13 +107,85 @@ func (s *Server) devServerAct(w http.ResponseWriter, r *http.Request) {
 	if !decodeOnly(w, r, &req) {
 		return
 	}
+	id := r.PathValue("id")
 	who := devserver.Who{Name: s.resolveIdentity(r).Display, Kind: devserver.Person}
-	msg, st, err := s.dev.Do(r.PathValue("id"), req.Action, who)
+	msg, st, err := s.dev.Do(id, req.Action, who)
 	if err != nil {
+		if req.Action == "start" && isNoCommand(err) {
+			s.askLeadForDevCommand(w, id, who, err)
+			return
+		}
 		writeDevError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"message": msg, "devServer": st})
+}
+
+func isNoCommand(err error) bool {
+	var r *devserver.Refusal
+	return errors.As(err, &r) && r.Code == devserver.NoCommand
+}
+
+// askLeadForDevCommand wakes/prompts the repo's main session when a person
+// clicks Start and no dev command is saved or detected. Never called from the
+// session's pane-token door.
+func (s *Server) askLeadForDevCommand(w http.ResponseWriter, id string, who devserver.Who, origErr error) {
+	if s.runners == nil || s.runnerRows == nil {
+		writeDevError(w, origErr)
+		return
+	}
+	ws := s.mgr.Workspace(id)
+	if ws == nil || ws.Agent != "" {
+		writeDevError(w, origErr)
+		return
+	}
+	if s.recentlyAskedDevCommand(ws.ID) {
+		leadID := ""
+		if lead := s.leadOf(ws.ID); lead != nil {
+			leadID = lead.ID
+		}
+		st, _ := s.dev.Status(id)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"asking":    true,
+			"sessionId": leadID,
+			"message":   "Already asked " + ws.Name + "'s main session to set up and start the dev server.",
+			"devServer": st,
+		})
+		return
+	}
+	lead, err := s.ensureLead(ws, "")
+	if err != nil {
+		writeDevError(w, origErr)
+		return
+	}
+	if _, err := s.runners.Send(lead.ID, devCommandSetupPrompt, who.Name); err != nil {
+		writeDevError(w, origErr)
+		return
+	}
+	s.recordDevCommandAsk(ws.ID)
+	st, _ := s.dev.Status(id)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"asking":    true,
+		"sessionId": lead.ID,
+		"message":   "No dev command set yet. Asked " + ws.Name + "'s main session to find it and start the server.",
+		"devServer": st,
+	})
+}
+
+func (s *Server) recentlyAskedDevCommand(wsID string) bool {
+	s.devAskMu.Lock()
+	defer s.devAskMu.Unlock()
+	t, ok := s.devAskAt[wsID]
+	return ok && time.Since(t) < devAskWindow
+}
+
+func (s *Server) recordDevCommandAsk(wsID string) {
+	s.devAskMu.Lock()
+	defer s.devAskMu.Unlock()
+	if s.devAskAt == nil {
+		s.devAskAt = map[string]time.Time{}
+	}
+	s.devAskAt[wsID] = time.Now()
 }
 
 func (s *Server) devServerGet(w http.ResponseWriter, r *http.Request) {
