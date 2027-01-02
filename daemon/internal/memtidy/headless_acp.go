@@ -80,7 +80,7 @@ func checkWalledPrereqs(cfg WalledRunnerConfig) (script, node string, err error)
 
 func runWalledHarness(ctx context.Context, cfg WalledRunnerConfig, script, node, dir, prompt string) (Answer, error) {
 	parent := filepath.Dir(dir)
-	ownDir, err := os.MkdirTemp(parent, ".srt-own-*")
+	ownDir, err := os.MkdirTemp(parent, ".s*")
 	if err != nil {
 		return Answer{}, fmt.Errorf("%s memory tidy-up: creating sandbox state dir: %w", cfg.SDK, err)
 	}
@@ -100,7 +100,28 @@ func runWalledHarness(ctx context.Context, cfg WalledRunnerConfig, script, node,
 	if err := writeWalledSpecFile(specFile, spec); err != nil {
 		return Answer{}, fmt.Errorf("%s memory tidy-up: writing srt spec: %w", cfg.SDK, err)
 	}
-	return execWalledCommand(ctx, cfg, script, node, specFile, dir, ownDir, prompt)
+	ans, err := execWalledCommand(ctx, cfg, script, node, specFile, dir, ownDir, prompt)
+	if err != nil {
+		err = errors.Join(err, checkSocketRoom(walledTmp(ownDir)))
+	}
+	return ans, err
+}
+
+// walledTmp is the run's temporary folder. srt makes its sockets there, and a
+// socket's path holds 107 bytes, so it and ownDir have short names: with
+// longer ones every night failed on this host (seen live 2027-01-02).
+func walledTmp(ownDir string) string { return filepath.Join(ownDir, "t") }
+
+// srtSocket is as long as the longest socket name srt makes in TMPDIR.
+const srtSocket = "claude-socks-0123456789abcdef.sock"
+
+// checkSocketRoom explains a failed run whose folder is too deep for srt: its
+// own error names neither the path nor the limit.
+func checkSocketRoom(tmp string) error {
+	if n := len(filepath.Join(tmp, srtSocket)); n > 107 {
+		return fmt.Errorf("the sandbox cannot start here: its socket path in %s is %d bytes long, and 107 is the most", tmp, n)
+	}
+	return nil
 }
 
 func execWalledCommand(ctx context.Context, cfg WalledRunnerConfig, script, node, specFile, dir, ownDir, prompt string) (Answer, error) {
@@ -155,7 +176,7 @@ func writeWalledSpecFile(path string, spec *walls.SrtSpec) error {
 }
 
 func prepareWalledStateDir(sdk, home, ownDir string) error {
-	dirs := []string{filepath.Join(ownDir, "tmp")}
+	dirs := []string{walledTmp(ownDir)}
 	switch sdk {
 	case store.SDKAntigravity, store.SDKOpenCode:
 		dirs = append(dirs,
@@ -268,7 +289,7 @@ func buildWalledSrtSpec(cfg WalledRunnerConfig, dir, ownDir, specFile string) (*
 }
 
 func walledAllowWrite(sdk, dir, ownDir string) []string {
-	out := []string{dir, ownDir, filepath.Join(ownDir, "tmp")}
+	out := []string{dir, ownDir, walledTmp(ownDir)}
 	switch sdk {
 	case store.SDKAntigravity, store.SDKOpenCode:
 		out = append(out,
@@ -441,7 +462,7 @@ func walledRunnerEnv(cfg WalledRunnerConfig, ownDir string) []string {
 		}
 		out = append(out, kv)
 	}
-	out = append(out, "TMPDIR="+filepath.Join(ownDir, "tmp"))
+	out = append(out, "TMPDIR="+walledTmp(ownDir))
 	switch cfg.SDK {
 	case store.SDKAntigravity, store.SDKOpenCode:
 		out = append(out,

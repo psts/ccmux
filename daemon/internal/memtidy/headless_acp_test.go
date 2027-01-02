@@ -166,7 +166,7 @@ func TestHeadlessWalled_SpecRestrictionsAndAntigravityRun(t *testing.T) {
 	}
 	realWork, _ := filepath.EvalSymlinks(work)
 	for _, w := range spec.AllowWrite {
-		if !pathInside(w, work) && !pathInside(w, realWork) && !strings.Contains(filepath.Base(w), ".srt-own-") && !strings.Contains(w, "/.srt-own-") {
+		if !pathInside(w, work) && !pathInside(w, realWork) && !strings.Contains(w, "/.s") {
 			t.Errorf("unexpected allowWrite outside work/ownDir: %q", w)
 		}
 	}
@@ -371,5 +371,17 @@ func TestParseWalledAnswer_ExitZeroIsNotEnough(t *testing.T) {
 				t.Fatalf("answer = %q, want %q", ans.Text, tc.want)
 			}
 		})
+	}
+}
+
+// srt's sockets must fit in 107 bytes below the run's temporary folder, on
+// this host's own paths and with a word about it where they do not.
+func TestWalledTmpLeavesRoomForSrtSockets(t *testing.T) {
+	own := "/ext/sanlabs-home/.local/state/ccmux/memory-tidy/work/.s4294967295"
+	if err := checkSocketRoom(walledTmp(own)); err != nil {
+		t.Errorf("the folder a run is given has no room for srt's sockets: %v", err)
+	}
+	if err := checkSocketRoom(walledTmp("/home/" + strings.Repeat("x", 80) + "/.s1")); err == nil || !strings.Contains(err.Error(), "107") {
+		t.Errorf("a path with no room = %v, want it said", err)
 	}
 }

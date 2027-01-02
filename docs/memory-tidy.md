@@ -64,6 +64,14 @@ SDK's bare prompt and was never told how to save memory.
   chrome-pool). If host `srt` / bubblewrap is not ready, the run fails
   closed and records the error in `log.jsonl`; it never falls back to
   running unsandboxed.
+- **The walled run's folder names are short on purpose** (`.s<number>/t`,
+  `walledTmp`): `srt` makes its sockets there, and a socket's path holds 107
+  bytes. With `.srt-own-<number>/tmp` it was 108 on this host and every night
+  would have failed.
+- **To try a walled runner for real** on a throwaway folder (one turn of its
+  account, under a minute): `TestMemoryTidyLive` in
+  `cmd/ccmuxd/memtidywalls_test.go`. Antigravity (agy 1.6.7) and OpenCode
+  (2.2.5) passed on 2027-01-02.
 - **A night with no answer is a failed night**, whatever the exit status
   (`parseWalledAnswer`): taken as done, its conversations would be skipped for
   good.
