@@ -673,6 +673,13 @@ func TestNonClaudeAgentsRunAsSessionsWithPreflightAndAgentStart(t *testing.T) {
 
 	// Enable all three non-Claude SDKs and wire offline conversation lookup.
 	f.srv.SetSDKCatalog(stubSDKCatalog{agy: true, opencode: true, codex: true})
+
+	// A base that denies what its SDK cannot enforce: whoever started it hears
+	// so, and nothing is made.
+	f.put(t, "/v1/agents/no-web", `{"description":"No web.","harness":"opencode","model":"openai/gpt-5","permissions":{"read":"allow","edit":"allow","bash":"ask","webfetch":"deny"},"instructions":"# No web\n"}`, 200)
+	if code, _ := f.post(t, "no-web", `{"prompt":"go"}`); code < 400 || f.sup.made != 0 {
+		t.Fatalf("a base with a deny on opencode = %d, made=%d; want it refused and nothing made", code, f.sup.made)
+	}
 	var askedSDKs []string
 	f.srv.SetRunnerDoors(RunnerDoors{
 		Conversations: func(_ context.Context, sess store.RunnerSession) ([]agent.OpencodeSession, error) {

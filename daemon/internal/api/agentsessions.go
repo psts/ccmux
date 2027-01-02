@@ -590,7 +590,7 @@ func (s *Server) agentHomeReady(d agent.Definition, h harness.Harness, dir strin
 
 // agentPreflight runs, before a session is made, everything its first
 // start would fail on that does not need the session: SDK availability,
-// the sidecar, the base's account, the instance folder and an isolated
+// what the base denies and the SDK cannot hold it to, the sidecar, the base's account, the instance folder and an isolated
 // base's capabilities. A session's start fails quietly (it is tried again,
 // then parked with a note on its page), which is right for a wake nobody is
 // waiting on; a person who clicked Start, and a peer whose message started
@@ -628,6 +628,9 @@ func (s *Server) claudeAgentPreflight(d agent.Definition, dir string) error {
 }
 
 func (s *Server) acpAgentPreflight(d agent.Definition, sdk, dir string) error {
+	if err := acpDenials(d, sdk); err != nil {
+		return err
+	}
 	if _, _, err := s.ensureAgySidecar(); err != nil {
 		return err
 	}

@@ -20,8 +20,8 @@ SDK's bare prompt and was never told how to save memory.
   `.transcript.json` caches for Antigravity, OpenCode, and Codex), a headless
   runner edits a copy of the memory in `~/.local/state/ccmux/memory-tidy/work/`.
   The daemon enables nightly tidy-up whenever `-memory-tidy-hour` is in
-  `0..23` and at least one of `claude`, `agy`, `opencode`, or `codex` is
-  installed on the host. Settings -> Harnesses (`memoryTidySdk`,
+  `0..23` and at least one of `claude`, `agy`, or `opencode`
+  (`tidyRunners`) is installed on the host. Settings -> Harnesses (`memoryTidySdk`,
   `memoryTidyModel` on `GET/PUT /v1/settings`, stored in `settings` as
   `memory_tidy_sdk` / `memory_tidy_model`, `manager/memtidysettings.go`)
   picks the runner: `""` (Auto: follows `defaultSessionSdk` if its binary is
@@ -30,7 +30,8 @@ SDK's bare prompt and was never told how to save memory.
   (empty uses `-memory-tidy-model` for Claude or the harness default for
   non-Claude runners). Settings read errors fail closed and never guess.
   **Codex is refused** (`errCodexTidy` in `cmd/ccmuxd/memtidy.go`; Auto passes
-  it over for `claude`): `codex exec` starts a bubblewrap of its own, which
+  it over for `claude`, on Claude's default model: a saved model belongs to
+  the SDK it was written for): `codex exec` starts a bubblewrap of its own, which
   cannot start inside `srt`, so it could read nothing and still exit 0. Before
   turning it on, run it once for real through `srtwrap`.
   The daemon then refuses a

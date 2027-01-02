@@ -288,3 +288,39 @@ func TestAgentLoadoutIncludesBaseAndIsolatedCapabilities(t *testing.T) {
 		t.Fatalf("isolated MCP = %+v", loIso.MCP)
 	}
 }
+
+// An agent that lost its AGENTS.md gets it back and keeps the rest: its log
+// and memory are its own, and a link it left is never written through (the
+// daemon writes outside the agent's walls).
+func TestBootstrapKeepsWhatIsThereAndFollowsNoLink(t *testing.T) {
+	d := Definition{Name: "x-poster", Description: "Posts X threads."}
+	dir, outside := filepath.Join(t.TempDir(), "home"), filepath.Join(t.TempDir(), "outside")
+	if _, err := Bootstrap(dir, d); err != nil {
+		t.Fatal(err)
+	}
+	own := map[string]string{filepath.Join(dir, "log.md"): "my log\n", filepath.Join(dir, "memory", "MEMORY.md"): "my index\n", outside: "not the agent's\n"}
+	for p, body := range own {
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{"AGENTS.md", "CLAUDE.md"} {
+		if err := os.Remove(filepath.Join(dir, f)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	if created, err := Bootstrap(dir, d); err != nil || !created {
+		t.Fatalf("second bootstrap = %v, %v", created, err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dir, "AGENTS.md")); err != nil || !strings.Contains(string(b), "x-poster") {
+		t.Errorf("AGENTS.md was not made again: %q, %v", b, err)
+	}
+	for p, want := range own {
+		if b, _ := os.ReadFile(p); string(b) != want {
+			t.Errorf("%s = %q, want it left as %q", filepath.Base(p), b, want)
+		}
+	}
+}

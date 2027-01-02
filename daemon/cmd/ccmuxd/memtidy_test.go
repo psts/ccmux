@@ -154,15 +154,15 @@ func TestAnyTidyRunnerInstalled(t *testing.T) {
 	if anyTidyRunnerInstalled(none) {
 		t.Fatal("expected false when no runner binary is installed")
 	}
-	for _, bin := range []string{"claude", "agy", "opencode", "codex"} {
+	for bin, want := range map[string]bool{"claude": true, "agy": true, "opencode": true, "codex": false} {
 		only := func(name string) (string, error) {
 			if name == bin {
 				return "/usr/bin/" + bin, nil
 			}
 			return "", errors.New("not found")
 		}
-		if !anyTidyRunnerInstalled(only) {
-			t.Fatalf("expected true when %s is installed", bin)
+		if got := anyTidyRunnerInstalled(only); got != want {
+			t.Fatalf("only %s installed: on = %v, want %v", bin, got, want)
 		}
 	}
 }
@@ -184,9 +184,14 @@ func TestResolveTidyRunner(t *testing.T) {
 	}
 
 	// Auto mode falls back to claude when defaultSessionSdk's binary is missing.
-	sdk, bin, _, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKCodex}, have("claude"))
-	if err != nil || sdk != store.SDKClaude || bin != "/bin/claude" {
-		t.Fatalf("auto fallback: (%q, %q, %v)", sdk, bin, err)
+	// The saved model was for the SDK that is not there.
+	sdk, bin, model, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKAntigravity, model: "gemini-4-neon"}, have("claude"))
+	if err != nil || sdk != store.SDKClaude || bin != "/bin/claude" || model != "" {
+		t.Fatalf("auto fallback: (%q, %q, %q, %v)", sdk, bin, model, err)
+	}
+	// Claude as the default itself keeps the model saved for it.
+	if sdk, _, model, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKClaude, model: "opus"}, have("claude")); err != nil || sdk != store.SDKClaude || model != "opus" {
+		t.Fatalf("auto claude: (%q, %q, %v)", sdk, model, err)
 	}
 
 	// Explicit SDK does not fall back to claude when missing.
@@ -205,9 +210,12 @@ func TestResolveTidyRunner(t *testing.T) {
 	if _, _, _, err := resolveTidyRunner(fakeTidySettings{sdk: store.SDKCodex}, have("codex", "claude")); !errors.Is(err, errCodexTidy) {
 		t.Fatalf("explicit codex = %v, want errCodexTidy", err)
 	}
-	sdk, _, _, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKCodex}, have("codex", "claude"))
-	if err != nil || sdk != store.SDKClaude {
-		t.Fatalf("auto with codex default = %q, %v; want claude", sdk, err)
+	sdk, _, model, err = resolveTidyRunner(fakeTidySettings{defSDK: store.SDKCodex, model: "gpt-6-astra"}, have("codex", "claude"))
+	if err != nil || sdk != store.SDKClaude || model != "" {
+		t.Fatalf("auto with codex default = (%q, %q, %v); want claude on its own default model", sdk, model, err)
+	}
+	if _, _, _, err := resolveTidyRunner(fakeTidySettings{defSDK: store.SDKCodex}, have("codex")); !errors.Is(err, errCodexTidy) {
+		t.Fatalf("auto on a codex-only host = %v; want it to say why codex is refused", err)
 	}
 
 	// DB read errors fail closed.

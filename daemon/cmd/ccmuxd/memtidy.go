@@ -56,32 +56,44 @@ type tidySettingsReader interface {
 	DefaultSessionSDK() (string, error)
 }
 
-func tidyBinary(sdk string) string {
-	switch sdk {
-	case store.SDKAntigravity:
-		return "agy"
-	case store.SDKOpenCode:
-		return "opencode"
-	case store.SDKCodex:
-		return "codex"
-	default:
-		return "claude"
-	}
-}
-
-func anyTidyRunnerInstalled(lookPath func(string) (string, error)) bool {
-	for _, bin := range []string{"claude", "agy", "opencode", "codex"} {
-		if _, err := lookPath(bin); err == nil {
-			return true
-		}
-	}
-	return false
+// tidyRunners are the SDKs that can run the tidy-up and each one's program:
+// the one list behind "is it on at all", Auto and a person's own choice.
+// Codex is not on it (errCodexTidy).
+var tidyRunners = map[string]string{
+	store.SDKClaude:      "claude",
+	store.SDKAntigravity: "agy",
+	store.SDKOpenCode:    "opencode",
 }
 
 // errCodexTidy: `codex exec` runs each command in a sandbox of its own, which
 // cannot start inside srt's. It could read nothing, answer politely, and the
 // night would count as done.
 var errCodexTidy = errors.New("the memory tidy-up cannot run on Codex yet: its own sandbox does not start inside ccmux's; choose another runner in Settings -> Harnesses")
+
+// tidyRunnerPath is where an SDK's tidy-up program is, or why it cannot run.
+func tidyRunnerPath(sdk string, lookPath func(string) (string, error)) (string, error) {
+	if sdk == store.SDKCodex {
+		return "", errCodexTidy
+	}
+	name, ok := tidyRunners[sdk]
+	if !ok {
+		return "", fmt.Errorf("memory tidy: no runner for sdk %q", sdk)
+	}
+	bin, err := lookPath(name)
+	if err != nil {
+		return "", fmt.Errorf("memory tidy runner %s (%s) is not installed: %w", sdk, name, err)
+	}
+	return bin, nil
+}
+
+func anyTidyRunnerInstalled(lookPath func(string) (string, error)) bool {
+	for sdk := range tidyRunners {
+		if _, err := tidyRunnerPath(sdk, lookPath); err == nil {
+			return true
+		}
+	}
+	return false
+}
 
 // resolveTidyRunner resolves the runner SDK, executable path, and optional
 // model override for a single nightly pass. Settings read errors fail closed
@@ -98,35 +110,37 @@ func resolveTidyRunner(rd tidySettingsReader, lookPath func(string) (string, err
 	if err != nil {
 		return "", "", "", fmt.Errorf("reading memory tidy model setting: %w", err)
 	}
-	if cfgSDK == store.SDKCodex {
-		return "", "", "", errCodexTidy
-	}
 	if cfgSDK != "" {
-		bin, err = lookPath(tidyBinary(cfgSDK))
+		bin, err = tidyRunnerPath(cfgSDK, lookPath)
 		if err != nil {
-			return "", "", "", fmt.Errorf("memory tidy runner %s (%s) is not installed: %w", cfgSDK, tidyBinary(cfgSDK), err)
+			return "", "", "", err
 		}
 		return cfgSDK, bin, cfgModel, nil
 	}
 	return resolveAutoTidyRunner(rd, cfgModel, lookPath)
 }
 
+// resolveAutoTidyRunner follows the host's default SDK, and runs on Claude
+// when that one cannot run the tidy-up. The saved model was written for the
+// default SDK, so Claude then runs on its own default.
 func resolveAutoTidyRunner(rd tidySettingsReader, cfgModel string, lookPath func(string) (string, error)) (sdk, bin, model string, err error) {
 	defSDK, err := rd.DefaultSessionSDK()
 	if err != nil {
 		return "", "", "", fmt.Errorf("reading default session sdk for auto memory tidy: %w", err)
 	}
-	if defSDK != store.SDKCodex {
-		if bin, err = lookPath(tidyBinary(defSDK)); err == nil {
-			return defSDK, bin, cfgModel, nil
-		}
+	bin, why := tidyRunnerPath(defSDK, lookPath)
+	if why == nil {
+		return defSDK, bin, cfgModel, nil
 	}
-	if defSDK != store.SDKClaude {
-		if bin, err = lookPath("claude"); err == nil {
-			return store.SDKClaude, bin, cfgModel, nil
-		}
+	if defSDK == store.SDKClaude {
+		return "", "", "", why
 	}
-	return "", "", "", fmt.Errorf("no memory tidy runner binary installed (tried default sdk %q and fallback claude)", defSDK)
+	bin, err = tidyRunnerPath(store.SDKClaude, lookPath)
+	if err != nil {
+		return "", "", "", errors.Join(why, err)
+	}
+	log.Printf("memory tidy: runs on claude with its default model, not on the default sdk: %v", why)
+	return store.SDKClaude, bin, "", nil
 }
 
 // startMemoryTidy runs the nightly tidy-up of each repo's memory
@@ -149,7 +163,7 @@ func startMemoryTidy(ctx context.Context, d memoryTidyDeps) {
 	}
 	if !anyTidyRunnerInstalled(harness.LookPath) {
 		d.srv.SetMemoryTidy(sw, false)
-		log.Printf("memory tidy: off, none of claude, agy, opencode, or codex is installed on this host")
+		log.Printf("memory tidy: off, none of claude, agy or opencode is installed on this host")
 		return
 	}
 	d.srv.SetMemoryTidy(sw, true)

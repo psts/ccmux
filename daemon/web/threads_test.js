@@ -6098,3 +6098,32 @@ test("a draft never pairs one SDK with another's model, and never guesses the SD
   const blind = await boots(() => { throw new Error("503"); });
   assert.equal("sdk" in (await sendFrom(blind)), false);
 });
+
+test("Make task sends the SDK with the model the person picked, and no SDK when nothing was picked", async () => {
+  const sdks = [
+    { id: "claude", name: "Claude", available: true },
+    { id: "codex", name: "Codex", available: true, models: [{ value: "gpt-6-astra", name: "GPT-6-Astra", model: "gpt-6-astra" }] },
+  ];
+  const taskBody = async (defaultSessionSdk, pick) => {
+    const { p, repoBox, changes, itemOf } = await todoPage([todoItem(1)], { search: "?ws=ws1&new=lead", routes: [
+      [/^GET \/v1\/settings$/, () => ({ defaultSessionSdk, llmAccounts: [] })],
+      [/^GET \/v1\/sdks$/, () => ({ sdks })],
+    ] });
+    if (pick) {
+      p.$("sdk").value = pick;
+      p.$("sdk").onchange({ target: p.$("sdk") });
+      await p.settle();
+    }
+    repoBox("app").querySelector(".side-todo").click();
+    await p.settle();
+    itemOf(1).querySelector(".rt-act-task").click();
+    await p.settle();
+    return changes().find((c) => c[1] === "/v1/todos/1/task")[2];
+  };
+  const codex = await taskBody("claude", "codex");
+  assert.deepEqual([codex.sdk, codex.model], ["codex", "gpt-6-astra"]);
+  const claude = await taskBody("codex", "claude");
+  assert.equal(claude.sdk, "claude", "a picked Claude is said, or the daemon would use the default");
+  const none = await taskBody("codex", "");
+  assert.deepEqual(["sdk" in none, none.model], [false, ""], "nothing picked: the planner follows the repo's main session");
+});
